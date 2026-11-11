@@ -1,0 +1,22 @@
+:root {
+  --glass: rgba(30, 38, 34, .62);
+  --line: rgba(255, 255, 255, .10);
+  --text: #eef1ea;
+  --muted: rgba(238, 241, 234, .62);
+}
+html, body { margin: 0; height: 100%; background: #15191a; overflow: hidden; font-family: Figtree, system-ui, sans-serif; color: var(--text); }
+canvas { display: block; cursor: grab; touch-action: none; }
+canvas:active { cursor: grabbing; }
+
+.glass {
+  background: var(--glass);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .35);
+}
+.hud { position: fixed; top: 24px; left: 28px; pointer-events: none; text-shadow: 0 1px 8px rgba(0, 0, 0, .35); }
+.hud h1 { margin: 0; font-weight: 500; font-size: 26px; letter-spacing: -.01em; }
+.hud .sub { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+.hud .hint { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.hud .fps { font-variant-numeric: tabular-nums; }
