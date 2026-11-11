@@ -1,0 +1,183 @@
+import * as THREE from 'three';
+import type { Model } from '../objects/build';
+import { ITEMS, type ItemId } from '../objects/catalog';
+import { makeRng } from '../render/shared';
+import type { Season } from './seasons';
+import { HALF, N, Surface, World } from './world';
+
+/** One placed object. Everything needed to rebuild it exactly (the seed picks its variant). */
+export interface Rec { id: number; item: ItemId; x: number; z: number; rot: number; seed: number }
+export interface Check { ok: boolean; clears: Rec[] }
+
+export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
+
+/** Everything the player has placed on the island, plus the rules for where things may go. */
+export class Objects {
+  readonly group = new THREE.Group();
+  private live = new Map<number, { rec: Rec; model: Model; holder: THREE.Group }>();
+  private hidden = new Set<number>();
+  /** Tile → id of the grid object standing on it (0 = free). */
+  private occ = new Int32Array(N * N);
+  private nextId = 1;
+  /** Called when a grid object (building) appears or disappears, so grass tufts can be rebuilt. */
+  onGridChange?: () => void;
+
+  constructor(private world: World, private season: Season) {}
+
+  get records() { return [...this.live.values()].map((l) => l.rec); }
+  get count() { return this.live.size; }
+  has(id: number) { return this.live.has(id); }
+  get(id: number) { return this.live.get(id)?.rec; }
+  occupied(tx: number, tz: number) { return this.occ[this.world.idx(tx, tz)] !== 0; }
+  private blockedBy(tx: number, tz: number, ignore: number) { const o = this.occ[this.world.idx(tx, tz)]; return o !== 0 && o !== ignore; }
+
+  rec(item: ItemId, x: number, z: number, rot = 0, seed = newSeed()): Rec { return { id: this.nextId++, item, x, z, rot, seed }; }
+
+  // ---------- grid geometry ----------
+  static dims(item: ItemId, rot: number): [number, number] {
+    const g = ITEMS[item].grid ?? [1, 1];
+    return rot % 2 ? [g[1], g[0]] : [g[0], g[1]];
+  }
+  /** Centre of a grid item whose footprint is centred on tile (tx, tz). */
+  static snap(item: ItemId, tx: number, tz: number, rot: number): [number, number] {
+    const [w, d] = Objects.dims(item, rot), ax = tx - Math.floor((w - 1) / 2), az = tz - Math.floor((d - 1) / 2);
+    return [ax - HALF + w / 2, az - HALF + d / 2];
+  }
+  /** Tiles covered by a grid item centred at (x, z). */
+  static footprint(item: ItemId, x: number, z: number, rot: number) {
+    const [w, d] = Objects.dims(item, rot), ax = Math.round(x + HALF - w / 2), az = Math.round(z + HALF - d / 2);
+    const tiles: [number, number][] = [];
+    for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) tiles.push([ax + i, az + j]);
+    return tiles;
+  }
+
+  /** Snap a free centre position to the nearest valid grid-aligned centre for this item. */
+  static snapCenter(item: ItemId, x: number, z: number, rot: number): [number, number] {
+    const [w, d] = Objects.dims(item, rot), ax = Math.round(x + HALF - w / 2), az = Math.round(z + HALF - d / 2);
+    return [ax - HALF + w / 2, az - HALF + d / 2];
+  }
+
+  // ---------- rules ----------
+  /** Can `item` go at (x, z)? `ignore` is an object being moved (it doesn't block itself). */
+  check(item: ItemId, x: number, z: number, rot: number, ignore = 0): Check {
+    const def = ITEMS[item], W = this.world, no = { ok: false, clears: [] };
+    if (def.grid) {
+      const tiles = Objects.footprint(item, x, z, rot), [t0x, t0z] = tiles[0];
+      if (!W.inBounds(t0x, t0z)) return no;
+      const lv = W.level(t0x, t0z);
+      for (const [tx, tz] of tiles) {
+        if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || W.surface(tx, tz) === Surface.Water || this.blockedBy(tx, tz, ignore)) return no;
+      }
+      // Buildings sweep away the foliage in their way (it comes back on undo).
+      const [w, d] = Objects.dims(item, rot), clears: Rec[] = [];
+      for (const { rec } of this.live.values()) {
+        const r = ITEMS[rec.item];
+        if (r.grid || rec.id === ignore) continue;
+        if (Math.abs(rec.x - x) < w / 2 + r.radius * 0.3 && Math.abs(rec.z - z) < d / 2 + r.radius * 0.3) clears.push(rec);
+      }
+      return { ok: true, clears };
+    }
+    // scatter
+    const [tx, tz] = W.tileAt(x, z);
+    if (!W.inBounds(tx, tz)) return no;
+    const s = W.surface(tx, tz);
+    if (s === Surface.Water || (def.grass && s !== Surface.Grass)) return no;
+    // keep clear of buildings, including the canopy's lean over them
+    const r = def.radius * 0.55;
+    for (const [ox, oz] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
+      const [qx, qz] = W.tileAt(x + ox, z + oz);
+      if (W.inBounds(qx, qz) && this.blockedBy(qx, qz, ignore)) return no;
+    }
+    // stay inside the island and off step edges for the trunk
+    if (Math.abs(x) > HALF - 0.12 || Math.abs(z) > HALF - 0.12) return no;
+    for (const { rec } of this.live.values()) {
+      const o = ITEMS[rec.item];
+      if (o.grid || rec.id === ignore) continue;
+      if (Math.hypot(rec.x - x, rec.z - z) < (o.radius + def.radius) * 0.6) return no;
+    }
+    return { ok: true, clears: [] };
+  }
+
+  // ---------- models ----------
+  /** Build the model for a record, positioned in the world (also used for the placement ghost). */
+  build(rec: Rec): Model {
+    const m = ITEMS[rec.item].build(makeRng(rec.seed));
+    this.place(m.root, rec);
+    m.recolor(this.season);
+    return m;
+  }
+
+  /** Put a model's root where a record says (ground height, rotation). */
+  place(root: THREE.Object3D, rec: Pick<Rec, 'item' | 'x' | 'z' | 'rot'>) {
+    const def = ITEMS[rec.item];
+    let y: number;
+    if (def.grid) { const [tx, tz] = Objects.footprint(rec.item, rec.x, rec.z, rec.rot)[0]; y = this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) : 0; }
+    else y = this.world.heightAt(rec.x, rec.z);
+    root.position.set(rec.x, y, rec.z);
+    root.rotation.y = def.rotates ? rec.rot * Math.PI / 2 : 0;
+  }
+
+  add(rec: Rec) {
+    if (this.live.has(rec.id)) return;
+    const model = this.build(rec), holder = new THREE.Group();
+    holder.userData.id = rec.id;
+    holder.add(model.root);
+    holder.visible = !this.hidden.has(rec.id);
+    this.group.add(holder);
+    this.live.set(rec.id, { rec, model, holder });
+    this.nextId = Math.max(this.nextId, rec.id + 1);
+    if (ITEMS[rec.item].grid) {
+      for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot)) this.occ[this.world.idx(tx, tz)] = rec.id;
+      this.onGridChange?.();
+    }
+  }
+
+  remove(id: number) {
+    const l = this.live.get(id);
+    if (!l) return;
+    this.group.remove(l.holder);
+    l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
+    this.live.delete(id);
+    if (ITEMS[l.rec.item].grid) {
+      for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot)) this.occ[this.world.idx(tx, tz)] = 0;
+      this.onGridChange?.();
+    }
+  }
+
+  /** Temporarily hide objects (the one being moved, plants a building would sweep away). */
+  setHidden(ids: Iterable<number>) {
+    this.hidden = new Set(ids);
+    for (const [id, l] of this.live) l.holder.visible = !this.hidden.has(id);
+  }
+
+  clear() { for (const id of [...this.live.keys()]) this.remove(id); this.nextId = 1; }
+
+  /** What the cursor is over: a solid mesh first, then the nearest small scatter item (flowers, grass) or building tile. */
+  pick(ray: THREE.Raycaster, ground: THREE.Vector3 | null): Rec | null {
+    const hit = ray.intersectObject(this.group, true)[0];
+    if (hit && !this.hidden.has(this.idOf(hit.object))) {
+      let o: THREE.Object3D | null = hit.object;
+      while (o && o.userData.id === undefined) o = o.parent;
+      if (o) return this.live.get(o.userData.id)?.rec ?? null;
+    }
+    if (!ground) return null;
+    const [tx, tz] = this.world.tileAt(ground.x, ground.z);
+    if (this.world.inBounds(tx, tz) && this.occupied(tx, tz)) return this.live.get(this.occ[this.world.idx(tx, tz)])!.rec;
+    let best: Rec | null = null, bd = Infinity;
+    for (const { rec } of this.live.values()) {
+      const d = Math.hypot(rec.x - ground.x, rec.z - ground.z);
+      if (d < Math.max(0.4, ITEMS[rec.item].radius) && d < bd) { bd = d; best = rec; }
+    }
+    return best;
+  }
+
+  private idOf(o: THREE.Object3D | null): number {
+    while (o && o.userData.id === undefined) o = o.parent;
+    return o ? o.userData.id : 0;
+  }
+
+  setSeason(s: Season) {
+    this.season = s;
+    for (const { model } of this.live.values()) model.recolor(s);
+  }
+}

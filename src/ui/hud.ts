@@ -5,7 +5,7 @@ export function createHud() {
   el.innerHTML = `
     <h1>Niwa</h1>
     <p class="sub"></p>
-    <p class="hint">Drag: pan · Q / E: rotate 90° · Scroll: pan · Pinch / wheel: zoom<br><span class="fps"></span></p>`;
+    <p class="hint">Drag: pan or move things · Q / E: rotate 90° · Scroll: pan · Pinch / wheel: zoom · Right-click: delete<br><span class="fps"></span></p>`;
   document.body.appendChild(el);
   const sub = el.querySelector('.sub')!, fps = el.querySelector('.fps')!;
   const info = { season: 'Spring', tilt: 30, zoom: 3 };

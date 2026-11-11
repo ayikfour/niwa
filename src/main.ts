@@ -5,6 +5,12 @@ import { applyLook, createPost } from './render/post';
 import { U } from './render/shared';
 import { createHud } from './ui/hud';
 import { createLookPanel, type Tuning } from './ui/lookPanel';
+import { createToolbar } from './ui/toolbar';
+import { ITEMS } from './objects/catalog';
+import { History } from './tools/history';
+import { BRUSH, Tools } from './tools/tools';
+import { Objects } from './world/objects';
+import { loadStarter } from './world/starterScene';
 import { Grass } from './world/grass';
 import { SEASONS, type SeasonName } from './world/seasons';
 import { Terrain } from './world/terrain';
@@ -36,11 +42,34 @@ let season: SeasonName = 'spring';
 const world = World.starter();
 const terrain = new Terrain(world, SEASONS[season].ground);
 scene.add(terrain.group);
+const objects = new Objects(world, SEASONS[season]);
+scene.add(objects.group);
+let grassDirty = false;
+objects.onGridChange = () => { grassDirty = true; };
+loadStarter(objects);
 const grass = new Grass(world, scene, SEASONS[season].ground);
+grass.blocked = (x, z) => objects.occupied(x, z);
+grass.build();
+grassDirty = false;
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
-rig.attach(renderer.domElement);
+const history = new History(objects);
+const tools = new Tools(scene, world, terrain, objects, history, rig, renderer.domElement, SEASONS[season]);
+rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
+
+// ---------- build toolbar ----------
+const toolbar = createToolbar({
+  select: (t) => tools.setTool(t === tools.tool ? null : t),
+  undo: () => history.undo(),
+  redo: () => history.redo(),
+  reset: () => { tools.setTool(null); tools.selected = null; objects.clear(); loadStarter(objects); history.clear(); },
+});
+const syncToolbar = () => {
+  toolbar.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo, tools.selected ? ITEMS[tools.selected.item].label : null);
+  renderer.domElement.classList.toggle('tool', tools.tool !== null);
+};
+tools.onChange = syncToolbar; history.onChange = syncToolbar; syncToolbar();
 
 // ---------- tuning panel ----------
 const panel = createLookPanel((t: Tuning) => {
@@ -51,6 +80,8 @@ const panel = createLookPanel((t: Tuning) => {
     season = t.season;
     terrain.recolor(SEASONS[season].ground);
     grass.recolor(SEASONS[season].ground);
+    objects.setSeason(SEASONS[season]);
+    tools.setSeason(SEASONS[season]);
   }
   const gp = grass.params;
   if (t.perTile !== gp.perTile || t.tallShare !== gp.tallShare) { Object.assign(gp, { perTile: t.perTile, tallShare: t.tallShare, bladeTone: t.bladeTone }); grass.build(); }
@@ -64,6 +95,8 @@ const keys = new Set<string>();
 addEventListener('keydown', (e) => {
   const el = e.target as HTMLElement;
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable) return;
+  if (tools.key(e)) return;
+  if (e.metaKey || e.ctrlKey) return;
   const k = e.key.toLowerCase(); keys.add(k);
   if (k === 'q') rig.rotate(-1);
   if (k === 'e') rig.rotate(1);
@@ -85,10 +118,12 @@ function frame(now: number) {
   if (keys.has('w')) rig.panBy(0, sp);
   if (keys.has('s')) rig.panBy(0, -sp);
   rig.update(dt);
+  tools.update();
+  if (grassDirty) { grassDirty = false; grass.build(); }
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   renderer.setRenderTarget(null); renderer.render(post.scene, post.camera);
 }
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { world, rig, scene, grass, terrain, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { world, rig, scene, grass, terrain, objects, tools, history, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

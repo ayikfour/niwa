@@ -181,6 +181,17 @@ export const TEX = {
       }
     }
   }),
+  // light, near-neutral boards that take a paint colour well (barn)
+  boards: pixelCanvas(32, 32, (p) => {
+    for (let x = 0; x < 32; x++) {
+      const plank = Math.floor(x / 4), sh = ((plank * 37) % 5) * 5 - 10;
+      for (let y = 0; y < 32; y++) {
+        let v = 214 + sh;
+        if (x % 4 === 3) v = 132; else if ((y + plank * 11) % 16 === 0) v -= 34; else if (rand() < 0.05) v -= 18;
+        p(x, y, v, v * 0.97, v * 0.93);
+      }
+    }
+  }),
   roof: pixelCanvas(32, 32, (p) => {
     for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
       const row = Math.floor(y / 4), ry = y % 4, tx = (x + (row % 2) * 2) % 4, tile = Math.floor((x + (row % 2) * 2) / 4) + row * 9;

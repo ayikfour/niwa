@@ -38,6 +38,7 @@ Bridges are automatic (path stroke across a river).
 ## Tools
 - Ghost preview under the cursor, red when invalid. Click to place, R rotates 90° before placing.
 - Stroke tools (path, fence, river) by drag. Brush (adjustable radius) for foliage.
+- Select (default hand): click an object to select it, drag it to move (ghost follows, red when invalid; buildings snap), R rotates, Delete removes, Esc deselects. Dragging empty ground pans.
 - Delete tool (X) and right-click delete. Undo / redo ⌘Z / ⇧⌘Z (100 steps). Esc cancels.
 
 ## Time & seasons
@@ -50,7 +51,7 @@ Bridges are automatic (path stroke across a river).
 - Sky & season panel (time, speed, season, let-it-change).
 
 ## Out of MVP
-Sound, weather (rain / snowfall), foliage sway, crop fields, touch devices, desktop wrapper, moving placed objects.
+Sound, weather (rain / snowfall), foliage sway, crop fields, touch devices, desktop wrapper.
 
 ## Tech
 Vite + TypeScript + Three.js 0.160. Target 60 fps on a recent MacBook, Chrome + Safari desktop.

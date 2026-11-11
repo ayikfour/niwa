@@ -15,6 +15,8 @@ export class Grass {
   private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide });
 
   params: GrassParams = { ...DEFAULT_GRASS };
+  /** Tiles where no tufts grow (under buildings). */
+  blocked?: (tx: number, tz: number) => boolean;
 
   constructor(private world: World, private parent: THREE.Object3D, private ground: string) { this.build(); }
 
@@ -28,7 +30,7 @@ export class Grass {
         const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
         const tall = rand() < this.params.tallShare, v = rand(), pick = rand();
         rand();
-        if (!grass || k >= this.params.perTile) continue;
+        if (!grass || k >= this.params.perTile || this.blocked?.(tx, tz)) continue;
         this.bb.add(new THREE.Vector3(x, y, z), 0.5, tall ? 1 : 0.5,
           tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
           up, white, true, tall ? 1.4 : 1, { v });
