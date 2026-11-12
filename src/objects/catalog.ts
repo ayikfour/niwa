@@ -11,6 +11,8 @@ export interface ItemDef {
   grid?: [number, number];
   /** Scatter items: personal space (world units) used for spacing and picking. */
   radius: number;
+  /** Trees: how far the crown reaches (world units); buildings must stay at least this far from the trunk. */
+  canopy?: number;
   /** Brush: placements per square unit of brush area per dab. */
   density: number;
   /** Must stand on grass. */
@@ -21,8 +23,8 @@ export interface ItemDef {
 }
 
 export const ITEMS: Record<ItemId, ItemDef> = {
-  oak:       { label: 'Oak',        category: 'Nature',    radius: 0.75, density: 0.1,  grass: true, build: B.oak },
-  pine:      { label: 'Pine',       category: 'Nature',    radius: 0.6,  density: 0.14, grass: true, build: B.pine },
+  oak:       { label: 'Oak',        category: 'Nature',    radius: 0.75, canopy: 1.3, density: 0.1,  grass: true, build: B.oak },
+  pine:      { label: 'Pine',       category: 'Nature',    radius: 0.6,  canopy: 0.95, density: 0.14, grass: true, build: B.pine },
   bush:      { label: 'Bush',       category: 'Nature',    radius: 0.42, density: 0.3,  grass: true, build: B.bush },
   flowers:   { label: 'Flowers',    category: 'Nature',    radius: 0.36, density: 0.8,  grass: true, build: B.flowers },
   tallGrass: { label: 'Tall grass', category: 'Nature',    radius: 0.3,  density: 1.1,  grass: true, build: B.tallGrass },

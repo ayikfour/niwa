@@ -43,7 +43,7 @@ export const U = {
   uLampColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
   // winter: snow settles on up-facing surfaces
   uSnow: { value: 0 }, uSnowColor: { value: new THREE.Vector3(0.86, 0.9, 0.95) },
-  // calm prototype: the season's accent (blossom, autumn reds) as small flecks on solid canopies
+  // the season's accent (blossom, autumn reds) as small flecks on solid canopies
   uAccent: { value: new THREE.Vector3(1, 1, 1) }, uAccentShare: { value: 0 },
 };
 
@@ -127,7 +127,7 @@ const WATER_BODY = `
   diffuseColor.rgb = wc;
 }`;
 
-// calm prototype: leaf clumps a few art pixels across, painted into the albedo in world space (brighter on top)
+// tree canopies: leaf clumps a few art pixels across, painted into the albedo in world space (brighter on top)
 const CLUMP_BODY = `
 {
   // accent flecks ~3 art px across, gathered loosely into drifts so they read as blossom / turning leaves
@@ -146,7 +146,7 @@ export type Billboard = 'sphere' | 'upright' | null;
 export interface ToonOpts {
   color?: string; map?: THREE.Texture | null; alphaTest?: number; vertexColors?: boolean;
   billboard?: Billboard; flat?: boolean; ditherScale?: number; side?: THREE.Side; water?: boolean;
-  /** Paint leaf clumps into the colour (calm prototype foliage). */
+  /** Paint leaf clumps into the colour (tree canopies). */
   clumps?: boolean;
   /** With clumps: sprinkle the season's accent colour as flecks. */
   accent?: boolean;
@@ -170,15 +170,5 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.fragmentShader = fs;
   };
   m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}`;
-  return m;
-}
-
-export function bbDepthMat(map: THREE.Texture, type: Exclude<Billboard, null>) {
-  const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map, alphaTest: 0.5, side: THREE.DoubleSide });
-  m.onBeforeCompile = (s) => {
-    s.uniforms.uTime = U.uTime; s.uniforms.uSway = U.uSway;
-    s.vertexShader = BB_HEAD + s.vertexShader.replace('#include <begin_vertex>', bbBody(type));
-  };
-  m.customProgramCacheKey = () => `bbdepth-${type}`;
   return m;
 }

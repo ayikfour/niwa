@@ -15,22 +15,24 @@ export interface Look {
   shoreBand1: number; shoreBand2: number; foam: number; ripples: number; flowSpeed: number;
   /** Split toning: shadows lean toward one hue, highlights toward another (0 = off). */
   tone: number; toneShadow: string; toneHigh: string;
-  /** Snap every pixel to a fixed palette (0 = off, 1 = on), dithering between the two nearest entries. */
-  palette: number; paletteDither: number;
+  /** Snap every pixel to the fixed palette, dithering between the two nearest entries near their midpoint. */
+  palette: boolean; paletteDither: number;
+  /** Shadow-map filter radius in texels: wide, so shadow edges fade (the banding and dither turn the fade into steps). */
+  shadowSoftness: number;
 }
 
-// Tuned defaults carried over from the Pixzels shading lab.
+// The calm look: muted-but-rich colour locked to a fixed palette, cool soft shadows, no bright rim.
 export const DEFAULT_LOOK: Look = {
-  sunAzimuth: 120, sunElevation: 55, sunIntensity: 1.25, ambient: 0.42, shadows: true,
+  sunAzimuth: 120, sunElevation: 55, sunIntensity: 1.25, ambient: 0.42, shadows: true, shadowSoftness: 22,
   shadowBand: 0.72, halfBand: 1.10, highlightBand: 1.60, halfMix: 0.55,
-  shadowColor: '#a1b0d6', highlightColor: '#fffadb', highlightBoost: 1.22, dither: 0.14,
-  edges: true, edgeThreshold: 0.35, rim: 0.15, rimColor: '#ffffe6', outline: 1.0, outlineColor: '#a8adc2',
-  shafts: 0.3, shaftAngle: 62, shaftWidth: 26, shaftSpeed: 0.25,
+  shadowColor: '#8ea3c6', highlightColor: '#fff3cc', highlightBoost: 1.18, dither: 0.22,
+  edges: true, edgeThreshold: 0.35, rim: 0, rimColor: '#ffffe6', outline: 0.8, outlineColor: '#6f7590',
+  shafts: 0.15, shaftAngle: 62, shaftWidth: 26, shaftSpeed: 0.25,
   clouds: 0.3, cloudScale: 0.12, cloudSpeed: 0.35,
-  exposure: 1.0, saturation: 0.84, contrast: 0.97, gain: '#fffaed', lift: '#080809', posterize: 0, background: '#15191a',
+  exposure: 0.94, saturation: 0.9, contrast: 1.04, gain: '#fffbea', lift: '#06090a', posterize: 0, background: '#15191a',
   waterDeep: '#2f6f7a', waterMid: '#3f8f93', waterShallow: '#74b6aa', foamColor: '#e3efe9',
   shoreBand1: 0.45, shoreBand2: 0.8, foam: 0.6, ripples: 0.05, flowSpeed: 0.5,
-  tone: 0, toneShadow: '#5f8f99', toneHigh: '#e8d3a0', palette: 0, paletteDither: 0.4,
+  tone: 0.25, toneShadow: '#5f8f99', toneHigh: '#efe3c2', palette: true, paletteDither: 0.4,
 };
 
 /** Edges, light shafts, grading, and the pixel-perfect upscale with a sub-pixel offset for smooth panning. */
@@ -128,7 +130,7 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   sun.position.set(center.x + Math.cos(el) * Math.sin(az) * 40, Math.sin(el) * 40, center.z + Math.cos(el) * Math.cos(az) * 40);
   sun.target.position.copy(center);
   sun.intensity = Math.PI * P.sunIntensity; hemi.intensity = Math.PI * P.ambient;
-  sun.castShadow = P.shadows;
+  sun.castShadow = P.shadows; sun.shadow.radius = P.shadowSoftness;
   U.uT1.value = P.shadowBand; U.uT2.value = P.halfBand; U.uT3.value = P.highlightBand; U.uHalfMix.value = P.halfMix; U.uDither.value = P.dither;
   U.uShadowTint.value.copy(lin(P.shadowColor)); U.uHighTint.value.copy(lin(P.highlightColor)).multiplyScalar(P.highlightBoost);
   U.uCloud.value = P.clouds; U.uCloudScale.value = P.cloudScale; U.uCloudSpeed.value = P.cloudSpeed;
@@ -142,6 +144,6 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   u.uLift.value.copy(srgb(P.lift)); u.uGain.value.copy(srgb(P.gain)); u.uPosterize.value = P.posterize;
   u.uBg.value.copy(srgb(P.background));
   u.uTone.value = P.tone; u.uToneShadow.value.copy(srgb(P.toneShadow)); u.uToneHigh.value.copy(srgb(P.toneHigh));
-  u.uPalOn.value = P.palette; u.uPalDither.value = P.paletteDither;
+  u.uPalOn.value = P.palette ? 1 : 0; u.uPalDither.value = P.paletteDither;
   if (document.body.style.background !== P.background) document.body.style.background = P.background;
 }

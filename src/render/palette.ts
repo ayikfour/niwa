@@ -4,10 +4,10 @@ import * as THREE from 'three';
 export const MAX_PAL = 96;
 
 /**
- * Niwa's calm palette (prototype). Muted, hue-shifted ramps: darks lean blue-teal or violet, lights lean
+ * Niwa's palette. Muted, hue-shifted ramps: darks lean blue-teal or violet, lights lean
  * warm yellow, nothing fully saturated. Each ramp runs dark → light.
  */
-export const CALM_PALETTE = [
+export const PALETTE = [
   // foliage & grass: blue-teal darks → olive → warm sage lights
   '#1c2b2a', '#263a33', '#31493a', '#3e5a40', '#4d6a45', '#5f7a4b', '#748a54', '#8c9d61', '#a8b273', '#c4c78e',
   // deep foliage (bluer, for canopy shadow and pines)
@@ -55,7 +55,7 @@ function oklab(hex: string) {
 const rgb = (hex: string) => { const n = parseInt(hex.slice(1), 16); return new THREE.Vector3((n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255); };
 
 /** How many palette entries are real; the arrays are padded to MAX_PAL because three uploads the declared size. */
-export const PALETTE_COUNT = CALM_PALETTE.length;
+export const PALETTE_COUNT = PALETTE.length;
 const pad = (a: THREE.Vector3[]) => [...a, ...Array.from({ length: MAX_PAL - a.length }, () => new THREE.Vector3())];
-export const PALETTE_LAB = pad(CALM_PALETTE.map(oklab));
-export const PALETTE_RGB = pad(CALM_PALETTE.map(rgb));
+export const PALETTE_LAB = pad(PALETTE.map(oklab));
+export const PALETTE_RGB = pad(PALETTE.map(rgb));

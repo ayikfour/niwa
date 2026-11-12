@@ -15,11 +15,12 @@ const col = (v: string) => ({ type: 'color' as const, default: v });
 const CONFIG = {
   presets: {
     default: act('Default light'), morning: act('Morning'), noon: act('Noon'), goldenHour: act('Golden hour'), overcast: act('Overcast'),
-    muted: act('Muted palette'), warm: act('Warm palette'), vivid: act('Vivid palette'),
+    calm: act('Calm palette'), warm: act('Warm palette'), vivid: act('Vivid palette'),
   },
   sunAndShadows: {
     sunAzimuth: [L.sunAzimuth, 0, 360, 1], sunElevation: [L.sunElevation, 5, 89, 1],
     sunIntensity: [L.sunIntensity, 0, 2.5, 0.01], ambient: [L.ambient, 0, 1.5, 0.01], shadows: L.shadows,
+    shadowSoftness: [L.shadowSoftness, 1, 40, 1],
   },
   lightBands: {
     _collapsed: true,
@@ -47,6 +48,8 @@ const CONFIG = {
     _collapsed: true,
     exposure: [L.exposure, 0.5, 1.6, 0.01], saturation: [L.saturation, 0, 1.6, 0.01], contrast: [L.contrast, 0.6, 1.5, 0.01],
     gain: col(L.gain), lift: col(L.lift), posterize: [L.posterize, 0, 32, 1], background: col(L.background),
+    tone: [L.tone, 0, 1, 0.01], toneShadow: col(L.toneShadow), toneHigh: col(L.toneHigh),
+    palette: L.palette, paletteDither: [L.paletteDither, 0, 1, 0.01],
   },
   camera: { _collapsed: true, tilt: [30, 20, 60, 1], zoom: [3, 1, 6, 1], rotateTime: [0.35, 0.15, 1, 0.01], smoothRotation: false },
   drawing: { _collapsed: true, lockAfter: [STROKE.lockAfter, 1, 8, 1], turnTolerance: [STROKE.turn, 0.5, 3, 0.05] },
@@ -62,9 +65,9 @@ const LIGHT: Record<string, Partial<Look>> = {
   overcast: { sunAzimuth: 120, sunElevation: 55, sunIntensity: 0.45, ambient: 0.78, shadows: false, shadowColor: '#b3bccc', highlightColor: '#ffffff', highlightBoost: 1.06, shafts: 0, clouds: 0 },
 };
 const PALETTE: Record<string, Partial<Look>> = {
-  muted: { saturation: 0.84, contrast: 0.97, lift: '#080809', gain: '#fffaed', background: '#15191a' },
-  warm: { saturation: 0.92, contrast: 1.0, lift: '#0a0803', gain: '#ffffdb', background: '#19180f' },
-  vivid: { saturation: 1.08, contrast: 1.04, lift: '#000000', gain: '#ffffff', background: '#121618' },
+  calm: { exposure: DEFAULT_LOOK.exposure, saturation: DEFAULT_LOOK.saturation, contrast: DEFAULT_LOOK.contrast, lift: DEFAULT_LOOK.lift, gain: DEFAULT_LOOK.gain, tone: DEFAULT_LOOK.tone, background: DEFAULT_LOOK.background },
+  warm: { saturation: 0.92, contrast: 1.0, lift: '#0a0803', gain: '#ffffdb', tone: 0.35, background: '#19180f' },
+  vivid: { saturation: 1.08, contrast: 1.06, lift: '#000000', gain: '#ffffff', tone: 0.15, background: '#121618' },
 };
 
 /** Which folder each flat key lives in, so flat patches can be written back as nested updates. */
@@ -90,7 +93,7 @@ function nest(flat: Record<string, unknown>) {
 export function createLookPanel(onChange: (t: Tuning) => void) {
   createDialRoot({ position: 'top-right', theme: 'dark' });
   const kit = createDialKit('Shading & lighting', CONFIG as never, {
-    id: 'niwa-look',
+    id: 'niwa-look-2', // new id: values saved for the old look would otherwise override the calm defaults
     persist: true,
     onAction: (path: string) => {
       const key = path.split('.').pop()!;
@@ -98,7 +101,7 @@ export function createLookPanel(onChange: (t: Tuning) => void) {
         const keep = flatten(kit.getValues() as Record<string, unknown>);
         // a light preset starts from the defaults, but keeps grading, camera and grass as they are
         const patch: Record<string, unknown> = { ...DEFAULT_LOOK, ...LIGHT[key] };
-        for (const k of ['exposure', 'saturation', 'contrast', 'gain', 'lift', 'posterize', 'background']) patch[k] = keep[k];
+        for (const k of ['exposure', 'saturation', 'contrast', 'gain', 'lift', 'posterize', 'background', 'tone', 'toneShadow', 'toneHigh', 'palette', 'paletteDither']) patch[k] = keep[k];
         kit.setValues(nest(patch) as never);
       } else if (PALETTE[key]) kit.setValues(nest(PALETTE[key]) as never);
     },

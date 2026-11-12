@@ -2,8 +2,6 @@ import * as THREE from 'three';
 import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import { makeRng } from '../render/shared';
-import { CALM_MODELS } from '../objects/calmBuild';
-import { BIG_TREES, type CalmLayers } from '../render/style';
 import type { Season } from './seasons';
 import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -14,15 +12,14 @@ export interface Check { ok: boolean; clears: Rec[] }
 
 const tmpV = new THREE.Vector3();
 
-// ---------- calm prototype: soft occlusion blobs on the ground ----------
+// ---------- soft occlusion blobs on the ground ----------
 // Multiplied over whatever is already drawn; overlapping blobs compound, so woods get a darker floor.
-// The mesh is a grid draped over the terrain (so it never hangs out past a ledge); uK scales the falloff
-// per mesh for the bigger-trees layer.
+// Each is a grid draped over the terrain, so it never hangs out past a ledge.
 const BLOB_MAT = new THREE.ShaderMaterial({
-  uniforms: { uColor: { value: new THREE.Color('#4f5d74') }, uK: { value: 1 } },
+  uniforms: { uColor: { value: new THREE.Color('#4f5d74') } },
   vertexShader: 'attribute float aStr; attribute vec2 aOff; varying vec2 vOff; varying float vS; void main(){ vOff = aOff; vS = aStr; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform vec3 uColor; uniform float uK; varying vec2 vOff; varying float vS;
-    void main(){ float r = length(vOff) / uK; float a = vS * (1.0 - smoothstep(0.15, 1.0, r));
+  fragmentShader: `uniform vec3 uColor; varying vec2 vOff; varying float vS;
+    void main(){ float r = length(vOff); float a = vS * (1.0 - smoothstep(0.15, 1.0, r));
       if (a < 0.003) discard;
       gl_FragColor = vec4(mix(vec3(1.0), uColor, a), 1.0); }`,
   transparent: true, depthWrite: false, blending: THREE.MultiplyBlending, premultipliedAlpha: true,
@@ -31,8 +28,8 @@ const BLOB_MAT = new THREE.ShaderMaterial({
 /** Blobs per item: [radius x, radius z, strength]. A tight contact shadow plus, for trees, a wide soft canopy one. */
 function blobsFor(item: ItemId): [number, number, number][] {
   switch (item) {
-    case 'oak': return [[0.55, 0.55, 0.55], [1.5, 1.5, 0.3]];
-    case 'pine': return [[0.5, 0.5, 0.5], [1.15, 1.15, 0.28]];
+    case 'oak': return [[0.75, 0.75, 0.55], [2.0, 2.0, 0.3]];
+    case 'pine': return [[0.68, 0.68, 0.5], [1.55, 1.55, 0.28]];
     case 'bush': return [[0.65, 0.65, 0.45]];
     case 'rock': return [[0.5, 0.5, 0.4]];
     case 'cottage': return [[1.9, 1.7, 0.32]];
@@ -48,9 +45,9 @@ const BLOB_STEP = 0.25; // grid spacing (world units) of the draped blob mesh
 function blobGeo(rec: Rec, world: World) {
   const list = blobsFor(rec.item);
   if (!list.length) return null;
-  const kMax = CALM_MODELS[rec.item]?.tree ? BIG_TREES : 1, swap = ITEMS[rec.item].rotates && rec.rot % 2 === 1;
+  const swap = ITEMS[rec.item].rotates && rec.rot % 2 === 1;
   const parts = list.map(([rx0, rz0, str]) => {
-    const [rx, rz] = swap ? [rz0, rx0] : [rx0, rz0], ex = rx * kMax, ez = rz * kMax;
+    const [rx, rz] = swap ? [rz0, rx0] : [rx0, rz0], ex = rx, ez = rz;
     const g = new THREE.PlaneGeometry(ex * 2, ez * 2, Math.ceil(ex * 2 / BLOB_STEP), Math.ceil(ez * 2 / BLOB_STEP)).rotateX(-Math.PI / 2);
     const p = g.attributes.position, off: number[] = [], st: number[] = [];
     for (let i = 0; i < p.count; i++) {
@@ -69,8 +66,7 @@ function makeBlobs(rec: Rec, world: World) {
   const g = blobGeo(rec, world);
   if (!g) return null;
   const m = new THREE.Mesh(g, BLOB_MAT);
-  m.raycast = () => {}; m.renderOrder = 1; m.frustumCulled = false; m.userData.k = 1;
-  m.onBeforeRender = () => { BLOB_MAT.uniforms.uK.value = m.userData.k; BLOB_MAT.uniformsNeedUpdate = true; };
+  m.raycast = () => {}; m.renderOrder = 1; m.frustumCulled = false;
   return m;
 }
 
@@ -79,7 +75,7 @@ export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 /** Everything the player has placed on the island, plus the rules for where things may go. */
 export class Objects {
   readonly group = new THREE.Group();
-  private live = new Map<number, { rec: Rec; model: Model; holder: THREE.Group; calm: Model | null; blobs: THREE.Mesh | null }>();
+  private live = new Map<number, { rec: Rec; model: Model; holder: THREE.Group; blobs: THREE.Mesh | null }>();
   private hidden = new Set<number>();
   /** Tile → id of the grid object standing on it (0 = free). */
   private occ = new Int32Array(N * N);
@@ -148,8 +144,8 @@ export class Objects {
     const s = W.surface(tx, tz);
     if (s === Surface.Water || (def.grass && s !== Surface.Grass)) return no;
     if (W.hasFence(tx, tz) && item !== 'flowers' && item !== 'tallGrass') return no; // only small plants grow between rails
-    // keep clear of buildings, including the canopy's lean over them
-    const r = def.radius * 0.55;
+    // keep clear of buildings, including the canopy's reach over them
+    const r = def.canopy ?? def.radius * 0.55;
     for (const [ox, oz] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
       const [qx, qz] = W.tileAt(x + ox, z + oz);
       if (W.inBounds(qx, qz) && this.blockedBy(qx, qz, ignore)) return no;
@@ -188,15 +184,11 @@ export class Objects {
     const model = this.build(rec), holder = new THREE.Group();
     holder.userData.id = rec.id;
     holder.add(model.root);
-    // calm prototype: a calm twin from the same seed, plus ground blobs; shown per render pass by setStyle
-    const cm = CALM_MODELS[rec.item];
-    const calm = cm ? cm.build(makeRng(rec.seed)) : null;
-    if (calm) { this.place(calm.root, rec); calm.recolor(this.season); calm.root.visible = false; holder.add(calm.root); }
     const blobs = makeBlobs(rec, this.world);
-    if (blobs) { blobs.position.set(rec.x, 0, rec.z); blobs.visible = false; holder.add(blobs); }
+    if (blobs) { blobs.position.set(rec.x, 0, rec.z); holder.add(blobs); }
     holder.visible = !this.hidden.has(rec.id);
     this.group.add(holder);
-    this.live.set(rec.id, { rec, model, holder, calm, blobs });
+    this.live.set(rec.id, { rec, model, holder, blobs });
     this.nextId = Math.max(this.nextId, rec.id + 1);
     if (ITEMS[rec.item].grid) {
       for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot)) this.occ[this.world.idx(tx, tz)] = rec.id;
@@ -209,7 +201,6 @@ export class Objects {
     if (!l) return;
     this.group.remove(l.holder);
     l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
-    l.calm?.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
     l.blobs?.geometry.dispose();
     this.live.delete(id);
     if (ITEMS[l.rec.item].grid) {
@@ -220,9 +211,8 @@ export class Objects {
 
   /** Re-seat every object on the ground after the land changed. */
   reposition() {
-    for (const { rec, model, calm, blobs } of this.live.values()) {
+    for (const { rec, model, blobs } of this.live.values()) {
       this.place(model.root, rec);
-      if (calm) this.place(calm.root, rec);
       if (blobs) this.placeBlobs(blobs, rec);
     }
   }
@@ -232,36 +222,6 @@ export class Objects {
     m.position.set(rec.x, 0, rec.z);
     const g = blobGeo(rec, this.world);
     if (g && g !== m.geometry) { m.geometry.dispose(); m.geometry = g; }
-  }
-
-  /** The largest scale (up to BIG_TREES) at which a tree's canopy stays clear of buildings. */
-  private fitScale(rec: Rec) {
-    const rc = ITEMS[rec.item].radius * 2;
-    for (let k = BIG_TREES; k > 1; k -= 0.05) {
-      let clear = true;
-      for (let a = 0; a < 8 && clear; a++) {
-        const [tx, tz] = this.world.tileAt(rec.x + Math.cos(a * Math.PI / 4) * rc * k * 0.85, rec.z + Math.sin(a * Math.PI / 4) * rc * k * 0.85);
-        if (this.world.inBounds(tx, tz) && this.occupied(tx, tz)) clear = false;
-      }
-      if (clear) return k;
-    }
-    return 1;
-  }
-
-  /**
-   * Calm prototype: dress every object for one render pass. `null` = the current look; otherwise the
-   * calm layers decide which model shows, whether trees are scaled up, and whether ground blobs show.
-   */
-  setStyle(L: CalmLayers | null) {
-    for (const { rec, model, calm, blobs } of this.live.values()) {
-      const cm = CALM_MODELS[rec.item];
-      const useCalm = !!(L && calm && cm && L[cm.layer]);
-      // only items with a calm twin swap (flowers hide their own root in autumn and winter)
-      if (calm) { model.root.visible = !useCalm; calm.root.visible = useCalm; }
-      const k = L && L.bigTrees && cm?.tree ? this.fitScale(rec) : 1;
-      model.root.scale.setScalar(k); calm?.root.scale.setScalar(k);
-      if (blobs) { blobs.visible = !!(L && L.ao); blobs.userData.k = k; }
-    }
   }
 
   /** Temporarily hide objects (the one being moved, plants a building would sweep away). */
@@ -322,6 +282,6 @@ export class Objects {
 
   setSeason(s: Season) {
     this.season = s;
-    for (const { model, calm } of this.live.values()) { model.recolor(s); calm?.recolor(s); }
+    for (const { model } of this.live.values()) model.recolor(s);
   }
 }

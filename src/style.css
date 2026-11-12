@@ -57,21 +57,3 @@ canvas.grabbing, canvas.grabbing:active { cursor: grabbing; }
 .clock .auto { display: flex; align-items: center; gap: 5px; color: var(--muted); padding: 0 6px; cursor: pointer; }
 .clock .day { color: var(--muted); font-variant-numeric: tabular-nums; }
 
-/* calm-look prototype: compare controls and split line */
-.compare { position: fixed; left: 16px; bottom: 74px; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 14px; font-size: 13px; white-space: nowrap; max-width: calc(100vw - 32px); overflow-x: auto; }
-.compare[hidden] { display: none; }
-.compare .modes, .compare .layers { display: flex; gap: 2px; align-items: center; }
-.compare button { font: inherit; color: var(--text); background: transparent; border: 0; border-radius: 8px; padding: 5px 8px; cursor: pointer; }
-.compare button:hover { background: rgba(255, 255, 255, .08); }
-.compare button.on { background: rgba(255, 255, 255, .18); }
-.compare button:disabled { color: var(--muted); cursor: default; }
-.compare label { display: flex; align-items: center; gap: 4px; color: var(--muted); padding: 0 5px; cursor: pointer; }
-.compare .label { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 4px 0 2px; }
-.compare .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
-.split-line { position: fixed; top: 0; bottom: 0; width: 18px; margin-left: -9px; cursor: ew-resize; z-index: 5; touch-action: none; }
-.split-line[hidden] { display: none; }
-.split-line::before { content: ''; position: absolute; left: 8px; top: 0; bottom: 0; width: 2px; background: rgba(255, 255, 255, .7); box-shadow: 0 0 6px rgba(0, 0, 0, .4); }
-.split-line .grip { position: absolute; left: 1px; top: 50%; width: 16px; height: 36px; margin-top: -18px; border-radius: 8px; background: rgba(255, 255, 255, .85); }
-.split-line .tag { position: absolute; top: 64px; font-size: 12px; padding: 3px 8px; border-radius: 6px; background: rgba(20, 26, 24, .7); color: var(--text); white-space: nowrap; }
-.split-line .tag.left { right: 14px; }
-.split-line .tag.right { left: 14px; }

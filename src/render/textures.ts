@@ -22,7 +22,8 @@ export function pixelCanvas(w: number, h: number, draw: (put: Put) => void) {
 const jitter = (v: number, a: number) => Math.max(0, Math.min(255, Math.round(v + (rand() - 0.5) * 2 * a)));
 
 // ---------- billboard atlas 128×48 ----------
-// leaf clusters (16×16), short tufts / flowers / sprouts (8×8), tall grass & reeds (8×16)
+// leaf clusters (16×16, top row: no longer used since trees became solid, but still drawn so the seeded
+// drawing of every later cell stays the same), short tufts / flowers / sprouts (8×8), tall grass & reeds (8×16)
 export const ATW = 128, ATH = 48;
 export const atlas = pixelCanvas(ATW, ATH, (put) => {
   for (let v = 0; v < 4; v++) {
@@ -91,8 +92,6 @@ export const atlas = pixelCanvas(ATW, ATH, (put) => {
 /** UV rect [u0, v0, u1, v1] of an atlas cell given in pixels. */
 export const cell = (x: number, y: number, w: number, h: number): [number, number, number, number] => [x / ATW, 1 - (y + h) / ATH, (x + w) / ATW, 1 - y / ATH];
 export const CELLS = {
-  oak: [0, 1, 2, 3].map(v => cell(v * 16, 0, 16, 16)),
-  pine: [0, 1].map(v => cell(64 + v * 16, 0, 16, 16)),
   tufts: [0, 1, 2, 3].map(v => cell(v * 8, 16, 8, 8)),
   tall: [0, 1, 2, 3, 4, 5].map(v => cell(v * 8, 32, 8, 16)),
   flowers: [0, 1, 2, 3, 4, 5].map(i => cell(32 + i * 8, 16, 8, 8)),
