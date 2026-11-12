@@ -35,8 +35,13 @@ export const DEFAULT_LOOK: Look = {
   tone: 0.25, toneShadow: '#5f8f99', toneHigh: '#efe3c2', palette: true, paletteDither: 0.4,
 };
 
-/** Edges, light shafts, grading, and the pixel-perfect upscale with a sub-pixel offset for smooth panning. */
+/**
+ * Two passes. The art pass runs once per art pixel: edges, light shafts, grading, toning and the palette lock
+ * (by far the most expensive part, so it must not run per screen pixel). The upscale pass then shows the
+ * art image pixel-perfect with a sub-pixel offset for smooth panning.
+ */
 export function createPost(rt: THREE.WebGLRenderTarget) {
+  const art = new THREE.WebGLRenderTarget(1, 1, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, depthBuffer: false });
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       tColor: { value: rt.texture }, tDepth: { value: rt.depthTexture }, uRes: { value: new THREE.Vector2() }, uScreen: { value: new THREE.Vector2() },
@@ -71,8 +76,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
                     0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z);
       }
       void main(){
-        vec2 css = gl_FragCoord.xy / uDpr;
-        vec2 px = floor((css - uScreen * 0.5) / uScale + uRes * 0.5 + uOffset);
+        vec2 px = floor(gl_FragCoord.xy); // one fragment per art pixel
         vec4 src = texture2D(tColor, (px + 0.5) / uRes);
         if (src.a < 0.01) { gl_FragColor = vec4(uBg, 1.0); return; }
         vec3 c = pow(max(src.rgb * uExposure, 0.0), vec3(1.0 / 2.2));
@@ -119,9 +123,31 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
         gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
       }`,
   });
-  const scene = new THREE.Scene();
-  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat));
-  return { mat, scene, camera: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1) };
+  // upscale: shares the camera rig's uniforms with the art pass
+  const u = mat.uniforms;
+  const up = new THREE.ShaderMaterial({
+    uniforms: { tArt: { value: art.texture }, uRes: u.uRes, uScreen: u.uScreen, uOffset: u.uOffset, uScale: u.uScale, uDpr: u.uDpr },
+    vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `uniform sampler2D tArt; uniform vec2 uRes; uniform vec2 uScreen; uniform vec2 uOffset; uniform float uScale; uniform float uDpr;
+      void main(){
+        vec2 css = gl_FragCoord.xy / uDpr;
+        vec2 px = floor((css - uScreen * 0.5) / uScale + uRes * 0.5 + uOffset);
+        gl_FragColor = texture2D(tArt, (px + 0.5) / uRes);
+      }`,
+  });
+  const quad = new THREE.PlaneGeometry(2, 2), camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const artScene = new THREE.Scene(), scene = new THREE.Scene();
+  artScene.add(new THREE.Mesh(quad, mat)); scene.add(new THREE.Mesh(quad, up));
+  return {
+    /** The art pass material: the look and the camera rig write its uniforms. */
+    mat,
+    /** Run both passes onto the screen. */
+    render(renderer: THREE.WebGLRenderer) {
+      if (art.width !== rt.width || art.height !== rt.height) art.setSize(rt.width, rt.height);
+      renderer.setRenderTarget(art); renderer.render(artScene, camera);
+      renderer.setRenderTarget(null); renderer.render(scene, camera);
+    },
+  };
 }
 
 export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.HemisphereLight, post: THREE.ShaderMaterial, center: THREE.Vector3) {

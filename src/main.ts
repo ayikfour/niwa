@@ -203,7 +203,7 @@ function frame(now: number) {
   const t1 = performance.now();
   stats.beginRender();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
-  renderer.setRenderTarget(null); renderer.render(post.scene, post.camera);
+  post.render(renderer);
   stats.endRender();
   const t2 = performance.now();
   if (waterTiles < 0) waterTiles = world.surf.reduce((n, s) => n + (s === Surface.Water ? 1 : 0), 0);
@@ -214,4 +214,4 @@ function frame(now: number) {
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
