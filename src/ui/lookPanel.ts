@@ -91,7 +91,18 @@ function nest(flat: Record<string, unknown>) {
 }
 
 export function createLookPanel(onChange: (t: Tuning) => void) {
-  createDialRoot({ position: 'top-right', theme: 'dark' });
+  // a developer tool: hidden until T is pressed (the visibility is remembered)
+  const host = document.createElement('div');
+  host.className = 'tuning';
+  document.body.append(host);
+  let shown = false;
+  try { shown = localStorage.getItem('niwa:tuning') === '1'; } catch { /* storage unavailable */ }
+  const show = (on: boolean) => {
+    shown = on; host.hidden = !on; document.body.classList.toggle('tuning-open', on);
+    try { localStorage.setItem('niwa:tuning', on ? '1' : '0'); } catch { /* ignore */ }
+  };
+  show(shown);
+  createDialRoot({ target: host, position: 'top-right', theme: 'dark' });
   const kit = createDialKit('Shading & lighting', CONFIG as never, {
     id: 'niwa-look-2', // new id: values saved for the old look would otherwise override the calm defaults
     persist: true,
@@ -108,6 +119,7 @@ export function createLookPanel(onChange: (t: Tuning) => void) {
   } as never);
   kit.subscribe((v) => onChange(flatten(v as Record<string, unknown>) as unknown as Tuning));
   return {
+    toggle() { show(!shown); },
     /** Keep the panel in sync when the camera zoom changes from the wheel or keyboard. */
     setZoom(z: number) { if ((flatten(kit.getValues() as Record<string, unknown>).zoom as number) !== z) kit.setValue('camera.zoom', z); },
   };

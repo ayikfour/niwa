@@ -6,11 +6,21 @@ import { DIRS, HALF, N, Surface, World } from './world';
 
 // ---------- path painting ----------
 const PX = N * 16;
-const pathCanvas = document.createElement('canvas');
-pathCanvas.width = pathCanvas.height = PX;
-const pathCtx = pathCanvas.getContext('2d')!;
-const pathTex = new THREE.CanvasTexture(pathCanvas);
-pathTex.magFilter = pathTex.minFilter = THREE.NearestFilter; pathTex.generateMipmaps = false; pathTex.colorSpace = THREE.SRGBColorSpace;
+/**
+ * One island's path image and material. Each Features owns its own: the build menu's scratch island
+ * must never paint over the real island's paths.
+ */
+function makePathLayer() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = PX;
+  const ctx = canvas.getContext('2d')!;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true }); // trodden snow: the path still shows
+  mat.polygonOffset = true; mat.polygonOffsetFactor = -1; mat.polygonOffsetUnits = -1;
+  return { ctx, tex, mat };
+}
+type PathLayer = ReturnType<typeof makePathLayer>;
 
 /** Smooth value noise in [0, 1). */
 function vnoise(x: number, y: number, salt: number) {
@@ -19,8 +29,8 @@ function vnoise(x: number, y: number, salt: number) {
   return a + (b - a) * s(xf) + (c - a) * s(yf) + (a - b - c + d) * s(xf) * s(yf);
 }
 
-function paintPaths(W: World) {
-  const img = pathCtx.createImageData(PX, PX), data = img.data;
+function paintPaths(W: World, layer: PathLayer) {
+  const img = layer.ctx.createImageData(PX, PX), data = img.data;
   // a neighbour counts as path if it's path (or a bridge) on the same level
   const joins = (tx: number, tz: number, x: number, z: number) =>
     W.inBounds(x, z) && (W.isPath(x, z) || W.bridge[W.idx(x, z)] > 0) && W.level(x, z) === W.level(tx, tz);
@@ -58,12 +68,10 @@ function paintPaths(W: World) {
       }
     }
   }
-  pathCtx.putImageData(img, 0, 0);
-  pathTex.needsUpdate = true;
+  layer.ctx.putImageData(img, 0, 0);
+  layer.tex.needsUpdate = true;
 }
 
-const pathMat = toonMat({ map: pathTex, alphaTest: 0.5 });
-pathMat.polygonOffset = true; pathMat.polygonOffsetFactor = -1; pathMat.polygonOffsetUnits = -1;
 
 /** Collects boxes per material and merges them into one mesh each (fences, bridges, spring stones). */
 class Batch {
@@ -89,6 +97,8 @@ class Batch {
 export class Features {
   readonly group = new THREE.Group();
 
+  private paths = makePathLayer();
+
   constructor(private world: World) { this.build(); }
 
   build() {
@@ -110,7 +120,7 @@ export class Features {
    */
   private buildPaths() {
     const W = this.world, pos: number[] = [], uv: number[] = [], idx: number[] = [];
-    paintPaths(W);
+    paintPaths(W, this.paths);
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.isPath(tx, tz)) continue;
       const y = W.topY(tx, tz) + 0.004, x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;
@@ -126,7 +136,7 @@ export class Features {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setIndex(idx);
-    const m = new THREE.Mesh(g, pathMat);
+    const m = new THREE.Mesh(g, this.paths.mat);
     m.receiveShadow = true;
     return m;
   }

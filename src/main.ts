@@ -6,7 +6,9 @@ import { U } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
 import { createLookPanel, type Tuning } from './ui/lookPanel';
-import { createToolbar } from './ui/toolbar';
+import { createBuildMenu } from './ui/buildMenu';
+import { Thumbs } from './render/thumbs';
+import { readSave, writeSave } from './world/save';
 import { ITEMS } from './objects/catalog';
 import { History } from './tools/history';
 import { BRUSH, Tools } from './tools/tools';
@@ -20,6 +22,7 @@ import { Grass } from './world/grass';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
 import { Clock, skyAt, type Sky } from './world/sky';
 import { Ambient } from './world/ambient';
+import { SnowMap } from './world/snowMap';
 import { glassMat } from './objects/build';
 import { createClockPanel } from './ui/clockPanel';
 import { DEFAULT_LOOK } from './render/post';
@@ -48,7 +51,9 @@ Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 26, bottom: -26, n
 sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
 scene.add(hemi, sun, sun.target);
 
-let season: SeasonName = 'spring';
+/** The autosaved island, if there is one (read before anything is built, so it starts in the saved season). */
+const saved = readSave();
+let season: SeasonName = saved?.meta.season ?? 'spring';
 /** The season as drawn right now (part-way between two during the ~1 s crossfade). */
 let cur: Season = SEASONS[season], fadeFrom: Season = cur, fadeT = 1;
 const world = World.starter();
@@ -59,8 +64,8 @@ scene.add(objects.group);
 let grassDirty = false, worldDirty = false, waterTiles = -1;
 objects.onGridChange = () => { grassDirty = true; };
 starterLand(new Editor(world, objects));
-const starterSnap = world.snapshot();
 loadStarter(objects);
+if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); for (const r of saved.objects) objects.add(r); }
 const water = new Water(world), features = new Features(world), ambient = new Ambient(world);
 scene.add(water.group, features.group, ambient.group);
 const grass = new Grass(world, scene, cur.ground);
@@ -69,6 +74,11 @@ terrain.build(cur.ground);
 grass.build();
 grassDirty = false;
 ambient.placeFlies();
+
+// how deep the snow lies on the ground: rebuilt (only while there's snow) when the land or objects change
+const snowMap = new SnowMap();
+U.uSnowMap.value = snowMap.texture; U.uSnowMapOn.value = 1;
+let snowDirty = true;
 
 /** Rebuild everything drawn from the land after an edit, undo or reset. */
 function refreshWorld() {
@@ -80,6 +90,7 @@ function refreshWorld() {
   grass.build();
   objects.reposition();
   ambient.placeFlies();
+  snowDirty = true;
 }
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
@@ -88,26 +99,44 @@ const tools = new Tools(scene, world, terrain, objects, history, rig, renderer.d
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
+let thumbs: Thumbs | null = null;
 const stats = new Stats(renderer);
 
-// ---------- build toolbar ----------
-const toolbar = createToolbar({
+// ---------- build menu ----------
+const buildMenu = createBuildMenu({
   select: (t) => tools.setTool(t === tools.tool ? null : t),
   undo: () => history.undo(),
   redo: () => history.redo(),
   reset: () => {
+    // a total reset: empty, flat meadow. One undo step brings everything back.
     tools.setTool(null); tools.selected = null;
-    objects.clear(); world.restore(starterSnap); loadStarter(objects);
-    refreshWorld(); history.clear();
+    history.do({ add: [], remove: objects.records, world: { before: world.snapshot(), after: new World().snapshot() } });
+    saveNow();
   },
+  thumbs: (canvases) => (thumbs ??= new Thumbs(renderer)).render(base, SEASONS[season], rig.elev, canvases),
 });
 const syncToolbar = () => {
-  toolbar.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo, tools.selected ? ITEMS[tools.selected.item].label : null);
+  buildMenu.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo, tools.selected ? ITEMS[tools.selected.item].label : null);
   renderer.domElement.classList.toggle('tool', tools.tool !== null);
 };
-tools.onChange = syncToolbar; history.onChange = syncToolbar; syncToolbar();
+tools.onChange = syncToolbar; history.onChange = () => { syncToolbar(); scheduleSave(); snowDirty = true; }; syncToolbar();
+
+// ---------- autosave ----------
+let saveTimer = 0;
+function saveNow() {
+  clearTimeout(saveTimer);
+  writeSave(world, objects.records, { hour: clock.hour, day: clock.day, speed: clock.speed, playing: clock.playing, season, letChange });
+}
+/** Save shortly after a change (edits come in bursts: a stroke, then undo, …). */
+function scheduleSave() { clearTimeout(saveTimer); saveTimer = window.setTimeout(saveNow, 800); }
+addEventListener('pagehide', saveNow);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+setInterval(saveNow, 30000); // keeps the time of day roughly where it was
 
 // ---------- tuning panel ----------
+/** The tuned look changed: redraw thumbnails once the sliders settle. */
+let thumbTimer = 0, thumbLook = '';
+function invalidateThumbs() { clearTimeout(thumbTimer); thumbTimer = window.setTimeout(() => buildMenu.invalidate(), 300); }
 let base: Tuning = { ...DEFAULT_LOOK } as Tuning;
 const panel = createLookPanel((t: Tuning) => {
   base = t;
@@ -118,13 +147,16 @@ const panel = createLookPanel((t: Tuning) => {
   else if (t.bladeTone !== gp.bladeTone) { gp.bladeTone = t.bladeTone; grass.recolor(cur.ground); }
   STROKE.lockAfter = t.lockAfter; STROKE.turn = t.turnTolerance;
   rig.rotateTime = t.rotateTime; rig.smoothRotate = t.smoothRotation;
-  hud.setInfo({ tilt: t.tilt, zoom: rig.zoom });
+  // thumbnails only depend on the light, colours and tilt (not zoom, grass or drawing settings)
+  const key = JSON.stringify([t.tilt, ...Object.keys(DEFAULT_LOOK).map((k) => t[k as keyof Tuning])]);
+  if (key !== thumbLook) { thumbLook = key; invalidateThumbs(); }
 });
-rig.onZoom = (z) => { panel.setZoom(z); hud.setInfo({ zoom: z }); };
+rig.onZoom = (z) => { panel.setZoom(z); };
 
 // ---------- time & seasons ----------
 const clock = new Clock();
-let letChange = false;
+let letChange = saved?.meta.letChange ?? false;
+if (saved) Object.assign(clock, { hour: saved.meta.hour, day: saved.meta.day, speed: saved.meta.speed, playing: saved.meta.playing });
 /** Paint the land and everything on it in a season (or a blend of two). */
 function applySeason(S: Season) {
   terrain.recolor(S.ground); grass.recolor(S.ground, S.snow); objects.setSeason(S); tools.setSeason(S);
@@ -139,12 +171,13 @@ function setAccent(S: Season) {
 function setSeason(s: SeasonName) {
   if (s === season) return;
   fadeFrom = cur; season = s; fadeT = 0;
-  clockPanel.setSeason(s); hud.setInfo({ season: SEASONS[s].label });
+  clockPanel.setSeason(s); hud.setInfo(SEASONS[s].label);
+  scheduleSave();
 }
-const clockPanel = createClockPanel(clock, { season: setSeason, letChange: (on) => { letChange = on; } });
+const clockPanel = createClockPanel(clock, { season: setSeason, letChange: (on) => { letChange = on; }, changed: scheduleSave });
 clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_ORDER[(SEASON_ORDER.indexOf(season) + 1) % 4]); };
-clockPanel.setSeason(season); hud.setInfo({ season: SEASONS[season].label });
-U.uSnow.value = cur.snow; setAccent(cur);
+clockPanel.setSeason(season); clockPanel.setLetChange(letChange); hud.setInfo(SEASONS[season].label);
+applySeason(cur); // the starting (possibly saved) season, everywhere
 
 const sky: Sky = { look: { ...DEFAULT_LOOK }, tint: new THREE.Vector3(), night: 0 };
 const DAY_GLASS = new THREE.Color('#9fb4ba'), NIGHT_GLASS = new THREE.Color('#ffd27a'), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
@@ -164,10 +197,20 @@ const keys = new Set<string>();
 addEventListener('keydown', (e) => {
   const el = e.target as HTMLElement;
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') {
+    // close the controls card, then (with nothing to cancel) the build menu
+    if (hud.closeHelp()) return;
+    if (!tools.tool && !tools.selected && buildMenu.open) { buildMenu.setOpen(false); return; }
+  }
   if (tools.key(e)) return;
   if (e.key === '`') { hud.toggleStats(); return; }
-  if (e.metaKey || e.ctrlKey) return;
-  const k = e.key.toLowerCase(); keys.add(k);
+  if (e.key === '?') { hud.toggleHelp(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (k === 'b') { buildMenu.setOpen(!buildMenu.open); return; }
+  if (k === 't') { panel.toggle(); return; }
+  if (/^[1-9]$/.test(k) && buildMenu.pick(+k)) return;
+  keys.add(k);
   if (k === 'p') clockPanel.togglePlay();
   if (k === 'q') rig.rotate(-1);
   if (k === 'e') rig.rotate(1);
@@ -194,11 +237,14 @@ function frame(now: number) {
     fadeT = Math.min(1, fadeT + dt / 1.0);
     cur = blendSeason(fadeFrom, SEASONS[season], THREE.MathUtils.smoothstep(fadeT, 0, 1));
     applySeason(cur);
+    if (fadeT === 1) buildMenu.invalidate();
   }
+  thumbs?.tick();
   updateSky(dt);
   tools.update();
   if (worldDirty) refreshWorld();
   if (grassDirty) { grassDirty = false; grass.build(); }
+  if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt);
   const t1 = performance.now();
   stats.beginRender();
@@ -214,4 +260,4 @@ function frame(now: number) {
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, snowMap, U, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

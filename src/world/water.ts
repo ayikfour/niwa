@@ -27,7 +27,7 @@ const fallMat = new THREE.ShaderMaterial({
       vec3 c = seg > 0.72 ? uLight : (seg < 0.22 ? uDeep : uMid);
       if (min(vEdge.x, vEdge.y) < 1.5 / 16.0) c = uDeep; // dark lip only at a sheet's free ends
       if (vW.y > vTop - 2.0 / 16.0) c = uFoam;
-      c = mix(c, vec3(0.62, 0.74, 0.8), uIce * 0.55);
+      c = mix(c, vec3(0.5, 0.7, 0.76), uIce * 0.2); // falls keep running in winter, a little colder
       float a = vRim > 0.5 ? smoothstep(vTop - 3.6, vTop - 2.2, vW.y) : 1.0;
       if (bayer4(gl_FragCoord.xy) > a) discard;
       gl_FragColor = vec4(c * uTint, 1.0);

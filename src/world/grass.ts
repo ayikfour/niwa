@@ -6,16 +6,20 @@ import { DIRS, HALF, N, Surface, World } from './world';
 
 export interface GrassParams { perTile: number; tallShare: number; bladeTone: number; }
 export const DEFAULT_GRASS: GrassParams = { perTile: 3, tallShare: 0.35, bladeTone: 0.88 };
+/** Winter reeds, dried out. */
+const STRAW = new THREE.Color('#b59d68');
 const MAX_PER_TILE = 40; // rng stride per tile, so changing density keeps existing tufts in place
 
 /** Tiny pixel grass tufts gathered at edges and in patches over the grass (never placed by the player). */
 export class Grass {
   mesh: THREE.Mesh | null = null;
-  private bb = new Billboards<{ v: number }>();
+  private bb = new Billboards<{ v: number; reed?: boolean }>();
   private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide });
 
   params: GrassParams = { ...DEFAULT_GRASS };
   private snow = 0;
+  /** Snow has settled: only a sparse share of tufts stays above it. */
+  private get buried() { return this.snow >= 0.5; }
   get count() { return this.bb.count; }
   /** Tiles where no tufts grow (under buildings). */
   blocked?: (tx: number, tz: number) => boolean;
@@ -40,7 +44,7 @@ export class Grass {
   build() {
     if (this.mesh) { this.parent.remove(this.mesh); this.mesh.geometry.dispose(); }
     const rand = makeRng(99), up = new THREE.Vector3(0, 1, 0), white = new THREE.Color(1, 1, 1);
-    this.bb = new Billboards();
+    this.bb = new Billboards<{ v: number; reed?: boolean }>();
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       const y = this.world.topY(tx, tz) - 0.02, grass = this.world.surface(tx, tz) === Surface.Grass;
       const n = grass ? Math.min(MAX_PER_TILE, Math.round(this.params.perTile * this.weight(tx, tz) + hash3(tx, tz, 0, 7))) : this.params.perTile;
@@ -48,7 +52,7 @@ export class Grass {
         const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
         const tall = rand() < this.params.tallShare && !this.world.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
         rand();
-        if (!grass || k >= n || this.blocked?.(tx, tz)) continue;
+        if (!grass || k >= n || this.blocked?.(tx, tz) || (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
         this.bb.add(new THREE.Vector3(x, y, z), 0.5, tall ? 1 : 0.5,
           tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
           up, white, true, tall ? 1.4 : 1, { v });
@@ -61,10 +65,10 @@ export class Grass {
       DIRS.forEach(([dx, dz], d) => {
         if (!this.world.isWater(tx + dx, tz + dz) || this.world.level(tx + dx, tz + dz) !== this.world.level(tx, tz)) return;
         for (let k = 0; k < 2; k++) {
-          if (hash3(tx, tz, d * 3 + k, 41) < 0.45) continue; // about one reed clump per bank side
+          if (hash3(tx, tz, d * 3 + k, 41) < (this.buried ? 0.85 : 0.45)) continue; // about one reed clump per bank side (few in winter)
           const t = 0.15 + hash3(tx, tz, d * 3 + k, 42) * 0.7, inset = 0.08 + hash3(tx, tz, d * 3 + k, 43) * 0.12;
           const x = tx - HALF + (dx ? (dx > 0 ? 1 - inset : inset) : t), z = tz - HALF + (dz ? (dz > 0 ? 1 - inset : inset) : t);
-          this.bb.add(new THREE.Vector3(x, y, z), 0.5, 1, CELLS.reeds[k % 2], up, white, true, 1.1, { v: 0.4 + k * 0.2 });
+          this.bb.add(new THREE.Vector3(x, y, z), 0.5, 1, CELLS.reeds[k % 2], up, white, true, 1.1, { v: 0.4 + k * 0.2, reed: true });
         }
       });
     }
@@ -73,14 +77,19 @@ export class Grass {
     this.recolor(this.ground);
   }
 
-  /** Tufts are a shade of the ground; under snow they sink into it (only a few tips poke out). */
+  /**
+   * Tufts are a shade of the ground. Under snow most are buried (the tufts are rebuilt once the snow
+   * settles); the few left keep the meadow's green. Reeds dry to straw.
+   */
   recolor(ground: string, snow = this.snow) {
+    const wasBuried = this.buried;
     this.ground = ground; this.snow = snow;
     if (!this.mesh) return;
-    const g = new THREE.Color(ground);
+    if (this.buried !== wasBuried) { this.build(); return; }
+    const g = new THREE.Color(ground), reed = new THREE.Color(ground).lerp(STRAW, snow);
     this.bb.recolor(this.mesh, (m, c) => {
       const tone = this.params.bladeTone + m.v * 0.12 + (m.v > 0.85 ? 0.3 : 0);
-      c.copy(g).multiplyScalar(m.v < 0.85 ? tone + (1 - tone) * snow * 0.9 : tone);
+      c.copy(m.reed ? reed : g).multiplyScalar(tone);
     });
   }
 }

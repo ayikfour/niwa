@@ -67,7 +67,7 @@ export class Terrain {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     g.setIndex(idx);
-    const m = new THREE.Mesh(g, toonMat({ vertexColors: true }));
+    const m = new THREE.Mesh(g, toonMat({ vertexColors: true, ground: true }));
     m.receiveShadow = true;
     return m;
   }

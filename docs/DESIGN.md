@@ -24,7 +24,8 @@ A cozy sandbox: build a tiny floating-island diorama. No goals, no costs. Web on
 - Fixed **32×32** floating island with a soil/rock cliff edge.
 - **Discrete height levels** (step = 0.5 tile). Cliff texture on step faces. (Fallback: flat, if steps eat the schedule.)
 - Surfaces: grass, dirt path, stone path, water.
-- New game = small starter scene. "Reset island" (confirmed) restores it. Single autosave slot.
+- New game = small starter scene. "Reset island" (confirmed) is a total reset: every object, path, fence and water removed, the land flattened to one level of meadow. It's one undo step (⌘Z brings it all back).
+- **Autosave**, one slot in localStorage: the land (heights, surfaces, water hints, bridges, fences), every placed object (item, seed, position, rotation — the seed rebuilds the same variant), the time, day, speed, season and let-it-change. Saved ~0.8 s after each edit, when the tab is hidden or closed, and every 30 s. A versioned format; an unreadable save falls back to the starter scene. Undo history isn't saved.
 
 ## Catalogue (MVP)
 | Category | Items |
@@ -52,11 +53,20 @@ Bridges are automatic (path stroke across a river).
 ## Time & seasons
 - Running 24h clock, 1 day = 24 real minutes; slider, play/pause (P), 1× / 4× speed. The tuning panel's light is the daytime look; dawn, dusk and night blend over it (a tint over all lit surfaces, warmer/bluer band colours), and the sun (moon at night, same arc) moves ±50° around the tuned azimuth so the visible faces stay lit.
 - Night: windows glow; lanterns and windows throw stepped, dithered light pools (shader light list, no real lights). Chimney smoke always; fireflies after dark (most in summer, none in winter).
-- Seasons: spring / summer / autumn / winter. Manual switch + optional "let it change" (advances every few days). ~1 s colour crossfade. Winter: snow on up-facing surfaces (roofs, canopy tops, paths; patchy on slopes), grass tufts sink into the snow, ice-tinted water. Flowers hidden in autumn/winter.
+- Seasons: spring / summer / autumn / winter. Manual switch + optional "let it change" (advances every few days). ~1 s colour crossfade. Winter: trees and grass keep their summer greens; the snow does the work.
+  - **Ground:** an island-wide snow-depth map (`world/snowMap.ts`, 4 texels per tile, rebuilt only when the land or objects change) gives full snow, a dithered band of thin snow, and bare meadow: bare rings under tree crowns, a dry strip under the eaves along building walls, melted edges along water and step lips, scattered bare patches. Snow is a cool off-white with brighter drifts and blue shadows; no warm highlight and little band dither on snow.
+  - **Everything else** holds a share of snow in blobs: roofs ~55% (tiles show through), rocks and decks the same, oak and bush crowns their tops, pines their tier tops.
+  - **Paths** show through as trodden snow. Most grass tufts are buried, a sparse share of short ones pokes out; reeds thin out and dry to straw.
+  - **Water:** moving water stays open (darker, cooler), ice shelves grow from the banks, still ponds freeze in a few broad sheets with crack lines; waterfalls keep running. Flowers hidden in autumn/winter.
 
 ## UI
-- Clean glassy panels (Figtree). "Build" button opens category sidebar + item list with self-rendered thumbnails (no costs).
-- Sky & season panel (time, speed, season, let-it-change).
+- Clean glassy panels (Figtree). Text that sits on the scene (title, tool hint) gets a dark chip, so it reads over snow and sky.
+- **Dock** (bottom left): Build, Select, Delete, Undo, Redo, Reset island (asks first).
+- **Build menu** (B, or the Build button): categories down the side (Nature, Buildings, Paths, Water & land, Decor), item tiles on the right (thumbnails shown at 3×, the island's default pixel size); 1–9 picks the n-th item. Thumbnails are rendered by the game's own pipeline (toon light, outlines, grading, palette lock) on a little diorama cut from the corner of a scratch island, in the current season and the daytime look. They're drawn on first open and after a season or light change (not zoom), two per frame. The scratch island has its own path image, separate from the real island's.
+- **Tool hint** at the bottom centre (above the dock on narrow windows).
+- **Sky & season card** (top right): time with a sun / moon, day number, 1× / 4×, play / pause, a scrubber coloured like the day, the four seasons, "let the seasons change".
+- **Controls card** behind a "?" button (bottom right), also on the ? key.
+- Developer extras: the tuning panel (T) and performance stats (`) are hidden by default; their visibility is remembered.
 
 ## Out of MVP
 Sound, weather (rain / snowfall), foliage sway, crop fields, touch devices, desktop wrapper.

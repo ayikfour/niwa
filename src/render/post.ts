@@ -50,7 +50,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uOutline: { value: 1 }, uOutlineColor: { value: new THREE.Vector3(0.66, 0.68, 0.76) },
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
       uExposure: { value: 1 }, uSat: { value: 1 }, uContrast: { value: 1 }, uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
-      uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() },
+      uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() }, uBgAlpha: { value: 1 },
       uTone: { value: 0 }, uToneShadow: { value: new THREE.Vector3(1, 1, 1) }, uToneHigh: { value: new THREE.Vector3(1, 1, 1) },
       uPal: { value: PALETTE_LAB }, uPalRgb: { value: PALETTE_RGB }, uPalCount: { value: PALETTE_COUNT }, uPalOn: { value: 0 }, uPalDither: { value: 0.6 },
     },
@@ -60,7 +60,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uniform float uScale; uniform float uDpr; uniform float uTime;
       uniform float uEdges; uniform float uEdge; uniform float uRim; uniform vec3 uRimColor; uniform float uOutline; uniform vec3 uOutlineColor;
       uniform float uShafts; uniform vec2 uShaftDir; uniform float uShaftWidth; uniform float uShaftSpeed;
-      uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg;
+      uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg; uniform float uBgAlpha;
       uniform float uTone; uniform vec3 uToneShadow; uniform vec3 uToneHigh;
       uniform vec3 uPal[${MAX_PAL}]; uniform vec3 uPalRgb[${MAX_PAL}]; uniform int uPalCount; uniform float uPalOn; uniform float uPalDither;
       float D(vec2 p){ return texture2D(tDepth, (p + 0.5) / uRes).r; }
@@ -78,7 +78,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       void main(){
         vec2 px = floor(gl_FragCoord.xy); // one fragment per art pixel
         vec4 src = texture2D(tColor, (px + 0.5) / uRes);
-        if (src.a < 0.01) { gl_FragColor = vec4(uBg, 1.0); return; }
+        if (src.a < 0.01) { gl_FragColor = vec4(uBg, uBgAlpha); return; }
         vec3 c = pow(max(src.rgb * uExposure, 0.0), vec3(1.0 / 2.2));
         if (uEdges > 0.5) {
           float d = D(px);
@@ -143,9 +143,14 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
     mat,
     /** Run both passes onto the screen. */
     render(renderer: THREE.WebGLRenderer) {
+      this.renderArt(renderer);
+      renderer.setRenderTarget(null); renderer.render(scene, camera);
+    },
+    /** Only the art pass: the finished image at art resolution (used for the build menu's thumbnails). */
+    renderArt(renderer: THREE.WebGLRenderer) {
       if (art.width !== rt.width || art.height !== rt.height) art.setSize(rt.width, rt.height);
       renderer.setRenderTarget(art); renderer.render(artScene, camera);
-      renderer.setRenderTarget(null); renderer.render(scene, camera);
+      return art;
     },
   };
 }
