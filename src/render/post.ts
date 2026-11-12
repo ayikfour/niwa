@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { NOISE, U, lin, srgb } from './shared';
+import { MAX_PAL, PALETTE_COUNT, PALETTE_LAB, PALETTE_RGB } from './palette';
 
 /** Everything that shapes the final look. This is the daytime light; the clock blends dawn, dusk and night over it (see world/sky). */
 export interface Look {
@@ -12,6 +13,10 @@ export interface Look {
   exposure: number; saturation: number; contrast: number; gain: string; lift: string; posterize: number; background: string;
   waterDeep: string; waterMid: string; waterShallow: string; foamColor: string;
   shoreBand1: number; shoreBand2: number; foam: number; ripples: number; flowSpeed: number;
+  /** Split toning: shadows lean toward one hue, highlights toward another (0 = off). */
+  tone: number; toneShadow: string; toneHigh: string;
+  /** Snap every pixel to a fixed palette (0 = off, 1 = on), dithering between the two nearest entries. */
+  palette: number; paletteDither: number;
 }
 
 // Tuned defaults carried over from the Pixzels shading lab.
@@ -25,6 +30,7 @@ export const DEFAULT_LOOK: Look = {
   exposure: 1.0, saturation: 0.84, contrast: 0.97, gain: '#fffaed', lift: '#080809', posterize: 0, background: '#15191a',
   waterDeep: '#2f6f7a', waterMid: '#3f8f93', waterShallow: '#74b6aa', foamColor: '#e3efe9',
   shoreBand1: 0.45, shoreBand2: 0.8, foam: 0.6, ripples: 0.05, flowSpeed: 0.5,
+  tone: 0, toneShadow: '#5f8f99', toneHigh: '#e8d3a0', palette: 0, paletteDither: 0.4,
 };
 
 /** Edges, light shafts, grading, and the pixel-perfect upscale with a sub-pixel offset for smooth panning. */
@@ -38,6 +44,8 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
       uExposure: { value: 1 }, uSat: { value: 1 }, uContrast: { value: 1 }, uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
       uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() },
+      uTone: { value: 0 }, uToneShadow: { value: new THREE.Vector3(1, 1, 1) }, uToneHigh: { value: new THREE.Vector3(1, 1, 1) },
+      uPal: { value: PALETTE_LAB }, uPalRgb: { value: PALETTE_RGB }, uPalCount: { value: PALETTE_COUNT }, uPalOn: { value: 0 }, uPalDither: { value: 0.6 },
     },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: `${NOISE}
@@ -46,7 +54,20 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uniform float uEdges; uniform float uEdge; uniform float uRim; uniform vec3 uRimColor; uniform float uOutline; uniform vec3 uOutlineColor;
       uniform float uShafts; uniform vec2 uShaftDir; uniform float uShaftWidth; uniform float uShaftSpeed;
       uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg;
+      uniform float uTone; uniform vec3 uToneShadow; uniform vec3 uToneHigh;
+      uniform vec3 uPal[${MAX_PAL}]; uniform vec3 uPalRgb[${MAX_PAL}]; uniform int uPalCount; uniform float uPalOn; uniform float uPalDither;
       float D(vec2 p){ return texture2D(tDepth, (p + 0.5) / uRes).r; }
+      vec3 toLin(vec3 c){ return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+      vec3 oklab(vec3 c){
+        c = toLin(clamp(c, 0.0, 1.0));
+        vec3 lms = vec3(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b,
+                        0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b,
+                        0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b);
+        lms = pow(max(lms, 0.0), vec3(1.0 / 3.0));
+        return vec3(0.2104542553 * lms.x + 0.7936177850 * lms.y - 0.0040720468 * lms.z,
+                    1.9779984951 * lms.x - 2.4285922050 * lms.y + 0.4505937099 * lms.z,
+                    0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z);
+      }
       void main(){
         vec2 css = gl_FragCoord.xy / uDpr;
         vec2 px = floor((css - uScreen * 0.5) / uScale + uRes * 0.5 + uOffset);
@@ -68,7 +89,31 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
         c = c * uGain + uLift * (1.0 - c);
         float l = dot(c, vec3(0.299, 0.587, 0.114)); c = mix(vec3(l), c, uSat);
         c = (c - 0.5) * uContrast + 0.5;
+        if (uTone > 0.0) {
+          // tints normalised to unit brightness, so toning shifts hue without darkening
+          float lt = dot(clamp(c, 0.0, 1.0), vec3(0.299, 0.587, 0.114));
+          vec3 ts = uToneShadow / max(dot(uToneShadow, vec3(0.299, 0.587, 0.114)), 1e-3);
+          vec3 th = uToneHigh / max(dot(uToneHigh, vec3(0.299, 0.587, 0.114)), 1e-3);
+          c = mix(c, c * mix(ts, th, smoothstep(0.15, 0.75, lt)), uTone);
+        }
         if (uPosterize > 1.5) c = floor(c * uPosterize + bayer4(px) * 0.999) / uPosterize;
+        if (uPalOn > 0.5) {
+          // nearest two palette colours in OKLab; ordered dither picks between them by how close each is
+          vec3 lab = oklab(c);
+          float d1 = 1e9, d2 = 1e9; int i1 = 0, i2 = 0;
+          for (int i = 0; i < ${MAX_PAL}; i++) {
+            if (i >= uPalCount) break;
+            vec3 e = uPal[i] - lab; e.yz *= 2.0; // keep hue and colourfulness, so muted colours don't fall onto the greys
+            float d = dot(e, e);
+            if (d < d1) { d2 = d1; i2 = i1; d1 = d; i1 = i; } else if (d < d2) { d2 = d; i2 = i; }
+          }
+          // t: 0 = exactly the nearest colour, 0.5 = halfway to the second. Only colours near halfway dither,
+          // so flat areas stay one clean colour and the checker appears only along transitions.
+          float t = sqrt(d1) / max(sqrt(d1) + sqrt(d2), 1e-5);
+          float p = smoothstep(0.5 - 0.5 * uPalDither, 0.5, t) * 0.5;
+          int k = (bayer4(px) < p) ? i2 : i1;
+          c = uPalRgb[k];
+        }
         gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
       }`,
   });
@@ -96,5 +141,7 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   u.uExposure.value = P.exposure; u.uSat.value = P.saturation; u.uContrast.value = P.contrast;
   u.uLift.value.copy(srgb(P.lift)); u.uGain.value.copy(srgb(P.gain)); u.uPosterize.value = P.posterize;
   u.uBg.value.copy(srgb(P.background));
+  u.uTone.value = P.tone; u.uToneShadow.value.copy(srgb(P.toneShadow)); u.uToneHigh.value.copy(srgb(P.toneHigh));
+  u.uPalOn.value = P.palette; u.uPalDither.value = P.paletteDither;
   if (document.body.style.background !== P.background) document.body.style.background = P.background;
 }

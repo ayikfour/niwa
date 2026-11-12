@@ -5,6 +5,8 @@ import { atlas, CELLS } from '../render/textures';
 import { DIRS, HALF, N, Surface, World } from './world';
 
 export interface GrassParams { perTile: number; tallShare: number; bladeTone: number; }
+/** Calm prototype: tufts gather along edges (water, paths, steps, fences, buildings) and in loose meadow patches. */
+export interface GrassOpts { cluster?: boolean }
 export const DEFAULT_GRASS: GrassParams = { perTile: 11, tallShare: 0.35, bladeTone: 0.74 };
 const MAX_PER_TILE = 40; // rng stride per tile, so changing density keeps existing tufts in place
 
@@ -20,7 +22,19 @@ export class Grass {
   /** Tiles where no tufts grow (under buildings). */
   blocked?: (tx: number, tz: number) => boolean;
 
-  constructor(private world: World, private parent: THREE.Object3D, private ground: string) { this.build(); }
+  constructor(private world: World, private parent: THREE.Object3D, private ground: string, private opts: GrassOpts = {}) { this.build(); }
+
+  /** How many tufts a tile gets relative to perTile when clustering: few in open meadow, more near edges. */
+  private weight(tx: number, tz: number) {
+    const W = this.world, lv = W.level(tx, tz);
+    for (const [dx, dz] of DIRS) {
+      const x = tx + dx, z = tz + dz;
+      if (!W.inBounds(x, z) || W.surface(x, z) !== Surface.Grass || W.level(x, z) !== lv || this.blocked?.(x, z)) return 1.6;
+    }
+    if (W.hasFence(tx, tz)) return 1.6;
+    const p = Math.sin(tx * 0.55 + tz * 0.3) * Math.sin(tz * 0.47 - tx * 0.21);
+    return p > 0.45 ? 0.8 : 0.1;
+  }
 
   build() {
     if (this.mesh) { this.parent.remove(this.mesh); this.mesh.geometry.dispose(); }
@@ -28,11 +42,12 @@ export class Grass {
     this.bb = new Billboards();
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       const y = this.world.topY(tx, tz) - 0.02, grass = this.world.surface(tx, tz) === Surface.Grass;
+      const n = grass && this.opts.cluster ? Math.min(MAX_PER_TILE, Math.round(this.params.perTile * this.weight(tx, tz) + hash3(tx, tz, 0, 7))) : this.params.perTile;
       for (let k = 0; k < MAX_PER_TILE; k++) {
         const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
         const tall = rand() < this.params.tallShare && !this.world.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
         rand();
-        if (!grass || k >= this.params.perTile || this.blocked?.(tx, tz)) continue;
+        if (!grass || k >= n || this.blocked?.(tx, tz)) continue;
         this.bb.add(new THREE.Vector3(x, y, z), 0.5, tall ? 1 : 0.5,
           tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
           up, white, true, tall ? 1.4 : 1, { v });

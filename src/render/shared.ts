@@ -43,6 +43,8 @@ export const U = {
   uLampColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
   // winter: snow settles on up-facing surfaces
   uSnow: { value: 0 }, uSnowColor: { value: new THREE.Vector3(0.86, 0.9, 0.95) },
+  // calm prototype: the season's accent (blossom, autumn reds) as small flecks on solid canopies
+  uAccent: { value: new THREE.Vector3(1, 1, 1) }, uAccentShare: { value: 0 },
 };
 
 export const NOISE = `
@@ -125,17 +127,37 @@ const WATER_BODY = `
   diffuseColor.rgb = wc;
 }`;
 
+// calm prototype: leaf clumps a few art pixels across, painted into the albedo in world space (brighter on top)
+const CLUMP_BODY = `
+{
+  // accent flecks ~3 art px across, gathered loosely into drifts so they read as blossom / turning leaves
+  if (uAccentOn > 0.5 && uAccentShare > 0.0) {
+    vec3 cell = floor(vWPos * 5.0);
+    float h = hash2(cell.xz + cell.y * 7.13), grp = vnoise(vWPos.xz * 1.1 + vWPos.y * 0.7);
+    if (h * (0.55 + 0.9 * grp) > 1.0 - uAccentShare * 1.2) diffuseColor.rgb = uAccent * vColor;
+  }
+  vec3 q = vWPos * 3.2;
+  float n = vnoise(vec2(q.x + q.y * 0.8, q.z - q.y * 0.6)) * 0.62 + vnoise(vec2(q.x * 2.3 - q.y, q.z * 2.3 + q.y * 1.3)) * 0.38;
+  n += vWNrm.y * 0.12;
+  diffuseColor.rgb *= n > 0.62 ? 1.18 : (n < 0.4 ? 0.8 : 1.0);
+}`;
+
 export type Billboard = 'sphere' | 'upright' | null;
 export interface ToonOpts {
   color?: string; map?: THREE.Texture | null; alphaTest?: number; vertexColors?: boolean;
   billboard?: Billboard; flat?: boolean; ditherScale?: number; side?: THREE.Side; water?: boolean;
+  /** Paint leaf clumps into the colour (calm prototype foliage). */
+  clumps?: boolean;
+  /** With clumps: sprinkle the season's accent colour as flecks. */
+  accent?: boolean;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
     s.uniforms.uDitherScale = { value: ditherScale };
+    s.uniforms.uAccentOn = { value: accent ? 1 : 0 };
     // water ices over instead; grass tufts already take the season's ground colour
     s.uniforms.uSnowable = { value: water || billboard === 'upright' ? 0 : 1 };
     let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
@@ -144,9 +166,10 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
     if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
+    if (clumps) fs = 'uniform vec3 uAccent; uniform float uAccentShare; uniform float uAccentOn;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + CLUMP_BODY);
     s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}`;
   return m;
 }
 
