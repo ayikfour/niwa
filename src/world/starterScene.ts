@@ -1,7 +1,8 @@
 import { ITEMS, type ItemId } from '../objects/catalog';
 import { makeRng } from '../render/shared';
+import { Editor } from './edit';
 import { Objects } from './objects';
-import { HALF, N } from './world';
+import { dirIndex, HALF, N } from './world';
 
 type Spot = [ItemId, number, number, number?]; // item, tile x, tile z, rotation
 
@@ -16,6 +17,19 @@ const HAND: Spot[] = [
   ['tallGrass', 10, 19], ['tallGrass', 11, 23], ['tallGrass', 26, 21], ['tallGrass', 7, 18],
   ['rock', 20, 12], ['rock', 8, 15], ['rock', 27, 26],
 ];
+
+/** The starter land features: a river from a spring on the hill, over two steps and off the front edge;
+ *  a path from the cottage across a bridge; a stone forecourt; a pond; a little pen by the barn. */
+export function starterLand(ed: Editor) {
+  for (let z = 8; z < N; z++) ed.water(7, z, dirIndex(0, 1)); // down the hill and off the front edge → waterfall
+  ed.paint(21, 9, 1);
+  for (let x = 2; x <= 12; x++) ed.path(x, 21, false, 1);
+  for (let x = 13; x <= 18; x++) ed.path(x, 21, true, 1);
+  // a little pen against the barn's doors
+  for (let x = 25; x <= 28; x++) { ed.fence(x, 16); ed.fence(x, 20); }
+  for (let z = 17; z <= 19; z++) ed.fence(28, z);
+  ed.world.solveWater();
+}
 
 /** Fill the island with the starter scene (anything that doesn't fit is skipped). */
 export function loadStarter(objects: Objects) {

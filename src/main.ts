@@ -4,17 +4,22 @@ import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
 import { U } from './render/shared';
 import { createHud } from './ui/hud';
+import { Stats } from './ui/stats';
 import { createLookPanel, type Tuning } from './ui/lookPanel';
 import { createToolbar } from './ui/toolbar';
 import { ITEMS } from './objects/catalog';
 import { History } from './tools/history';
 import { BRUSH, Tools } from './tools/tools';
+import { STROKE } from './tools/gridStroke';
 import { Objects } from './world/objects';
-import { loadStarter } from './world/starterScene';
+import { loadStarter, starterLand } from './world/starterScene';
+import { Editor } from './world/edit';
+import { Features } from './world/features';
+import { Water } from './world/water';
 import { Grass } from './world/grass';
 import { SEASONS, type SeasonName } from './world/seasons';
 import { Terrain } from './world/terrain';
-import { HALF, World } from './world/world';
+import { HALF, Surface, World } from './world/world';
 
 // ---------- renderer ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -44,26 +49,48 @@ const terrain = new Terrain(world, SEASONS[season].ground);
 scene.add(terrain.group);
 const objects = new Objects(world, SEASONS[season]);
 scene.add(objects.group);
-let grassDirty = false;
+let grassDirty = false, worldDirty = false, waterTiles = -1;
 objects.onGridChange = () => { grassDirty = true; };
+starterLand(new Editor(world, objects));
+const starterSnap = world.snapshot();
 loadStarter(objects);
+const water = new Water(world), features = new Features(world);
+scene.add(water.group, features.group);
 const grass = new Grass(world, scene, SEASONS[season].ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
+terrain.build(SEASONS[season].ground);
 grass.build();
 grassDirty = false;
 
+/** Rebuild everything drawn from the land after an edit, undo or reset. */
+function refreshWorld() {
+  worldDirty = false; grassDirty = false; waterTiles = -1;
+  world.solveWater();
+  terrain.build(SEASONS[season].ground);
+  water.build();
+  features.build();
+  grass.build();
+  objects.reposition();
+}
+
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
-const history = new History(objects);
+const history = new History(objects, world, () => { worldDirty = true; });
 const tools = new Tools(scene, world, terrain, objects, history, rig, renderer.domElement, SEASONS[season]);
+tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
+const stats = new Stats(renderer);
 
 // ---------- build toolbar ----------
 const toolbar = createToolbar({
   select: (t) => tools.setTool(t === tools.tool ? null : t),
   undo: () => history.undo(),
   redo: () => history.redo(),
-  reset: () => { tools.setTool(null); tools.selected = null; objects.clear(); loadStarter(objects); history.clear(); },
+  reset: () => {
+    tools.setTool(null); tools.selected = null;
+    objects.clear(); world.restore(starterSnap); loadStarter(objects);
+    refreshWorld(); history.clear();
+  },
 });
 const syncToolbar = () => {
   toolbar.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo, tools.selected ? ITEMS[tools.selected.item].label : null);
@@ -81,11 +108,14 @@ const panel = createLookPanel((t: Tuning) => {
     terrain.recolor(SEASONS[season].ground);
     grass.recolor(SEASONS[season].ground);
     objects.setSeason(SEASONS[season]);
+    U.uIce.value = SEASONS[season].ice;
     tools.setSeason(SEASONS[season]);
   }
   const gp = grass.params;
   if (t.perTile !== gp.perTile || t.tallShare !== gp.tallShare) { Object.assign(gp, { perTile: t.perTile, tallShare: t.tallShare, bladeTone: t.bladeTone }); grass.build(); }
   else if (t.bladeTone !== gp.bladeTone) { gp.bladeTone = t.bladeTone; grass.recolor(SEASONS[season].ground); }
+  STROKE.lockAfter = t.lockAfter; STROKE.turn = t.turnTolerance;
+  rig.rotateTime = t.rotateTime; rig.smoothRotate = t.smoothRotation;
   hud.setInfo({ season: SEASONS[season].label, tilt: t.tilt, zoom: rig.zoom });
 });
 rig.onZoom = (z) => { panel.setZoom(z); hud.setInfo({ zoom: z }); };
@@ -96,6 +126,7 @@ addEventListener('keydown', (e) => {
   const el = e.target as HTMLElement;
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable) return;
   if (tools.key(e)) return;
+  if (e.key === '`') { hud.toggleStats(); return; }
   if (e.metaKey || e.ctrlKey) return;
   const k = e.key.toLowerCase(); keys.add(k);
   if (k === 'q') rig.rotate(-1);
@@ -109,8 +140,8 @@ addEventListener('blur', () => keys.clear());
 // ---------- loop ----------
 let last = performance.now();
 function frame(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
-  hud.tick(now);
+  const frameMs = now - last, dt = Math.min(0.05, frameMs / 1000); last = now;
+  const t0 = performance.now();
   U.uTime.value = now / 1000;
   const sp = 260 * dt;
   if (keys.has('a')) rig.panBy(sp, 0);
@@ -119,11 +150,21 @@ function frame(now: number) {
   if (keys.has('s')) rig.panBy(0, -sp);
   rig.update(dt);
   tools.update();
+  if (worldDirty) refreshWorld();
   if (grassDirty) { grassDirty = false; grass.build(); }
+  water.update(dt);
+  const t1 = performance.now();
+  stats.beginRender();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   renderer.setRenderTarget(null); renderer.render(post.scene, post.camera);
+  stats.endRender();
+  const t2 = performance.now();
+  if (waterTiles < 0) waterTiles = world.surf.reduce((n, s) => n + (s === Surface.Water ? 1 : 0), 0);
+  const res = post.mat.uniforms.uRes.value;
+  const sum = stats.frame(now, frameMs, t1 - t0, t2 - t1, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y });
+  if (sum) hud.setStats(sum.fps, sum.lines);
 }
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { world, rig, scene, grass, terrain, objects, tools, history, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { world, rig, scene, grass, terrain, objects, tools, history, water, features, refreshWorld, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

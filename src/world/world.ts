@@ -6,25 +6,119 @@ export const HALF = N / 2;
 /** Height of one terrain step, in world units (= 12 art pixels). */
 export const LH = 0.75;
 export const MAX_LEVEL = 4;
+/** Lowest level the ground can be dug to (still above the island's underside). */
+export const MIN_LEVEL = -2;
 /** How far the island's earth reaches below level 0. */
 export const DEPTH = 3;
+/** Water surface and river bed, below the tile's ground level. */
+export const WATER_DROP = 0.12, BED_DROP = 0.42;
 
 export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3 }
+/** Neighbour directions; a tile's `flow` is an index into this list (-1 = still water / none). */
+export const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+export const dirIndex = (dx: number, dz: number) => DIRS.findIndex(([x, z]) => x === dx && z === dz);
+
+/** Everything about the land itself (not the placed objects): what undo snapshots. */
+export interface Snap { h: Int8Array; surf: Uint8Array; flow: Int8Array; spring: Uint8Array; bridge: Uint8Array; fence: Uint8Array; hint: Int8Array }
 
 export class World {
   readonly h = new Int8Array(N * N);
   readonly surf = new Uint8Array(N * N);
+  /** Water flow direction per tile (index into DIRS), -1 for still water. Derived: see solveWater(). */
+  readonly flow = new Int8Array(N * N).fill(-1);
+  /** 1 where a stream rises (derived). */
+  readonly spring = new Uint8Array(N * N);
+  /** The drag direction water was painted in (index into DIRS, -1 none): breaks ties on flat ground. */
+  readonly hint = new Int8Array(N * N).fill(-1);
+  /** Bridge over a water tile: 0 none, 1 runs along x, 2 runs along z. */
+  readonly bridge = new Uint8Array(N * N);
+  /** 1 where a fence post stands; rails join posts on neighbouring tiles at the same level. */
+  readonly fence = new Uint8Array(N * N);
 
   inBounds(x: number, z: number) { return x >= 0 && z >= 0 && x < N && z < N; }
   idx(x: number, z: number) { return z * N + x; }
-  level(x: number, z: number) { return this.inBounds(x, z) ? this.h[this.idx(x, z)] : -1; }
+  level(x: number, z: number) { return this.inBounds(x, z) ? this.h[this.idx(x, z)] : -99; }
   surface(x: number, z: number) { return this.surf[this.idx(x, z)] as Surface; }
+  isWater(x: number, z: number) { return this.inBounds(x, z) && this.surf[this.idx(x, z)] === Surface.Water; }
+  isPath(x: number, z: number) { if (!this.inBounds(x, z)) return false; const s = this.surf[this.idx(x, z)]; return s === Surface.Dirt || s === Surface.Stone; }
+  flowOf(x: number, z: number) { return this.flow[this.idx(x, z)]; }
+  /** Water on (x, z) pours over its side `d`: off the island, or down onto lower ground or water. */
+  spills(x: number, z: number, d: number) {
+    if (!this.isWater(x, z)) return false;
+    const nx = x + DIRS[d][0], nz = z + DIRS[d][1];
+    return !this.inBounds(nx, nz) || this.h[this.idx(nx, nz)] < this.h[this.idx(x, z)];
+  }
+  hasFence(x: number, z: number) { return this.inBounds(x, z) && this.fence[this.idx(x, z)] === 1; }
+  /** Ground level of the tile (the bank height for water tiles). */
   topY(x: number, z: number) { return this.level(x, z) * LH; }
+  waterY(x: number, z: number) { return this.topY(x, z) - WATER_DROP; }
+  /** Height of the visible ground surface: the river bed for water tiles. */
+  groundY(x: number, z: number) { return this.isWater(x, z) ? this.topY(x, z) - BED_DROP : this.topY(x, z); }
 
   /** World position → tile coordinates. */
   tileAt(wx: number, wz: number) { return [Math.floor(wx + HALF), Math.floor(wz + HALF)] as const; }
   /** Ground height under a world position (flat per tile). */
   heightAt(wx: number, wz: number) { const [x, z] = this.tileAt(wx, wz); return this.inBounds(x, z) ? this.topY(x, z) : 0; }
+
+  snapshot(): Snap {
+    return { h: this.h.slice(), surf: this.surf.slice(), flow: this.flow.slice(), spring: this.spring.slice(), bridge: this.bridge.slice(), fence: this.fence.slice(), hint: this.hint.slice() };
+  }
+  restore(s: Snap) {
+    this.h.set(s.h); this.surf.set(s.surf); this.flow.set(s.flow); this.spring.set(s.spring);
+    this.bridge.set(s.bridge); this.fence.set(s.fence); this.hint.set(s.hint);
+  }
+
+  /**
+   * Work out how all water moves, from the land alone. Water at one level forms a body; a body
+   * with somewhere to pour (a lower neighbour, or the island edge) runs toward its nearest spill,
+   * one without stays still. Ties go to the direction the water was painted in. A stream rises
+   * (spring) at the upper end of a line of flowing water that nothing feeds.
+   */
+  solveWater() {
+    const dist = new Int16Array(N * N).fill(-1), queue: number[] = [];
+    this.flow.fill(-1); this.spring.fill(0);
+    const pick = (i: number, ok: (d: number) => boolean) => {
+      const h = this.hint[i];
+      if (h >= 0 && ok(h)) return h;
+      for (let d = 0; d < 4; d++) if (ok(d)) return d;
+      return -1;
+    };
+    for (let i = 0; i < N * N; i++) {
+      if (this.surf[i] !== Surface.Water) continue;
+      const x = i % N, z = (i / N) | 0, d = pick(i, (d) => this.spills(x, z, d));
+      if (d >= 0) { this.flow[i] = d; dist[i] = 0; queue.push(i); }
+    }
+    const body = (i: number, d: number) => {
+      const x = i % N + DIRS[d][0], z = ((i / N) | 0) + DIRS[d][1];
+      if (!this.isWater(x, z)) return -1;
+      const j = this.idx(x, z);
+      return this.h[j] === this.h[i] ? j : -1;
+    };
+    for (let q = 0; q < queue.length; q++) {
+      const i = queue[q];
+      for (let d = 0; d < 4; d++) { const j = body(i, d); if (j >= 0 && dist[j] < 0) { dist[j] = dist[i] + 1; queue.push(j); } }
+    }
+    for (let i = 0; i < N * N; i++) {
+      if (dist[i] <= 0) continue;
+      this.flow[i] = pick(i, (d) => { const j = body(i, d); return j >= 0 && dist[j] === dist[i] - 1; });
+    }
+    for (let i = 0; i < N * N; i++) {
+      if (this.flow[i] < 0) continue;
+      const x = i % N, z = (i / N) | 0;
+      let mates = 0, fed = false;
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DIRS[d][0], nz = z + DIRS[d][1];
+        if (!this.isWater(nx, nz)) continue;
+        const j = this.idx(nx, nz);
+        if (this.h[j] > this.h[i]) fed = true; // water pours in from above
+        else if (this.h[j] === this.h[i]) { mates++; if (this.flow[j] === dirIndex(-DIRS[d][0], -DIRS[d][1])) fed = true; }
+      }
+      if (!fed && mates <= 1) this.spring[i] = 1;
+    }
+  }
+  static same(a: Snap, b: Snap) {
+    return (Object.keys(a) as (keyof Snap)[]).every((k) => a[k].every((v, i) => v === b[k][i]));
+  }
 
   /** The starter landscape: a two-step hill at the back left and a low plateau at the back right. */
   static starter() {

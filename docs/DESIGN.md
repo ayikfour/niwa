@@ -25,7 +25,7 @@ A cozy sandbox: build a tiny floating-island diorama. No goals, no costs. Web on
 | Nature | oak, pine, bush, flowers, tall grass, rock |
 | Buildings | cottage, barn, well |
 | Paths | dirt path, stone path, fence (on tile edges, auto-connecting) |
-| Water & land | river, pond, raise / lower terrain |
+| Water & land | water (one tool, adjustable width), raise / lower terrain |
 | Decor | lantern post |
 
 Bridges are automatic (path stroke across a river).
@@ -33,11 +33,12 @@ Bridges are automatic (path stroke across a river).
 ## Rules
 - Buildings, paths and fences snap to the grid; foliage is free (sub-tile) scatter.
 - Buildings need a flat footprint and no water. Foliage on grass. Nothing on rivers except bridges.
-- Rivers are drag strokes; flow follows the stroke, never uphill (stroke clipped). A level drop → small waterfall; reaching the island edge → waterfall into the void; inland end → pond; start → spring.
+- Water is painted (click or drag; width 1 for streams, wider for ponds; wide brushes don't climb above the tile you start on). How it moves is solved from the land: water at one level forms a body; a body with somewhere to pour (a lower neighbour or the island edge) runs toward its nearest spill, otherwise it stays still. Drag direction only breaks ties on flat ground. Springs appear at the upper end of a stream nothing feeds. Every water face over a drop is a waterfall (onto water, onto land, or off the edge into the void); neighbouring falls over the same edge join into one sheet. Raising/lowering land just re-solves the water.
+- Terrain levels −2…4 (dig two steps below the meadow).
 
 ## Tools
 - Ghost preview under the cursor, red when invalid. Click to place, R rotates 90° before placing.
-- Stroke tools (path, fence, river) by drag. Brush (adjustable radius) for foliage.
+- Stroke tools (path, fence, water) by drag. Brush (adjustable radius) for foliage.
 - Select (default hand): click an object to select it, drag it to move (ghost follows, red when invalid; buildings snap), R rotates, Delete removes, Esc deselects. Dragging empty ground pans.
 - Delete tool (X) and right-click delete. Undo / redo ⌘Z / ⇧⌘Z (100 steps). Esc cancels.
 

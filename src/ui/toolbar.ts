@@ -1,5 +1,5 @@
-import { ITEM_IDS, ITEMS, type Category } from '../objects/catalog';
-import type { ToolId } from '../tools/tools';
+import { ITEM_IDS, ITEMS } from '../objects/catalog';
+import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 
 export interface ToolbarHandlers {
   select(t: ToolId): void;
@@ -31,15 +31,18 @@ export function createToolbar(h: ToolbarHandlers) {
   };
 
   const toolBtns = new Map<ToolId, HTMLButtonElement>();
-  const groups = new Map<Category, HTMLElement>();
+  const groups = new Map<string, HTMLElement>();
+  for (const name of ['Hand', 'Nature', 'Buildings', 'Paths', 'Water & land', 'Decor']) groups.set(name, group(name));
   const hand = btn('Select', 'Select & move (Esc)', () => h.select(null));
   toolBtns.set(null, hand);
-  group('Hand').append(hand);
-  for (const id of ITEM_IDS) {
-    const def = ITEMS[id];
-    if (!groups.has(def.category)) groups.set(def.category, group(def.category));
-    const b = btn(def.label, def.label, () => h.select(id));
-    toolBtns.set(id, b); groups.get(def.category)!.append(b);
+  groups.get('Hand')!.append(hand);
+  const tools: { id: ToolId; label: string; category: string }[] = [
+    ...ITEM_IDS.map((id) => ({ id, label: ITEMS[id].label, category: ITEMS[id].category as string })),
+    ...WORLD_TOOLS,
+  ];
+  for (const t of tools) {
+    const b = btn(t.label, t.label, () => h.select(t.id));
+    toolBtns.set(t.id, b); groups.get(t.category)!.append(b);
   }
   const edit = group('Edit');
   const del = btn('Delete', 'Delete (X) · or right-click anything', () => h.select('delete'));
@@ -63,8 +66,11 @@ export function createToolbar(h: ToolbarHandlers) {
       let text = '';
       if (tool === null && selected) text = `${selected} · Drag: move · R: rotate · Delete: remove · Esc: deselect`;
       else if (tool === 'delete') text = 'Click or drag over things to remove them · Esc: done';
-      else if (tool) {
-        const def = ITEMS[tool], parts = [`${def.label}`];
+      else if (tool && !(tool in ITEMS)) {
+        const w = WORLD_TOOLS.find((x) => x.id === tool)!;
+        text = `${w.label}${tool === 'water' ? ` (width ${brush + 1})` : ''} · ${w.hint} · Esc: done`;
+      } else if (tool) {
+        const def = ITEMS[tool as keyof typeof ITEMS], parts = [`${def.label}`];
         if (def.grid) parts.push('Click: place', `R: rotate (${rot * 90}°)`);
         else parts.push(brush === 0 ? 'Click or drag: place' : `Drag: paint (brush ${brushRadius})`, '[ ]: brush size');
         if (def.rotates && !def.grid) parts.push(`R: rotate (${rot * 90}°)`);

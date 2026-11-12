@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { hash3, toonMat } from '../render/shared';
 import { TEX } from '../render/textures';
-import { DEPTH, HALF, N, Surface, World } from './world';
+import { DEPTH, DIRS, HALF, N, Surface, World } from './world';
 
 const SUB = 4;          // top-face subdivisions per tile edge (gives the ground colour noise some resolution)
 const WALL = 4;         // world units covered by one vertical repeat of the cliff texture
-const SURFACE_COLOR: Record<number, string> = { [Surface.Dirt]: '#9a7651', [Surface.Stone]: '#b9b3a2', [Surface.Water]: '#5f5340' };
+// Paths are drawn as overlays on top of grass, so only the river bed needs its own ground colour.
+const SURFACE_COLOR: Record<number, string> = { [Surface.Water]: '#5f5340' };
 
 /** Ground-colour variation, banded so the toon shading turns it into soft patches (from the lab). */
 const groundFactor = (x: number, z: number) => {
@@ -41,7 +42,7 @@ export class Terrain {
     for (const k in SURFACE_COLOR) surfCols[+k] = new THREE.Color(SURFACE_COLOR[+k]);
     for (let i = 0; i < col.count; i++) {
       const s = this.world.surf[this.tileOf[i]];
-      c.copy(s === Surface.Grass ? g : surfCols[s]).multiplyScalar(this.factor[i]);
+      c.copy(surfCols[s] ?? g).multiplyScalar(this.factor[i]);
       col.setXYZ(i, c.r, c.g, c.b);
     }
     col.needsUpdate = true;
@@ -51,7 +52,7 @@ export class Terrain {
     const pos: number[] = [], idx: number[] = [];
     this.factor = []; this.tileOf = [];
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      const y = this.world.topY(tx, tz), base = pos.length / 3, x0 = tx - HALF, z0 = tz - HALF;
+      const y = this.world.groundY(tx, tz), base = pos.length / 3, x0 = tx - HALF, z0 = tz - HALF;
       for (let j = 0; j <= SUB; j++) for (let i = 0; i <= SUB; i++) {
         const x = x0 + i / SUB, z = z0 + j / SUB;
         pos.push(x, y, z); this.factor.push(groundFactor(x, z)); this.tileOf.push(this.world.idx(tx, tz));
@@ -71,16 +72,21 @@ export class Terrain {
     return m;
   }
 
-  /** Vertical faces: step faces between levels, and the island rim down to its ragged underside. */
+  /**
+   * Vertical faces wherever the visible ground drops: terrain steps, river banks (down to the bed),
+   * and the island rim down to its ragged underside. Water stays open where it flows on or pours over.
+   */
   private buildWalls() {
-    const pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = [];
-    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+    const W = this.world, pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = [];
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      const top = this.world.topY(tx, tz);
-      for (const [dx, dz] of dirs) {
-        const nx = tx + dx, nz = tz + dz, rim = !this.world.inBounds(nx, nz);
-        if (!rim && this.world.level(nx, nz) >= this.world.level(tx, tz)) continue;
-        const flatBottom = rim ? 0 : this.world.topY(nx, nz);
+      DIRS.forEach(([dx, dz], d) => {
+        const nx = tx + dx, nz = tz + dz, rim = !W.inBounds(nx, nz), water = W.isWater(tx, tz);
+        // The wall starts at the bank top, except where the water carries on: into more water, or
+        // pouring over the side (a waterfall hangs there instead of a wall of glass).
+        const open = water && (W.spills(tx, tz, d) || W.isWater(nx, nz));
+        const top = open ? W.groundY(tx, tz) : W.topY(tx, tz);
+        if (!rim && W.groundY(nx, nz) >= top - 1e-4) return;
+        const flatBottom = rim ? 0 : W.groundY(nx, nz);
         // edge endpoints in world space
         const x0 = tx - HALF, z0 = tz - HALF;
         let ax: number, az: number, bx: number, bz: number;
@@ -100,10 +106,10 @@ export class Terrain {
           }
         }
         for (let s = 0; s < segs; s++) {
-          const a = base + s * 2, b = a + 1, c = a + 2, d = a + 3;
-          idx.push(a, b, c, c, b, d);
+          const a = base + s * 2, b = a + 1, c = a + 2, d2 = a + 3;
+          idx.push(a, b, c, c, b, d2);
         }
-      }
+      });
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));

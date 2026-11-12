@@ -1,24 +1,32 @@
-/** Top-left title, live view info (season · tilt · zoom), controls hint and fps. */
+/** Top-left title, live view info (season · tilt · zoom), controls hint, fps and performance stats. */
 export function createHud() {
   const el = document.createElement('div');
   el.className = 'hud';
   el.innerHTML = `
     <h1>Niwa</h1>
     <p class="sub"></p>
-    <p class="hint">Drag: pan or move things · Q / E: rotate 90° · Scroll: pan · Pinch / wheel: zoom · Right-click: delete<br><span class="fps"></span></p>`;
+    <p class="hint">Drag: pan or move things · Q / E: rotate 90° · Scroll: pan · Pinch / wheel: zoom · Right-click: delete · \`: stats</p>
+    <p class="fps"></p>
+    <pre class="stats"></pre>`;
   document.body.appendChild(el);
-  const sub = el.querySelector('.sub')!, fps = el.querySelector('.fps')!;
+  const sub = el.querySelector('.sub')!, fps = el.querySelector('.fps')!, stats = el.querySelector<HTMLElement>('.stats')!;
   const info = { season: 'Spring', tilt: 30, zoom: 3 };
-  let frames = 0, t0 = performance.now();
+  let showStats = true;
+  try { showStats = localStorage.getItem('niwa:stats') !== '0'; } catch { /* storage unavailable */ }
+  stats.hidden = !showStats;
 
   return {
     setInfo(p: Partial<typeof info>) {
       Object.assign(info, p);
       sub.textContent = `${info.season} · tilt ${info.tilt}° · zoom ${info.zoom}×`;
     },
-    tick(now: number) {
-      frames++;
-      if (now - t0 > 500) { fps.textContent = `${Math.round(frames * 1000 / (now - t0))} fps`; frames = 0; t0 = now; }
+    setStats(fpsValue: number, lines: string[]) {
+      fps.textContent = `${fpsValue} fps`;
+      if (showStats) stats.textContent = lines.join('\n');
+    },
+    toggleStats() {
+      showStats = !showStats; stats.hidden = !showStats;
+      try { localStorage.setItem('niwa:stats', showStats ? '1' : '0'); } catch { /* ignore */ }
     },
   };
 }

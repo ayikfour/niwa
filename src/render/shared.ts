@@ -77,23 +77,45 @@ const bbBody = (type: string) => `
   vec3 transformed = position + camR * aCorner.x + camU * aCorner.y;
   transformed.xz += vec2(sin(uTime * 1.7 + position.x * 0.9 + position.z * 0.7), cos(uTime * 1.3 + position.z)) * 0.045 * aSway * uSway;`;
 
+// water: colour bands by distance to the shore, ripples drifting with the flow, shore foam, sparkles (from the lab)
+const WATER_VHEAD = 'attribute float aShore;\nattribute vec2 aFlow;\nvarying float vShore;\nvarying vec2 vFlow;\n';
+const WATER_FHEAD = `varying float vShore; varying vec2 vFlow;
+uniform vec3 uWaterDeep; uniform vec3 uWaterMid; uniform vec3 uWaterShallow; uniform vec3 uFoamColor;
+uniform vec2 uShoreBands; uniform float uRipples; uniform float uFoam; uniform float uFlowSpeed; uniform float uIce;
+`;
+const WATER_BODY = `
+{
+  float sh = vShore + (bayer4(gl_FragCoord.xy) - 0.5) * 0.16;
+  vec3 wc = sh < uShoreBands.x ? uWaterDeep : (sh < uShoreBands.y ? uWaterMid : uWaterShallow);
+  vec2 p = vWPos.xz - vFlow * uTime * uFlowSpeed;
+  if (hash2(floor(p * vec2(16.0 / 3.0, 16.0))) > 1.0 - uRipples) wc = mix(wc, uWaterShallow * 1.2 + 0.04, 0.75);
+  if (hash2(floor(vWPos.xz * 16.0) + floor(uTime * 2.0) * 13.1) > 0.996) wc = uFoamColor;
+  float fz = 1.0 - uFoam * 0.3 + (hash2(floor(vWPos.xz * 16.0) + floor(uTime * 3.0) * 7.3) - 0.5) * 0.14;
+  if (uFoam > 0.0 && vShore > fz) wc = uFoamColor;
+  wc = mix(wc, vec3(0.62, 0.74, 0.8), uIce * 0.55);
+  diffuseColor.rgb = wc;
+}`;
+
 export type Billboard = 'sphere' | 'upright' | null;
 export interface ToonOpts {
   color?: string; map?: THREE.Texture | null; alphaTest?: number; vertexColors?: boolean;
-  billboard?: Billboard; flat?: boolean; ditherScale?: number; side?: THREE.Side;
+  billboard?: Billboard; flat?: boolean; ditherScale?: number; side?: THREE.Side; water?: boolean;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
     s.uniforms.uDitherScale = { value: ditherScale };
-    let vs = 'varying vec3 vWPos;\n' + (billboard ? BB_HEAD : '') + s.vertexShader;
+    let vs = 'varying vec3 vWPos;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
     if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
+    if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow;');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    s.fragmentShader = TOON_HEAD + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
+    let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
+    if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
+    s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}`;
   return m;
 }
 

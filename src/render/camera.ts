@@ -15,6 +15,13 @@ export class CameraRig {
   zoom = 3;
   az = Math.PI / 4;
   private azTarget = Math.PI / 4;
+  private azFrom = Math.PI / 4; private rotT = 1;
+  /** Seconds a 90° turn takes. */
+  rotateTime = 0.35;
+  /** Render the turn at screen resolution (smooth) instead of art pixels, then settle back. */
+  smoothRotate = false;
+  /** Supersampling factor: 1 = art pixels (16 per unit); higher = finer, used during a smooth turn. */
+  private k = 1;
   private dispScale = 3; private zoomFrom = 3; private zoomT = 1; private rtPixel = 3;
   private readonly R = new THREE.Vector3(); private readonly F = new THREE.Vector3();
 
@@ -33,12 +40,13 @@ export class CameraRig {
 
   resize() {
     this.renderer.setSize(innerWidth, innerHeight);
-    const rw = Math.ceil(innerWidth / this.rtPixel) + 4, rh = Math.ceil(innerHeight / this.rtPixel) + 4;
+    const rw = Math.ceil(innerWidth * this.k / this.rtPixel) + 4, rh = Math.ceil(innerHeight * this.k / this.rtPixel) + 4;
     this.rt.setSize(rw, rh);
     const u = this.post.uniforms;
     u.uRes.value.set(rw, rh); u.uScreen.value.set(innerWidth, innerHeight); u.uDpr.value = this.renderer.getPixelRatio();
     const c = this.camera;
-    c.left = -rw / (2 * PPU); c.right = rw / (2 * PPU); c.top = rh / (2 * PPU); c.bottom = -rh / (2 * PPU);
+    const ppu = PPU * this.k;
+    c.left = -rw / (2 * ppu); c.right = rw / (2 * ppu); c.top = rh / (2 * ppu); c.bottom = -rh / (2 * ppu);
     c.updateProjectionMatrix();
   }
 
@@ -52,7 +60,11 @@ export class CameraRig {
   }
   onZoom?: (z: number) => void;
 
-  rotate(dir: 1 | -1) { this.azTarget += dir * Math.PI / 2; }
+  rotate(dir: 1 | -1) {
+    this.azFrom = this.az; this.azTarget += dir * Math.PI / 2; this.rotT = 0;
+    if (this.smoothRotate && this.k === 1) { this.k = Math.max(1, Math.round(this.dispScale)); this.resize(); }
+  }
+  get rotating() { return this.rotT < 1; }
 
   panBy(dxPx: number, dyPx: number) {
     const wpp = 1 / (PPU * this.dispScale);
@@ -89,8 +101,13 @@ export class CameraRig {
   }
 
   update(dt: number) {
-    this.az += (this.azTarget - this.az) * Math.min(1, dt * 12);
-    if (Math.abs(this.azTarget - this.az) < 1e-4) this.az = this.azTarget;
+    // fixed-length ease-in-out turn: starts and settles cleanly instead of crawling the last degrees
+    if (this.rotT < 1) {
+      this.rotT = Math.min(1, this.rotT + dt / this.rotateTime);
+      const t = this.rotT, e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      this.az = this.azFrom + (this.azTarget - this.azFrom) * e;
+      if (this.rotT === 1) { this.az = this.azTarget; if (this.k !== 1) { this.k = 1; this.resize(); } }
+    }
     if (this.zoomT < 1) {
       this.zoomT = Math.min(1, this.zoomT + dt / 0.22);
       const e = 1 - Math.pow(1 - this.zoomT, 3);
@@ -98,18 +115,20 @@ export class CameraRig {
       if (this.zoomT === 1) { this.dispScale = this.zoom; this.rtPixel = this.zoom; this.resize(); }
     }
     const u = this.post.uniforms;
-    u.uScale.value = this.dispScale;
+    u.uScale.value = this.dispScale / this.k;
 
     const c = this.camera, R = 60, t = this.target;
     c.position.set(t.x + Math.cos(this.elev) * Math.sin(this.az) * R, t.y + Math.sin(this.elev) * R, t.z + Math.cos(this.elev) * Math.cos(this.az) * R);
     c.lookAt(t); c.updateMatrixWorld();
 
     // Snap the render camera to the art-pixel grid; hand the remainder to the upscale pass.
+    // Not while turning: the view axes themselves move, and snapping them makes the turn jitter.
     const rc = this.renderCam;
     rc.copy(c); rc.updateMatrixWorld();
+    if (this.rotating) { u.uOffset.value.set(0, 0); return; }
     const cr = this.R.setFromMatrixColumn(rc.matrixWorld, 0), dr = rc.position.dot(cr);
     const cu = this.F.setFromMatrixColumn(rc.matrixWorld, 1), du = rc.position.dot(cu);
-    const tex = 1 / PPU, sr = Math.round(dr / tex) * tex - dr, su = Math.round(du / tex) * tex - du;
+    const tex = 1 / (PPU * this.k), sr = Math.round(dr / tex) * tex - dr, su = Math.round(du / tex) * tex - du;
     rc.position.addScaledVector(cr, sr).addScaledVector(cu, su); rc.updateMatrixWorld();
     u.uOffset.value.set(sr / tex, su / tex);
   }
@@ -118,7 +137,8 @@ export class CameraRig {
   ray(clientX: number, clientY: number, out = new THREE.Raycaster()) {
     // The frustum spans the render target (slightly larger than the screen), shown at dispScale.
     const rw = this.post.uniforms.uRes.value.x, rh = this.post.uniforms.uRes.value.y;
-    const ndc = new THREE.Vector2(((clientX - innerWidth / 2) / this.dispScale) / (rw / 2), -((clientY - innerHeight / 2) / this.dispScale) / (rh / 2));
+    const s = this.post.uniforms.uScale.value; // screen px per render-target px
+    const ndc = new THREE.Vector2(((clientX - innerWidth / 2) / s) / (rw / 2), -((clientY - innerHeight / 2) / s) / (rh / 2));
     out.setFromCamera(ndc, this.camera);
     return out;
   }

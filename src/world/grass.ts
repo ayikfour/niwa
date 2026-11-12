@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { Billboards } from '../render/billboards';
-import { makeRng, toonMat } from '../render/shared';
+import { hash3, makeRng, toonMat } from '../render/shared';
 import { atlas, CELLS } from '../render/textures';
-import { HALF, N, Surface, World } from './world';
+import { DIRS, HALF, N, Surface, World } from './world';
 
 export interface GrassParams { perTile: number; tallShare: number; bladeTone: number; }
 export const DEFAULT_GRASS: GrassParams = { perTile: 11, tallShare: 0.35, bladeTone: 0.74 };
@@ -15,6 +15,7 @@ export class Grass {
   private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide });
 
   params: GrassParams = { ...DEFAULT_GRASS };
+  get count() { return this.bb.count; }
   /** Tiles where no tufts grow (under buildings). */
   blocked?: (tx: number, tz: number) => boolean;
 
@@ -28,13 +29,27 @@ export class Grass {
       const y = this.world.topY(tx, tz) - 0.02, grass = this.world.surface(tx, tz) === Surface.Grass;
       for (let k = 0; k < MAX_PER_TILE; k++) {
         const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
-        const tall = rand() < this.params.tallShare, v = rand(), pick = rand();
+        const tall = rand() < this.params.tallShare && !this.world.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
         rand();
         if (!grass || k >= this.params.perTile || this.blocked?.(tx, tz)) continue;
         this.bb.add(new THREE.Vector3(x, y, z), 0.5, tall ? 1 : 0.5,
           tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
           up, white, true, tall ? 1.4 : 1, { v });
       }
+    }
+    // reeds along river banks and pond shores
+    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+      if (this.world.surface(tx, tz) !== Surface.Grass || this.blocked?.(tx, tz)) continue;
+      const y = this.world.topY(tx, tz) - 0.02;
+      DIRS.forEach(([dx, dz], d) => {
+        if (!this.world.isWater(tx + dx, tz + dz) || this.world.level(tx + dx, tz + dz) !== this.world.level(tx, tz)) return;
+        for (let k = 0; k < 2; k++) {
+          if (hash3(tx, tz, d * 3 + k, 41) < 0.45) continue; // about one reed clump per bank side
+          const t = 0.15 + hash3(tx, tz, d * 3 + k, 42) * 0.7, inset = 0.08 + hash3(tx, tz, d * 3 + k, 43) * 0.12;
+          const x = tx - HALF + (dx ? (dx > 0 ? 1 - inset : inset) : t), z = tz - HALF + (dz ? (dz > 0 ? 1 - inset : inset) : t);
+          this.bb.add(new THREE.Vector3(x, y, z), 0.5, 1, CELLS.reeds[k % 2], up, white, true, 1.1, { v: 0.4 + k * 0.2 });
+        }
+      });
     }
     this.mesh = this.bb.build(this.mat);
     this.parent.add(this.mesh);

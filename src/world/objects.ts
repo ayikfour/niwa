@@ -66,7 +66,7 @@ export class Objects {
       if (!W.inBounds(t0x, t0z)) return no;
       const lv = W.level(t0x, t0z);
       for (const [tx, tz] of tiles) {
-        if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || W.surface(tx, tz) === Surface.Water || this.blockedBy(tx, tz, ignore)) return no;
+        if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || W.surface(tx, tz) === Surface.Water || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
       // Buildings sweep away the foliage in their way (it comes back on undo).
       const [w, d] = Objects.dims(item, rot), clears: Rec[] = [];
@@ -82,6 +82,7 @@ export class Objects {
     if (!W.inBounds(tx, tz)) return no;
     const s = W.surface(tx, tz);
     if (s === Surface.Water || (def.grass && s !== Surface.Grass)) return no;
+    if (W.hasFence(tx, tz) && item !== 'flowers' && item !== 'tallGrass') return no; // only small plants grow between rails
     // keep clear of buildings, including the canopy's lean over them
     const r = def.radius * 0.55;
     for (const [ox, oz] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
@@ -143,6 +144,9 @@ export class Objects {
       this.onGridChange?.();
     }
   }
+
+  /** Re-seat every object on the ground after the land changed. */
+  reposition() { for (const { rec, model } of this.live.values()) this.place(model.root, rec); }
 
   /** Temporarily hide objects (the one being moved, plants a building would sweep away). */
   setHidden(ids: Iterable<number>) {
