@@ -23,6 +23,8 @@ import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from
 import { Clock, skyAt, type Sky } from './world/sky';
 import { Ambient } from './world/ambient';
 import { SnowMap } from './world/snowMap';
+import { Weather, type WeatherKind } from './world/weather';
+import { Precip } from './world/precip';
 import { glassMat } from './objects/build';
 import { createClockPanel } from './ui/clockPanel';
 import { DEFAULT_LOOK } from './render/post';
@@ -125,7 +127,7 @@ tools.onChange = syncToolbar; history.onChange = () => { syncToolbar(); schedule
 let saveTimer = 0;
 function saveNow() {
   clearTimeout(saveTimer);
-  writeSave(world, objects.records, { hour: clock.hour, day: clock.day, speed: clock.speed, playing: clock.playing, season, letChange });
+  writeSave(world, objects.records, { hour: clock.hour, day: clock.day, speed: clock.speed, playing: clock.playing, season, letChange, weather: weather.kind, autoWeather: weather.auto });
 }
 /** Save shortly after a change (edits come in bursts: a stroke, then undo, …). */
 function scheduleSave() { clearTimeout(saveTimer); saveTimer = window.setTimeout(saveNow, 800); }
@@ -154,6 +156,18 @@ const panel = createLookPanel((t: Tuning) => {
 rig.onZoom = (z) => { panel.setZoom(z); };
 
 // ---------- time & seasons ----------
+// ---------- weather ----------
+const weather = new Weather(), precip = new Precip();
+scene.add(precip.group);
+if (saved?.meta.weather) {
+  weather.kind = saved.meta.weather; weather.auto = saved.meta.autoWeather;
+  weather.rain = weather.kind === 'rain' ? 1 : 0; weather.snow = weather.kind === 'snow' ? 1 : 0;
+}
+/** How wet the ground is: soaks in while it rains, dries slowly after. */
+let wet = weather.rain;
+const OVERCAST_TINT = new THREE.Vector3(0.84, 0.88, 0.95), oneV = new THREE.Vector3(1, 1, 1), tmpV = new THREE.Vector3();
+function setWeather(k: WeatherKind) { weather.set(k); clockPanel.setWeather(k); scheduleSave(); }
+
 const clock = new Clock();
 let letChange = saved?.meta.letChange ?? false;
 if (saved) Object.assign(clock, { hour: saved.meta.hour, day: saved.meta.day, speed: saved.meta.speed, playing: saved.meta.playing });
@@ -174,7 +188,11 @@ function setSeason(s: SeasonName) {
   clockPanel.setSeason(s); hud.setInfo(SEASONS[s].label);
   scheduleSave();
 }
-const clockPanel = createClockPanel(clock, { season: setSeason, letChange: (on) => { letChange = on; }, changed: scheduleSave });
+const clockPanel = createClockPanel(clock, {
+  season: setSeason, letChange: (on) => { letChange = on; }, changed: scheduleSave,
+  weather: setWeather, autoWeather: (on) => { weather.auto = on; },
+});
+clockPanel.setWeather(weather.kind); clockPanel.setAutoWeather(weather.auto);
 clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_ORDER[(SEASON_ORDER.indexOf(season) + 1) % 4]); };
 clockPanel.setSeason(season); clockPanel.setLetChange(letChange); hud.setInfo(SEASONS[season].label);
 applySeason(cur); // the starting (possibly saved) season, everywhere
@@ -184,12 +202,22 @@ const DAY_GLASS = new THREE.Color('#9fb4ba'), NIGHT_GLASS = new THREE.Color('#ff
 /** Light the scene for the current time of day. */
 function updateSky(dt: number) {
   skyAt(base, clock.hour, sky);
-  applyLook(sky.look, sun, hemi, post.mat, center);
+  // rain and snowfall: an overcast sky (dimmer, softer, cooler, no light shafts)
+  const oc = weather.overcast, L = sky.look;
+  if (oc > 0) {
+    L.sunIntensity *= 1 - 0.55 * oc; L.ambient += 0.22 * oc; L.shafts *= 1 - oc; L.clouds *= 1 - oc;
+    L.highlightBoost = 1 + (L.highlightBoost - 1) * (1 - oc); L.saturation *= 1 - 0.14 * oc;
+    sky.tint.multiply(tmpV.copy(oneV).lerp(OVERCAST_TINT, oc));
+  }
+  applyLook(L, sun, hemi, post.mat, center);
+  wet = Math.max(0, Math.min(weather.rain, wet + (weather.rain > 0.3 ? dt / 8 : 0)), wet - dt / 40);
+  U.uWet.value = wet; U.uRipples.value += weather.rain * 0.22; U.uSway.value = weather.wind;
   U.uTint.value.copy(sky.tint); U.uNight.value = sky.night;
   const lit = THREE.MathUtils.smoothstep(sky.night, 0.2, 0.75);
   glassMat.color.copy(DAY_GLASS).lerp(NIGHT_GLASS, lit);
   U.uLampCount.value = objects.lights(U.uLamps.value);
-  ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies, rig.k);
+  ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind);
+  precip.update(dt, rig.target, weather.rain, weather.snow, weather.wind, rig.k);
 }
 
 // ---------- keys ----------
@@ -232,7 +260,9 @@ function frame(now: number) {
   if (keys.has('w')) rig.panBy(0, sp);
   if (keys.has('s')) rig.panBy(0, -sp);
   rig.update(dt);
+  const h0 = clock.hour, d0 = clock.day;
   clock.update(dt); clockPanel.update();
+  if (weather.update(dt, Math.max(0, (clock.day - d0) * 24 + clock.hour - h0), season)) { clockPanel.setWeather(weather.kind); scheduleSave(); }
   if (fadeT < 1) {
     fadeT = Math.min(1, fadeT + dt / 1.0);
     cur = blendSeason(fadeFrom, SEASONS[season], THREE.MathUtils.smoothstep(fadeT, 0, 1));
@@ -260,4 +290,4 @@ function frame(now: number) {
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, snowMap, U, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, snowMap, U, weather, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

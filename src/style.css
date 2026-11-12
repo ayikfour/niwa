@@ -90,6 +90,7 @@ body.tuning-open .sky, body.tuning-open .help { right: 316px; }
 .sky .scrub::-moz-range-track { height: 8px; border-radius: 4px; background: var(--track); }
 .sky .scrub::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -4px; border-radius: 50%; background: #f4efe0; border: 2px solid rgba(20, 26, 24, .7); box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
 .sky .scrub::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #f4efe0; border: 2px solid rgba(20, 26, 24, .7); }
+.sky .seasons.weather { grid-template-columns: repeat(3, 1fr); }
 .sky .seasons { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 3px; border-radius: 11px; background: rgba(0, 0, 0, .16); }
 .sky .seasons button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0 5px; font-size: 11px; color: var(--muted); }
 .sky .seasons button.on { background: rgba(255, 255, 255, .16); color: var(--text); }

@@ -59,17 +59,25 @@ Bridges are automatic (path stroke across a river).
   - **Paths** show through as trodden snow. Most grass tufts are buried, a sparse share of short ones pokes out; reeds thin out and dry to straw.
   - **Water:** moving water stays open (darker, cooler), ice shelves grow from the banks, still ponds freeze in a few broad sheets with crack lines; waterfalls keep running. Flowers hidden in autumn/winter.
 
+## Weather & wind (milestone 6)
+- Clear, rain or snowfall, chosen in the sky card or left to change by itself every few in-game hours (rain in the warm seasons, snow in winter). It fades in and out over a few seconds.
+- **Rain:** 1-art-pixel streaks slanted by the wind; an overcast sky (dimmer sun, more ambient light, cooler tint, no light shafts or cloud shadows); the ground and roofs darken as they get wet and dry slowly after; more ripples on water. Fireflies stay in.
+- **Snowfall:** soft 1–2 px flakes drifting and wobbling down, a lighter overcast. (How much snow lies on the ground still follows the season.)
+- **Wind:** a gentle, gusting breeze, stronger in rain. Grass tufts and tree crowns sway with it (a pixel or so at the top of a crown, each tree on its own phase); chimney smoke leans further over.
+- Drops and flakes fall through a box of air that follows the view, so their cost doesn't grow with the island.
+- Saved with the island (weather and let-it-change).
+
 ## UI
 - Clean glassy panels (Figtree). Text that sits on the scene (title, tool hint) gets a dark chip, so it reads over snow and sky.
 - **Dock** (bottom left): Build, Select, Delete, Undo, Redo, Reset island (asks first).
 - **Build menu** (B, or the Build button): categories down the side (Nature, Buildings, Paths, Water & land, Decor), item tiles on the right (thumbnails shown at 3×, the island's default pixel size); 1–9 picks the n-th item. Thumbnails are rendered by the game's own pipeline (toon light, outlines, grading, palette lock) on a little diorama cut from the corner of a scratch island, in the current season and the daytime look. They're drawn on first open and after a season or light change (not zoom), two per frame. The scratch island has its own path image, separate from the real island's.
 - **Tool hint** at the bottom centre (above the dock on narrow windows).
-- **Sky & season card** (top right): time with a sun / moon, day number, 1× / 4×, play / pause, a scrubber coloured like the day, the four seasons, "let the seasons change".
+- **Sky & season card** (top right): time with a sun / moon, day number, 1× / 4×, play / pause, a scrubber coloured like the day, the four seasons, "let the seasons change", the weather (clear / rain / snow) and "let the weather change".
 - **Controls card** behind a "?" button (bottom right), also on the ? key.
 - Developer extras: the tuning panel (T) and performance stats (`) are hidden by default; their visibility is remembered.
 
 ## Out of MVP
-Sound, weather (rain / snowfall), foliage sway, crop fields, touch devices, desktop wrapper.
+Sound, crop fields, touch devices, desktop wrapper.
 
 ## Tech
 Vite + TypeScript + Three.js 0.160. Target 60 fps on a recent MacBook, Chrome + Safari desktop.
@@ -80,3 +88,4 @@ Vite + TypeScript + Three.js 0.160. Target 60 fps on a recent MacBook, Chrome + 
 3. Paths, fences, rivers + waterfalls, auto-bridges.
 4. Day/night clock, lights, smoke, fireflies, seasons + snow.
 5. Build menu with thumbnails, sky & season panel, autosave, polish.
+6. Weather (rain, snowfall), wind and foliage sway.

@@ -75,8 +75,8 @@ export class Ambient {
     }
   }
 
-  /** `night` 0..1, `flies` 0..1 for the season, `px` = render pixels per art pixel. */
-  update(dt: number, chimneys: THREE.Vector3[], night: number, flies: number, px: number) {
+  /** `night` 0..1, `flies` 0..1 for the season, `px` = render pixels per art pixel, `wind` bends the smoke. */
+  update(dt: number, chimneys: THREE.Vector3[], night: number, flies: number, px: number, wind = 0.6) {
     this.t += dt;
     smokeMat.uniforms.uPx.value = flyMat.uniforms.uPx.value = px;
 
@@ -89,7 +89,8 @@ export class Ambient {
       if (p.life >= 1) { p.life -= 1; p.w = Math.random(); p.dx = Math.random() - 0.5; p.dz = Math.random() - 0.5; }
       // rises fast at first, then slows and spreads as the wind takes it
       const l = p.life, up = 1 - (1 - l) * (1 - l), sway = Math.sin(this.t * 0.9 + p.w * 6) * 0.15 * l;
-      sp.setXYZ(i, o.x + l * l * 1.1 + p.dx * l * 0.7 + sway, o.y + up * 1.9, o.z - l * 0.4 + p.dz * l * 0.7 + sway * 0.5);
+      const lean = 0.4 + wind * 1.1; // a stronger wind bends the plume over and keeps it lower
+      sp.setXYZ(i, o.x + l * l * 1.1 * lean + p.dx * l * 0.7 + sway, o.y + up * 1.9 / Math.sqrt(lean), o.z - l * 0.4 * lean + p.dz * l * 0.7 + sway * 0.5);
       sl.setX(i, l);
     }
     this.smoke.geometry.setDrawRange(0, nc * PUFFS);

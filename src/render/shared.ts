@@ -32,6 +32,8 @@ export const MAX_LAMPS = 32;
 // ---------- uniforms shared by every toon material ----------
 export const U = {
   uTime: { value: 0 }, uSway: { value: 0 },
+  // weather: how wet the ground is (rain darkens up-facing surfaces)
+  uWet: { value: 0 },
   uT1: { value: 0.72 }, uT2: { value: 1.1 }, uT3: { value: 1.6 }, uHalfMix: { value: 0.55 }, uDither: { value: 0.14 },
   uShadowTint: { value: new THREE.Vector3() }, uHighTint: { value: new THREE.Vector3() },
   uCloud: { value: 0 }, uCloudScale: { value: 0.12 }, uCloudSpeed: { value: 0.35 },
@@ -59,7 +61,7 @@ float bayer4(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4;
 
 const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm;
 uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor;
-uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable; uniform float uSnowUp; uniform float uSnowMix; uniform float uSnowCover; uniform float uSnowGround;
+uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable; uniform float uSnowUp; uniform float uSnowMix; uniform float uSnowCover; uniform float uSnowGround;
 uniform sampler2D uSnowMap; uniform float uSnowMapOn;
 uniform vec3 uShadowTint; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
 uniform float uT1; uniform float uT2; uniform float uT3; uniform float uHalfMix;
@@ -96,6 +98,7 @@ const TOON_BODY = `
       L -= dz * 0.75; // little band dither on snow: between two near-whites it reads as a checker over the whole field
     }
   }
+  if (uWet > 0.0 && !snowed && uSnowable > 0.5) c *= 1.0 - 0.17 * uWet * step(0.3, vWNrm.y); // rain-darkened ground and roofs
   vec3 albedo = c;
   if (L < uT1) c *= uShadowTint;
   else if (L < uT2) c *= mix(uShadowTint, vec3(1.0), uHalfMix);
@@ -115,6 +118,16 @@ const TOON_BODY = `
   outgoingLight = c;
 }
 #include <opaque_fragment>`;
+
+/** Tree crowns lean with the wind: more the higher up, each tree on its own phase (a pixel or so at the top). */
+const CROWN_SWAY = `#include <begin_vertex>
+  {
+    float h = max(0.0, position.y - 0.8);
+    vec3 o = vec3(modelMatrix[3][0], 0.0, modelMatrix[3][2]);
+    float t = uTime * 1.1 + o.x * 0.61 + o.z * 0.37;
+    transformed.x += (sin(t) * 0.7 + sin(t * 2.3) * 0.3 + 0.4) * 0.022 * h * uSway;
+    transformed.z += (cos(t * 0.8) * 0.6 + 0.2) * 0.014 * h * uSway;
+  }`;
 
 const BB_HEAD = 'attribute vec2 aCorner;\nattribute float aSway;\nuniform float uTime;\nuniform float uSway;\n';
 const bbBody = (type: string) => `
@@ -199,6 +212,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
     if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
     if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow;');
+    if (clumps) vs = 'uniform float uTime;\nuniform float uSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
     if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);

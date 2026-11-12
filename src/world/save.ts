@@ -1,13 +1,14 @@
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { Rec } from './objects';
 import { SEASON_ORDER, type SeasonName } from './seasons';
+import { WEATHER_ORDER, type WeatherKind } from './weather';
 import { N, World, type Snap } from './world';
 
 /** The single autosave slot. Bump VERSION when the format changes; older saves are then ignored. */
 const KEY = 'niwa:save', VERSION = 1;
 
 /** What a save holds besides the land and objects. */
-export interface SaveMeta { hour: number; day: number; speed: 1 | 4; playing: boolean; season: SeasonName; letChange: boolean }
+export interface SaveMeta { hour: number; day: number; speed: 1 | 4; playing: boolean; season: SeasonName; letChange: boolean; weather: WeatherKind; autoWeather: boolean }
 export interface Save { land: Snap; objects: Rec[]; meta: SaveMeta }
 
 // the land arrays are small (32×32 bytes each): base64 keeps the save compact
@@ -48,6 +49,8 @@ export function readSave(): Save | null {
       playing: m.playing !== false,
       season: SEASON_ORDER.includes(m.season) ? m.season : 'spring',
       letChange: m.letChange === true,
+      weather: WEATHER_ORDER.includes(m.weather) ? m.weather : 'clear',
+      autoWeather: m.autoWeather !== false,
     };
     return { land, objects, meta };
   } catch {
