@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { NOISE, U, lin, srgb } from './shared';
 
-/** Everything that shapes the final look. Time-of-day presets (milestone 4) will blend between these. */
+/** Everything that shapes the final look. This is the daytime light; the clock blends dawn, dusk and night over it (see world/sky). */
 export interface Look {
   sunAzimuth: number; sunElevation: number; sunIntensity: number; ambient: number; shadows: boolean;
   shadowBand: number; halfBand: number; highlightBand: number; halfMix: number;
@@ -95,5 +95,6 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   u.uShafts.value = P.shafts; u.uShaftDir.value.set(Math.cos(sa), Math.sin(sa)); u.uShaftWidth.value = P.shaftWidth; u.uShaftSpeed.value = P.shaftSpeed;
   u.uExposure.value = P.exposure; u.uSat.value = P.saturation; u.uContrast.value = P.contrast;
   u.uLift.value.copy(srgb(P.lift)); u.uGain.value.copy(srgb(P.gain)); u.uPosterize.value = P.posterize;
-  u.uBg.value.copy(srgb(P.background)); document.body.style.background = P.background;
+  u.uBg.value.copy(srgb(P.background));
+  if (document.body.style.background !== P.background) document.body.style.background = P.background;
 }

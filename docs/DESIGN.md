@@ -43,9 +43,9 @@ Bridges are automatic (path stroke across a river).
 - Delete tool (X) and right-click delete. Undo / redo ⌘Z / ⇧⌘Z (100 steps). Esc cancels.
 
 ## Time & seasons
-- Running 24h clock, 1 day = 24 real minutes; slider, play/pause, 1× / 4× speed.
-- Night: lit windows on all buildings, lantern posts with light. Chimney smoke, fireflies.
-- Seasons: spring / summer / autumn / winter. Manual switch + optional "let it change" (advances every few days). ~1 s colour crossfade. Winter: snow on up-facing surfaces (roofs, canopy tops), ice-tinted water. Flowers hidden in autumn/winter.
+- Running 24h clock, 1 day = 24 real minutes; slider, play/pause (P), 1× / 4× speed. The tuning panel's light is the daytime look; dawn, dusk and night blend over it (a tint over all lit surfaces, warmer/bluer band colours), and the sun (moon at night, same arc) moves ±50° around the tuned azimuth so the visible faces stay lit.
+- Night: windows glow; lanterns and windows throw stepped, dithered light pools (shader light list, no real lights). Chimney smoke always; fireflies after dark (most in summer, none in winter).
+- Seasons: spring / summer / autumn / winter. Manual switch + optional "let it change" (advances every few days). ~1 s colour crossfade. Winter: snow on up-facing surfaces (roofs, canopy tops, paths; patchy on slopes), grass tufts sink into the snow, ice-tinted water. Flowers hidden in autumn/winter.
 
 ## UI
 - Clean glassy panels (Figtree). "Build" button opens category sidebar + item list with self-rendered thumbnails (no costs).

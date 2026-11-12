@@ -5,7 +5,7 @@ export function createHud() {
   el.innerHTML = `
     <h1>Niwa</h1>
     <p class="sub"></p>
-    <p class="hint">Drag: pan or move things · Q / E: rotate 90° · Scroll: pan · Pinch / wheel: zoom · Right-click: delete · \`: stats</p>
+    <p class="hint">Drag: pan or move things · Q / E: rotate 90° · Scroll: pan · Pinch / wheel: zoom · Right-click: delete · P: pause time · \`: stats</p>
     <p class="fps"></p>
     <pre class="stats"></pre>`;
   document.body.appendChild(el);

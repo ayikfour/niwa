@@ -13,13 +13,13 @@ const STILL = [0.14, 0.06];
  */
 const fallMat = new THREE.ShaderMaterial({
   side: THREE.DoubleSide,
-  uniforms: { uTime: U.uTime, uDeep: U.uWaterDeep, uMid: U.uWaterMid, uLight: U.uWaterShallow, uFoam: U.uFoamColor, uIce: U.uIce },
+  uniforms: { uTime: U.uTime, uDeep: U.uWaterDeep, uMid: U.uWaterMid, uLight: U.uWaterShallow, uFoam: U.uFoamColor, uIce: U.uIce, uTint: U.uTint },
   vertexShader: `attribute float aAlong; attribute float aTop; attribute vec2 aEdge; attribute float aRim;
     varying vec3 vW; varying float vAlong; varying float vTop; varying vec2 vEdge; varying float vRim;
     void main(){ vAlong = aAlong; vTop = aTop; vEdge = aEdge; vRim = aRim;
       vW = (modelMatrix * vec4(position, 1.0)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.0); }`,
   fragmentShader: `${NOISE} varying vec3 vW; varying float vAlong; varying float vTop; varying vec2 vEdge; varying float vRim;
-    uniform float uTime; uniform vec3 uDeep; uniform vec3 uMid; uniform vec3 uLight; uniform vec3 uFoam; uniform float uIce;
+    uniform float uTime; uniform vec3 uDeep; uniform vec3 uMid; uniform vec3 uLight; uniform vec3 uFoam; uniform float uIce; uniform vec3 uTint;
     void main(){
       float col = floor(vAlong * 16.0);
       float sp = 2.4 + hash2(vec2(col, 1.0)) * 1.4;
@@ -30,15 +30,15 @@ const fallMat = new THREE.ShaderMaterial({
       c = mix(c, vec3(0.62, 0.74, 0.8), uIce * 0.55);
       float a = vRim > 0.5 ? smoothstep(vTop - 3.6, vTop - 2.2, vW.y) : 1.0;
       if (bayer4(gl_FragCoord.xy) > a) discard;
-      gl_FragColor = vec4(c, 1.0);
+      gl_FragColor = vec4(c * uTint, 1.0);
     }`,
 });
 
 /** Spray particles at the foot of every waterfall. */
 const sprayMat = new THREE.ShaderMaterial({
-  uniforms: { uColor: U.uFoamColor },
+  uniforms: { uColor: U.uFoamColor, uTint: U.uTint },
   vertexShader: 'attribute float aLife; varying float vLife; void main(){ vLife = aLife; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = mix(2.0, 4.0, aLife); }',
-  fragmentShader: `${NOISE} uniform vec3 uColor; varying float vLife; void main(){ float a = (1.0 - vLife) * 0.9; if (bayer4(gl_FragCoord.xy) > a) discard; gl_FragColor = vec4(uColor, 1.0); }`,
+  fragmentShader: `${NOISE} uniform vec3 uColor; uniform vec3 uTint; varying float vLife; void main(){ float a = (1.0 - vLife) * 0.9; if (bayer4(gl_FragCoord.xy) > a) discard; gl_FragColor = vec4(uColor * uTint, 1.0); }`,
 });
 
 interface Fall { x: number; z: number; d: number; dx: number; dz: number; top: number; bottom: number; rim: boolean; a0: number; a1: number }

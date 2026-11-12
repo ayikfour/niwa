@@ -26,6 +26,9 @@ export const lin = (hex: string) => { const c = new THREE.Color(hex); return new
 export const srgb = (hex: string) => { const c = new THREE.Color(hex).convertLinearToSRGB(); return new THREE.Vector3(c.r, c.g, c.b); };
 export const sstep = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
+/** Lamps and lit windows that cast light pools at night (nearest to the camera's view win). */
+export const MAX_LAMPS = 32;
+
 // ---------- uniforms shared by every toon material ----------
 export const U = {
   uTime: { value: 0 }, uSway: { value: 0 },
@@ -34,6 +37,12 @@ export const U = {
   uCloud: { value: 0 }, uCloudScale: { value: 0.12 }, uCloudSpeed: { value: 0.35 },
   uWaterDeep: { value: new THREE.Vector3() }, uWaterMid: { value: new THREE.Vector3() }, uWaterShallow: { value: new THREE.Vector3() }, uFoamColor: { value: new THREE.Vector3(1, 1, 1) },
   uShoreBands: { value: new THREE.Vector2(0.45, 0.8) }, uRipples: { value: 0.05 }, uFoam: { value: 0.6 }, uFlowSpeed: { value: 0.5 }, uIce: { value: 0 },
+  // time of day: a tint over every lit surface, and warm light pools around lamps and windows at night
+  uTint: { value: new THREE.Vector3(1, 1, 1) }, uNight: { value: 0 },
+  uLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uLampCount: { value: 0 },
+  uLampColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
+  // winter: snow settles on up-facing surfaces
+  uSnow: { value: 0 }, uSnowColor: { value: new THREE.Vector3(0.86, 0.9, 0.95) },
 };
 
 export const NOISE = `
@@ -44,7 +53,9 @@ float bayer4(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4;
   float m[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.); return m[i] / 16.0; }
 `;
 
-const TOON_HEAD = `varying vec3 vWPos;
+const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm;
+uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor;
+uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable;
 uniform vec3 uShadowTint; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
 uniform float uT1; uniform float uT2; uniform float uT3; uniform float uHalfMix;
 uniform float uCloud; uniform float uCloudScale; uniform float uCloudSpeed; uniform float uTime;
@@ -62,9 +73,27 @@ const TOON_BODY = `
   }
   L += (bayer4(gl_FragCoord.xy) - 0.47) * uDither * uDitherScale;
   vec3 c = diffuseColor.rgb;
+  // snow: patchy on gentle slopes, solid on flat tops
+  if (uSnow > 0.0 && uSnowable > 0.5) {
+    float up = vWNrm.y, n = vnoise(vWPos.xz * 3.1) * 0.6 + vnoise(vWPos.xz * 9.0 + 3.0) * 0.4;
+    if (up > 0.45 && n < uSnow * (0.35 + up * 0.75) - 0.08) c = uSnowColor;
+  }
+  vec3 albedo = c;
   if (L < uT1) c *= uShadowTint;
   else if (L < uT2) c *= mix(uShadowTint, vec3(1.0), uHalfMix);
   else if (L >= uT3) c *= uHighTint;
+  c *= uTint;
+  // lamp light: a few hard-edged steps, dithered between them, like hand-painted light pools
+  if (uNight > 0.01) {
+    float g = 0.0;
+    for (int i = 0; i < ${MAX_LAMPS}; i++) {
+      if (i >= uLampCount) break;
+      vec4 l = uLamps[i];
+      g += max(0.0, 1.0 - distance(vWPos, l.xyz) / l.w);
+    }
+    float q = floor(min(g, 1.0) * 3.0 + bayer4(gl_FragCoord.xy) * 0.95) / 3.0;
+    c += albedo * uLampColor * q * uNight * 1.25;
+  }
   outgoingLight = c;
 }
 #include <opaque_fragment>`;
@@ -107,10 +136,12 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
     s.uniforms.uDitherScale = { value: ditherScale };
-    let vs = 'varying vec3 vWPos;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
+    // water ices over instead; grass tufts already take the season's ground colour
+    s.uniforms.uSnowable = { value: water || billboard === 'upright' ? 0 : 1 };
+    let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
     if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
     if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow;');
-    s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
     if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
     s.fragmentShader = fs;

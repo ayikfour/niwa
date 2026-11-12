@@ -9,6 +9,8 @@ import { HALF, N, Surface, World } from './world';
 export interface Rec { id: number; item: ItemId; x: number; z: number; rot: number; seed: number }
 export interface Check { ok: boolean; clears: Rec[] }
 
+const tmpV = new THREE.Vector3();
+
 export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 
 /** Everything the player has placed on the island, plus the rules for where things may go. */
@@ -178,6 +180,30 @@ export class Objects {
   private idOf(o: THREE.Object3D | null): number {
     while (o && o.userData.id === undefined) o = o.parent;
     return o ? o.userData.id : 0;
+  }
+
+  /**
+   * Night light sources in world space, written into `out` as (x, y, z, radius): lanterns throw a
+   * wide pool, windows a smaller one. Returns how many were written.
+   */
+  lights(out: THREE.Vector4[]) {
+    let n = 0;
+    for (const { rec, model, holder } of this.live.values()) {
+      if (!holder.visible) continue;
+      for (const p of model.lights) {
+        if (n >= out.length) return n;
+        const w = model.root.localToWorld(tmpV.copy(p));
+        out[n++].set(w.x, w.y, w.z, rec.item === 'lantern' ? 2.8 : 2.1);
+      }
+    }
+    return n;
+  }
+
+  /** World positions of chimney tops (for smoke). */
+  chimneys(out: THREE.Vector3[] = []) {
+    out.length = 0;
+    for (const { model, holder } of this.live.values()) if (holder.visible && model.chimney) out.push(model.root.localToWorld(model.chimney.clone()));
+    return out;
   }
 
   setSeason(s: Season) {

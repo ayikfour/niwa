@@ -42,3 +42,17 @@ canvas.over-object { cursor: grab; }
 canvas.grabbing, canvas.grabbing:active { cursor: grabbing; }
 .cursor-tip { position: fixed; left: 0; top: 0; font-size: 12px; color: #fff; background: rgba(150, 40, 30, .85); padding: 4px 8px; border-radius: 6px; pointer-events: none; white-space: nowrap; z-index: 10; }
 .cursor-tip[hidden] { display: none; }
+
+/* time & season bar (milestone 4; restyled in milestone 5) */
+.clock { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 14px; font-size: 13px; white-space: nowrap; max-width: calc(100vw - 32px); }
+.clock button { font: inherit; color: var(--text); background: transparent; border: 0; border-radius: 8px; padding: 5px 8px; cursor: pointer; }
+.clock button:hover { background: rgba(255, 255, 255, .08); }
+.clock button.on { background: rgba(255, 255, 255, .18); }
+.clock .play { min-width: 52px; }
+.clock .time { font-variant-numeric: tabular-nums; font-size: 15px; min-width: 44px; text-align: center; }
+.clock .scrub { width: 140px; accent-color: #e9d9a6; }
+.clock .speed { min-width: 34px; color: var(--muted); }
+.clock .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+.clock .seasons { display: flex; gap: 2px; }
+.clock .auto { display: flex; align-items: center; gap: 5px; color: var(--muted); padding: 0 6px; cursor: pointer; }
+.clock .day { color: var(--muted); font-variant-numeric: tabular-nums; }

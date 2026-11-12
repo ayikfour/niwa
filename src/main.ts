@@ -17,7 +17,12 @@ import { Editor } from './world/edit';
 import { Features } from './world/features';
 import { Water } from './world/water';
 import { Grass } from './world/grass';
-import { SEASONS, type SeasonName } from './world/seasons';
+import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
+import { Clock, skyAt, type Sky } from './world/sky';
+import { Ambient } from './world/ambient';
+import { glassMat } from './objects/build';
+import { createClockPanel } from './ui/clockPanel';
+import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
 import { HALF, Surface, World } from './world/world';
 
@@ -44,38 +49,42 @@ sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
 scene.add(hemi, sun, sun.target);
 
 let season: SeasonName = 'spring';
+/** The season as drawn right now (part-way between two during the ~1 s crossfade). */
+let cur: Season = SEASONS[season], fadeFrom: Season = cur, fadeT = 1;
 const world = World.starter();
-const terrain = new Terrain(world, SEASONS[season].ground);
+const terrain = new Terrain(world, cur.ground);
 scene.add(terrain.group);
-const objects = new Objects(world, SEASONS[season]);
+const objects = new Objects(world, cur);
 scene.add(objects.group);
 let grassDirty = false, worldDirty = false, waterTiles = -1;
 objects.onGridChange = () => { grassDirty = true; };
 starterLand(new Editor(world, objects));
 const starterSnap = world.snapshot();
 loadStarter(objects);
-const water = new Water(world), features = new Features(world);
-scene.add(water.group, features.group);
-const grass = new Grass(world, scene, SEASONS[season].ground);
+const water = new Water(world), features = new Features(world), ambient = new Ambient(world);
+scene.add(water.group, features.group, ambient.group);
+const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
-terrain.build(SEASONS[season].ground);
+terrain.build(cur.ground);
 grass.build();
 grassDirty = false;
+ambient.placeFlies();
 
 /** Rebuild everything drawn from the land after an edit, undo or reset. */
 function refreshWorld() {
   worldDirty = false; grassDirty = false; waterTiles = -1;
   world.solveWater();
-  terrain.build(SEASONS[season].ground);
+  terrain.build(cur.ground);
   water.build();
   features.build();
   grass.build();
   objects.reposition();
+  ambient.placeFlies();
 }
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
 const history = new History(objects, world, () => { worldDirty = true; });
-const tools = new Tools(scene, world, terrain, objects, history, rig, renderer.domElement, SEASONS[season]);
+const tools = new Tools(scene, world, terrain, objects, history, rig, renderer.domElement, cur);
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
@@ -99,26 +108,51 @@ const syncToolbar = () => {
 tools.onChange = syncToolbar; history.onChange = syncToolbar; syncToolbar();
 
 // ---------- tuning panel ----------
+let base: Tuning = { ...DEFAULT_LOOK } as Tuning;
 const panel = createLookPanel((t: Tuning) => {
-  applyLook(t, sun, hemi, post.mat, new THREE.Vector3());
+  base = t;
   rig.elev = THREE.MathUtils.degToRad(t.tilt);
   if (t.zoom !== rig.zoom) rig.setZoom(t.zoom);
-  if (t.season !== season) {
-    season = t.season;
-    terrain.recolor(SEASONS[season].ground);
-    grass.recolor(SEASONS[season].ground);
-    objects.setSeason(SEASONS[season]);
-    U.uIce.value = SEASONS[season].ice;
-    tools.setSeason(SEASONS[season]);
-  }
   const gp = grass.params;
   if (t.perTile !== gp.perTile || t.tallShare !== gp.tallShare) { Object.assign(gp, { perTile: t.perTile, tallShare: t.tallShare, bladeTone: t.bladeTone }); grass.build(); }
-  else if (t.bladeTone !== gp.bladeTone) { gp.bladeTone = t.bladeTone; grass.recolor(SEASONS[season].ground); }
+  else if (t.bladeTone !== gp.bladeTone) { gp.bladeTone = t.bladeTone; grass.recolor(cur.ground); }
   STROKE.lockAfter = t.lockAfter; STROKE.turn = t.turnTolerance;
   rig.rotateTime = t.rotateTime; rig.smoothRotate = t.smoothRotation;
-  hud.setInfo({ season: SEASONS[season].label, tilt: t.tilt, zoom: rig.zoom });
+  hud.setInfo({ tilt: t.tilt, zoom: rig.zoom });
 });
 rig.onZoom = (z) => { panel.setZoom(z); hud.setInfo({ zoom: z }); };
+
+// ---------- time & seasons ----------
+const clock = new Clock();
+let letChange = false;
+/** Paint the land and everything on it in a season (or a blend of two). */
+function applySeason(S: Season) {
+  terrain.recolor(S.ground); grass.recolor(S.ground, S.snow); objects.setSeason(S); tools.setSeason(S);
+  U.uIce.value = S.ice; U.uSnow.value = S.snow;
+}
+/** Switch season with a short crossfade. */
+function setSeason(s: SeasonName) {
+  if (s === season) return;
+  fadeFrom = cur; season = s; fadeT = 0;
+  clockPanel.setSeason(s); hud.setInfo({ season: SEASONS[s].label });
+}
+const clockPanel = createClockPanel(clock, { season: setSeason, letChange: (on) => { letChange = on; } });
+clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_ORDER[(SEASON_ORDER.indexOf(season) + 1) % 4]); };
+clockPanel.setSeason(season); hud.setInfo({ season: SEASONS[season].label });
+U.uSnow.value = cur.snow;
+
+const sky: Sky = { look: { ...DEFAULT_LOOK }, tint: new THREE.Vector3(), night: 0 };
+const DAY_GLASS = new THREE.Color('#9fb4ba'), NIGHT_GLASS = new THREE.Color('#ffd27a'), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
+/** Light the scene for the current time of day. */
+function updateSky(dt: number) {
+  skyAt(base, clock.hour, sky);
+  applyLook(sky.look, sun, hemi, post.mat, center);
+  U.uTint.value.copy(sky.tint); U.uNight.value = sky.night;
+  const lit = THREE.MathUtils.smoothstep(sky.night, 0.2, 0.75);
+  glassMat.color.copy(DAY_GLASS).lerp(NIGHT_GLASS, lit);
+  U.uLampCount.value = objects.lights(U.uLamps.value);
+  ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies, rig.k);
+}
 
 // ---------- keys ----------
 const keys = new Set<string>();
@@ -129,6 +163,7 @@ addEventListener('keydown', (e) => {
   if (e.key === '`') { hud.toggleStats(); return; }
   if (e.metaKey || e.ctrlKey) return;
   const k = e.key.toLowerCase(); keys.add(k);
+  if (k === 'p') clockPanel.togglePlay();
   if (k === 'q') rig.rotate(-1);
   if (k === 'e') rig.rotate(1);
   if (k === '=' || k === '+') rig.setZoom(rig.zoom + 1);
@@ -149,6 +184,13 @@ function frame(now: number) {
   if (keys.has('w')) rig.panBy(0, sp);
   if (keys.has('s')) rig.panBy(0, -sp);
   rig.update(dt);
+  clock.update(dt); clockPanel.update();
+  if (fadeT < 1) {
+    fadeT = Math.min(1, fadeT + dt / 1.0);
+    cur = blendSeason(fadeFrom, SEASONS[season], THREE.MathUtils.smoothstep(fadeT, 0, 1));
+    applySeason(cur);
+  }
+  updateSky(dt);
   tools.update();
   if (worldDirty) refreshWorld();
   if (grassDirty) { grassDirty = false; grass.build(); }
@@ -167,4 +209,4 @@ function frame(now: number) {
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { world, rig, scene, grass, terrain, objects, tools, history, water, features, refreshWorld, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

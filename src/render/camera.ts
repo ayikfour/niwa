@@ -21,7 +21,8 @@ export class CameraRig {
   /** Render the turn at screen resolution (smooth) instead of art pixels, then settle back. */
   smoothRotate = false;
   /** Supersampling factor: 1 = art pixels (16 per unit); higher = finer, used during a smooth turn. */
-  private k = 1;
+  /** Render pixels per art pixel (above 1 only while a smooth rotation supersamples). */
+  k = 1;
   private dispScale = 3; private zoomFrom = 3; private zoomT = 1; private rtPixel = 3;
   private readonly R = new THREE.Vector3(); private readonly F = new THREE.Vector3();
 

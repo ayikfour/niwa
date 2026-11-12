@@ -15,6 +15,7 @@ export class Grass {
   private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide });
 
   params: GrassParams = { ...DEFAULT_GRASS };
+  private snow = 0;
   get count() { return this.bb.count; }
   /** Tiles where no tufts grow (under buildings). */
   blocked?: (tx: number, tz: number) => boolean;
@@ -56,10 +57,14 @@ export class Grass {
     this.recolor(this.ground);
   }
 
-  recolor(ground: string) {
-    this.ground = ground;
+  /** Tufts are a shade of the ground; under snow they sink into it (only a few tips poke out). */
+  recolor(ground: string, snow = this.snow) {
+    this.ground = ground; this.snow = snow;
     if (!this.mesh) return;
     const g = new THREE.Color(ground);
-    this.bb.recolor(this.mesh, (m, c) => c.copy(g).multiplyScalar(this.params.bladeTone + m.v * 0.12 + (m.v > 0.85 ? 0.3 : 0)));
+    this.bb.recolor(this.mesh, (m, c) => {
+      const tone = this.params.bladeTone + m.v * 0.12 + (m.v > 0.85 ? 0.3 : 0);
+      c.copy(g).multiplyScalar(m.v < 0.85 ? tone + (1 - tone) * snow * 0.9 : tone);
+    });
   }
 }

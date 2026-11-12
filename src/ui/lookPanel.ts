@@ -2,11 +2,10 @@ import { createDialKit, createDialRoot } from 'dialkit/vanilla';
 import 'dialkit/vanilla/styles.css';
 import { DEFAULT_LOOK, type Look } from '../render/post';
 import { DEFAULT_GRASS, type GrassParams } from '../world/grass';
-import type { SeasonName } from '../world/seasons';
 import { STROKE } from '../tools/gridStroke';
 
 /** Everything the tuning panel controls, flattened. */
-export type Tuning = Look & GrassParams & { season: SeasonName; tilt: number; zoom: number; lockAfter: number; turnTolerance: number; rotateTime: number; smoothRotation: boolean };
+export type Tuning = Look & GrassParams & { tilt: number; zoom: number; lockAfter: number; turnTolerance: number; rotateTime: number; smoothRotation: boolean };
 
 const L = DEFAULT_LOOK, G = DEFAULT_GRASS;
 const act = (label: string) => ({ type: 'action' as const, label });
@@ -14,9 +13,6 @@ const col = (v: string) => ({ type: 'color' as const, default: v });
 
 // Folder layout mirrors the Pixzels shading lab panel.
 const CONFIG = {
-  season: { type: 'select' as const, options: [
-    { value: 'spring', label: 'Spring' }, { value: 'summer', label: 'Summer' },
-    { value: 'autumn', label: 'Autumn' }, { value: 'winter', label: 'Winter' }], default: 'spring' },
   presets: {
     default: act('Default light'), morning: act('Morning'), noon: act('Noon'), goldenHour: act('Golden hour'), overcast: act('Overcast'),
     muted: act('Muted palette'), warm: act('Warm palette'), vivid: act('Vivid palette'),
