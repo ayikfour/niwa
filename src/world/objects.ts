@@ -11,6 +11,8 @@ export interface Rec { id: number; item: ItemId; x: number; z: number; rot: numb
 export interface Check { ok: boolean; clears: Rec[] }
 
 const tmpV = new THREE.Vector3();
+/** Most a building's footprint may rise and fall (world units) and still count as flat. */
+const FLAT_ENOUGH = 0.12;
 
 // ---------- soft occlusion blobs on the ground ----------
 // Multiplied over whatever is already drawn; overlapping blobs compound, so woods get a darker floor.
@@ -40,6 +42,8 @@ function blobsFor(item: ItemId): [number, number, number][] {
   }
 }
 const BLOB_STEP = 0.25; // grid spacing (world units) of the draped blob mesh
+/** Widest blob (oak canopy) plus a building's half-size: how far an object's draped parts reach. */
+const BLOB_REACH = 2.4;
 
 /** Blob geometry for a record, draped over the land, in coordinates relative to the record's (x, z). */
 function blobGeo(rec: Rec, world: World) {
@@ -129,6 +133,9 @@ export class Objects {
       for (const [tx, tz] of tiles) {
         if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || W.surface(tx, tz) === Surface.Water || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
+      // buildings need (nearly) flat ground: the Flatten brush makes room for them on a hill
+      const [ex, ez] = tiles[tiles.length - 1], [lo, hi] = W.hillRange(t0x, t0z, ex, ez);
+      if (hi - lo > FLAT_ENOUGH) return no;
       // Buildings sweep away the foliage in their way (it comes back on undo).
       const [w, d] = Objects.dims(item, rot), clears: Rec[] = [];
       for (const { rec } of this.live.values()) {
@@ -173,7 +180,11 @@ export class Objects {
   place(root: THREE.Object3D, rec: Pick<Rec, 'item' | 'x' | 'z' | 'rot'>) {
     const def = ITEMS[rec.item];
     let y: number;
-    if (def.grid) { const [tx, tz] = Objects.footprint(rec.item, rec.x, rec.z, rec.rot)[0]; y = this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) : 0; }
+    if (def.grid) {
+      // on its plateau, at the lowest hill point of the footprint (so it never floats)
+      const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot), [tx, tz] = fp[0], [ex, ez] = fp[fp.length - 1];
+      y = this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) + this.world.hillRange(tx, tz, ex, ez)[0] : 0;
+    }
     else y = this.world.heightAt(rec.x, rec.z);
     root.position.set(rec.x, y, rec.z);
     root.rotation.y = def.rotates ? rec.rot * Math.PI / 2 : 0;
@@ -210,8 +221,10 @@ export class Objects {
   }
 
   /** Re-seat every object on the ground after the land changed. */
-  reposition() {
+  /** Re-seat objects on the ground; with `area` ([x0, z0, x1, z1]) only those whose ground blobs reach into it. */
+  reposition(area?: readonly [number, number, number, number]) {
     for (const { rec, model, blobs } of this.live.values()) {
+      if (area && (rec.x < area[0] - BLOB_REACH || rec.x > area[2] + BLOB_REACH || rec.z < area[1] - BLOB_REACH || rec.z > area[3] + BLOB_REACH)) continue;
       this.place(model.root, rec);
       if (blobs) this.placeBlobs(blobs, rec);
     }

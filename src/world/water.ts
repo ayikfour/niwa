@@ -13,20 +13,20 @@ const STILL = [0.14, 0.06];
  */
 const fallMat = new THREE.ShaderMaterial({
   side: THREE.DoubleSide,
-  uniforms: { uTime: U.uTime, uDeep: U.uWaterDeep, uMid: U.uWaterMid, uLight: U.uWaterShallow, uFoam: U.uFoamColor, uIce: U.uIce, uTint: U.uTint },
+  uniforms: { uTime: U.uTime, uPPU: U.uPPU, uDeep: U.uWaterDeep, uMid: U.uWaterMid, uLight: U.uWaterShallow, uFoam: U.uFoamColor, uIce: U.uIce, uTint: U.uTint },
   vertexShader: `attribute float aAlong; attribute float aTop; attribute vec2 aEdge; attribute float aRim;
     varying vec3 vW; varying float vAlong; varying float vTop; varying vec2 vEdge; varying float vRim;
     void main(){ vAlong = aAlong; vTop = aTop; vEdge = aEdge; vRim = aRim;
       vW = (modelMatrix * vec4(position, 1.0)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.0); }`,
   fragmentShader: `${NOISE} varying vec3 vW; varying float vAlong; varying float vTop; varying vec2 vEdge; varying float vRim;
-    uniform float uTime; uniform vec3 uDeep; uniform vec3 uMid; uniform vec3 uLight; uniform vec3 uFoam; uniform float uIce; uniform vec3 uTint;
+    uniform float uTime; uniform float uPPU; uniform vec3 uDeep; uniform vec3 uMid; uniform vec3 uLight; uniform vec3 uFoam; uniform float uIce; uniform vec3 uTint;
     void main(){
-      float col = floor(vAlong * 16.0);
+      float col = floor(vAlong * uPPU);
       float sp = 2.4 + hash2(vec2(col, 1.0)) * 1.4;
-      float seg = hash2(vec2(col, floor((vW.y + uTime * sp) * 16.0 / 3.0)));
+      float seg = hash2(vec2(col, floor((vW.y + uTime * sp) * uPPU / 3.0)));
       vec3 c = seg > 0.72 ? uLight : (seg < 0.22 ? uDeep : uMid);
-      if (min(vEdge.x, vEdge.y) < 1.5 / 16.0) c = uDeep; // dark lip only at a sheet's free ends
-      if (vW.y > vTop - 2.0 / 16.0) c = uFoam;
+      if (min(vEdge.x, vEdge.y) < 1.5 / uPPU) c = uDeep; // dark lip only at a sheet's free ends
+      if (vW.y > vTop - 2.0 / uPPU) c = uFoam;
       c = mix(c, vec3(0.5, 0.7, 0.76), uIce * 0.2); // falls keep running in winter, a little colder
       float a = vRim > 0.5 ? smoothstep(vTop - 3.6, vTop - 2.2, vW.y) : 1.0;
       if (bayer4(gl_FragCoord.xy) > a) discard;

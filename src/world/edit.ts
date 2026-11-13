@@ -1,11 +1,13 @@
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
-import { MAX_LEVEL, MIN_LEVEL, Surface, World } from './world';
+import { HALF, HILL_MAX, HILL_MIN, HN, K, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
 
 /** Plants that may share a tile with a fence (small enough to grow between the rails). */
 export const UNDER_FENCE: ItemId[] = ['flowers', 'tallGrass'];
 /** Water brush radii (tiles from the centre tile) per width step: 1 tile, 3×3, rounded 5×5, rounded 7×7. */
 export const WATER_R = [0, 1.5, 2.3, 3.2];
+/** Tiles over which hill brushes fade out around a building. */
+const BUILDING_MARGIN = 1.5;
 
 /**
  * Editing the land: paths, water, fences, terrain height. Each op returns the placed objects it had
@@ -48,6 +50,7 @@ export class Editor {
     if (!W.inBounds(x, z) || this.building(x, z)) return null;
     const i = W.idx(x, z);
     if (W.isWater(x, z)) { if (hint >= 0) W.hint[i] = hint; return null; }
+    if (W.hilly(x, z)) return null; // for now water only lies on flat plateaus (slopes come with the water rework)
     W.surf[i] = Surface.Water; W.hint[i] = hint; W.bridge[i] = 0; W.fence[i] = 0;
     return this.sweep(x, z);
   }
@@ -90,6 +93,72 @@ export class Editor {
     if (!W.inBounds(x, z) || this.building(x, z) || W.level(x, z) === lv) return false;
     W.h[W.idx(x, z)] = lv;
     return true;
+  }
+
+  // ---------- hills ----------
+  /**
+   * Hill samples the brushes must leave alone: under buildings (they need flat ground) and, until water
+   * learns to sit on slopes, anywhere touching water.
+   */
+  private hillLocked(gx: number, gz: number) {
+    const W = this.world;
+    for (let tz = Math.ceil(gz / K) - 1; tz <= Math.floor(gz / K); tz++) for (let tx = Math.ceil(gx / K) - 1; tx <= Math.floor(gx / K); tx++) {
+      if (!W.inBounds(tx, tz)) continue;
+      if (W.isWater(tx, tz) || this.building(tx, tz)) return true;
+    }
+    return false;
+  }
+  /**
+   * 0 at a building, rising to 1 by BUILDING_MARGIN tiles away: brushes fade out around buildings, so hills
+   * slope down to meet them instead of swallowing them in a pit.
+   */
+  private nearBuilding(gx: number, gz: number) {
+    const W = this.world, px = gx / K, pz = gz / K, m = Math.ceil(BUILDING_MARGIN);
+    let d = Infinity;
+    for (let tz = Math.floor(pz) - m - 1; tz <= Math.floor(pz) + m; tz++) for (let tx = Math.floor(px) - m - 1; tx <= Math.floor(px) + m; tx++) {
+      if (!W.inBounds(tx, tz) || !this.building(tx, tz)) continue;
+      const dx = Math.max(tx - px, 0, px - (tx + 1)), dz = Math.max(tz - pz, 0, pz - (tz + 1));
+      d = Math.min(d, Math.hypot(dx, dz));
+    }
+    const t = Math.min(1, d / BUILDING_MARGIN);
+    return t * t * (3 - 2 * t);
+  }
+  /** World-space box [x0, z0, x1, z1] the last brush call covered (for local, cheap updates). */
+  readonly dirty: [number, number, number, number] = [0, 0, 0, 0];
+  /** Run `fn(i, weight, gx, gz)` over the hill samples inside a soft round brush at (wx, wz). */
+  private brushSamples(wx: number, wz: number, radius: number, fn: (i: number, w: number, gx: number, gz: number) => void) {
+    this.dirty[0] = wx - radius; this.dirty[1] = wz - radius; this.dirty[2] = wx + radius; this.dirty[3] = wz + radius;
+    const cx = (wx + HALF) * K, cz = (wz + HALF) * K, r = radius * K;
+    for (let gz = Math.max(0, Math.floor(cz - r)); gz <= Math.min(HN - 1, Math.ceil(cz + r)); gz++)
+      for (let gx = Math.max(0, Math.floor(cx - r)); gx <= Math.min(HN - 1, Math.ceil(cx + r)); gx++) {
+        const d = Math.hypot(gx - cx, gz - cz) / r;
+        if (d >= 1 || this.hillLocked(gx, gz)) continue;
+        const w = (1 - d * d) ** 2 * this.nearBuilding(gx, gz); // soft falloff: full in the middle, nothing at the rim
+        if (w > 0) fn(gz * HN + gx, w, gx, gz);
+      }
+  }
+  /** Raise (amount > 0) or lower the hills under a soft round brush. Returns true if anything moved. */
+  sculpt(wx: number, wz: number, radius: number, amount: number) {
+    const H = this.world.hill;
+    let changed = false;
+    this.brushSamples(wx, wz, radius, (i, w) => {
+      const v = Math.max(HILL_MIN, Math.min(HILL_MAX, H[i] + amount * w));
+      if (v !== H[i]) { H[i] = v; changed = true; }
+    });
+    return changed;
+  }
+  /** Ease the ground under the brush toward height `y` (world units) by `rate` (0..1) at the centre. */
+  flatten(wx: number, wz: number, radius: number, y: number, rate: number) {
+    const W = this.world, H = W.hill;
+    let changed = false;
+    this.brushSamples(wx, wz, radius, (i, w, gx, gz) => {
+      // the sample's own plateau: the tile it opens (its lower-right tile), clamped to the island
+      const tx = Math.min(N - 1, Math.floor(gx / K)), tz = Math.min(N - 1, Math.floor(gz / K));
+      const target = Math.max(HILL_MIN, Math.min(HILL_MAX, y - W.level(tx, tz) * LH));
+      const v = H[i] + (target - H[i]) * Math.min(1, rate * w);
+      if (Math.abs(v - H[i]) > 1e-5) { H[i] = v; changed = true; }
+    });
+    return changed;
   }
 
   // ---------- erase ----------

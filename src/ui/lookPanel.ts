@@ -51,7 +51,7 @@ const CONFIG = {
     tone: [L.tone, 0, 1, 0.01], toneShadow: col(L.toneShadow), toneHigh: col(L.toneHigh),
     palette: L.palette, paletteDither: [L.paletteDither, 0, 1, 0.01],
   },
-  camera: { _collapsed: true, tilt: [30, 20, 60, 1], zoom: [3, 1, 6, 1], rotateTime: [0.35, 0.15, 1, 0.01], smoothRotation: false },
+  camera: { _collapsed: true, tilt: [30, 20, 60, 1], zoom: [2, 1, 4, 1], rotateTime: [0.35, 0.15, 1, 0.01], smoothRotation: false },
   drawing: { _collapsed: true, lockAfter: [STROKE.lockAfter, 1, 8, 1], turnTolerance: [STROKE.turn, 0.5, 3, 0.05] },
   grass: { _collapsed: true, perTile: [G.perTile, 0, 40, 1], tallShare: [G.tallShare, 0, 1, 0.01], bladeTone: [G.bladeTone, 0.4, 1.3, 0.01] },
 };

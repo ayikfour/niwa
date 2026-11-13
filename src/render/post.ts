@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { NOISE, U, lin, srgb } from './shared';
-import { MAX_PAL, PALETTE_COUNT, PALETTE_LAB, PALETTE_RGB } from './palette';
+import { ensurePaletteLut, LUT_N, MAX_PAL, PALETTE_LUT, PALETTE_RGB } from './palette';
 
 /** Everything that shapes the final look. This is the daytime light; the clock blends dawn, dusk and night over it (see world/sky). */
 export interface Look {
@@ -52,7 +52,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uExposure: { value: 1 }, uSat: { value: 1 }, uContrast: { value: 1 }, uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
       uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() }, uBgAlpha: { value: 1 },
       uTone: { value: 0 }, uToneShadow: { value: new THREE.Vector3(1, 1, 1) }, uToneHigh: { value: new THREE.Vector3(1, 1, 1) },
-      uPal: { value: PALETTE_LAB }, uPalRgb: { value: PALETTE_RGB }, uPalCount: { value: PALETTE_COUNT }, uPalOn: { value: 0 }, uPalDither: { value: 0.6 },
+      tPalLut: { value: PALETTE_LUT }, uPalRgb: { value: PALETTE_RGB }, uPalOn: { value: 0 }, uPalDither: { value: 0.6 },
     },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: `${NOISE}
@@ -62,19 +62,8 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uniform float uShafts; uniform vec2 uShaftDir; uniform float uShaftWidth; uniform float uShaftSpeed;
       uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg; uniform float uBgAlpha;
       uniform float uTone; uniform vec3 uToneShadow; uniform vec3 uToneHigh;
-      uniform vec3 uPal[${MAX_PAL}]; uniform vec3 uPalRgb[${MAX_PAL}]; uniform int uPalCount; uniform float uPalOn; uniform float uPalDither;
+      uniform sampler2D tPalLut; uniform vec3 uPalRgb[${MAX_PAL}]; uniform float uPalOn; uniform float uPalDither;
       float D(vec2 p){ return texture2D(tDepth, (p + 0.5) / uRes).r; }
-      vec3 toLin(vec3 c){ return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
-      vec3 oklab(vec3 c){
-        c = toLin(clamp(c, 0.0, 1.0));
-        vec3 lms = vec3(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b,
-                        0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b,
-                        0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b);
-        lms = pow(max(lms, 0.0), vec3(1.0 / 3.0));
-        return vec3(0.2104542553 * lms.x + 0.7936177850 * lms.y - 0.0040720468 * lms.z,
-                    1.9779984951 * lms.x - 2.4285922050 * lms.y + 0.4505937099 * lms.z,
-                    0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z);
-      }
       void main(){
         vec2 px = floor(gl_FragCoord.xy); // one fragment per art pixel
         vec4 src = texture2D(tColor, (px + 0.5) / uRes);
@@ -104,20 +93,13 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
         }
         if (uPosterize > 1.5) c = floor(c * uPosterize + bayer4(px) * 0.999) / uPosterize;
         if (uPalOn > 0.5) {
-          // nearest two palette colours in OKLab; ordered dither picks between them by how close each is
-          vec3 lab = oklab(c);
-          float d1 = 1e9, d2 = 1e9; int i1 = 0, i2 = 0;
-          for (int i = 0; i < ${MAX_PAL}; i++) {
-            if (i >= uPalCount) break;
-            vec3 e = uPal[i] - lab; e.yz *= 2.0; // keep hue and colourfulness, so muted colours don't fall onto the greys
-            float d = dot(e, e);
-            if (d < d1) { d2 = d1; i2 = i1; d1 = d; i1 = i; } else if (d < d2) { d2 = d; i2 = i; }
-          }
-          // t: 0 = exactly the nearest colour, 0.5 = halfway to the second. Only colours near halfway dither,
-          // so flat areas stay one clean colour and the checker appears only along transitions.
-          float t = sqrt(d1) / max(sqrt(d1) + sqrt(d2), 1e-5);
+          // nearest two palette colours (precomputed per colour, see ensurePaletteLut); ordered dither picks
+          // between them, only near the halfway point, so flat areas stay one clean colour
+          vec3 gq = floor(clamp(c, 0.0, 1.0) * ${LUT_N - 1}.0 + 0.5);
+          vec4 e = texture2D(tPalLut, vec2((gq.r + gq.b * ${LUT_N}.0 + 0.5) / ${LUT_N * LUT_N}.0, (gq.g + 0.5) / ${LUT_N}.0));
+          float t = e.b;
           float p = smoothstep(0.5 - 0.5 * uPalDither, 0.5, t) * 0.5;
-          int k = (bayer4(px) < p) ? i2 : i1;
+          int k = int(((bayer4(px) < p) ? e.g : e.r) * 255.0 + 0.5);
           c = uPalRgb[k];
         }
         gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
@@ -143,6 +125,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
     mat,
     /** Run both passes onto the screen. */
     render(renderer: THREE.WebGLRenderer) {
+      ensurePaletteLut(renderer);
       this.renderArt(renderer);
       renderer.setRenderTarget(null); renderer.render(scene, camera);
     },
@@ -158,6 +141,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
 export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.HemisphereLight, post: THREE.ShaderMaterial, center: THREE.Vector3) {
   const u = post.uniforms;
   const az = THREE.MathUtils.degToRad(P.sunAzimuth), el = THREE.MathUtils.degToRad(P.sunElevation);
+  U.uFormDir.value.set(Math.sin(az), Math.cos(az));
   sun.position.set(center.x + Math.cos(el) * Math.sin(az) * 40, Math.sin(el) * 40, center.z + Math.cos(el) * Math.cos(az) * 40);
   sun.target.position.copy(center);
   sun.intensity = Math.PI * P.sunIntensity; hemi.intensity = Math.PI * P.ambient;

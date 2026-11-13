@@ -97,8 +97,21 @@ function refreshWorld() {
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
 const history = new History(objects, world, () => { worldDirty = true; });
-const tools = new Tools(scene, world, terrain, objects, history, rig, renderer.domElement, cur);
+const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur);
 tools.onWorld = () => { worldDirty = true; };
+// Mid-stroke with a hill brush, only what's under the brush moves: ground vertices, nearby objects and
+// grass tufts are re-seated in place every frame; paths and fences are re-laid (without repainting the path
+// image) a few times a second. The full rebuild runs when the stroke ends.
+let heightsAt = 0;
+tools.onHeights = (area) => {
+  terrain.updateHeights(area);
+  objects.reposition(area);
+  grass.reseat(area);
+  const now = performance.now();
+  if (now - heightsAt > 120) { heightsAt = now; features.build(false); }
+};
+// and when the stroke ends: the last re-lay of paths and fences, and fireflies back over the new ground
+tools.onSculptEnd = () => { features.build(false); ambient.placeFlies(); };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
 let thumbs: Thumbs | null = null;

@@ -7,11 +7,10 @@ import { Editor } from '../world/edit';
 import { GridStroke } from './gridStroke';
 import { newSeed, Objects, type Rec } from '../world/objects';
 import type { Season } from '../world/seasons';
-import type { Terrain } from '../world/terrain';
 import { dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
 
-export type WorldTool = 'dirtPath' | 'stonePath' | 'fence' | 'water' | 'raise' | 'lower';
+export type WorldTool = 'dirtPath' | 'stonePath' | 'fence' | 'water' | 'raise' | 'lower' | 'hill' | 'valley' | 'flatten';
 /** null = the default hand: click to select, drag an object to move it, drag the ground to pan. */
 export type ToolId = ItemId | WorldTool | 'delete' | null;
 export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'Water & land'; hint: string }[] = [
@@ -21,7 +20,15 @@ export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'W
   { id: 'water', label: 'Water', category: 'Water & land', hint: 'Click or drag: paint water · it runs downhill and pours over drops · [ ]: width' },
   { id: 'raise', label: 'Raise', category: 'Water & land', hint: 'Click or drag: raise the ground one step' },
   { id: 'lower', label: 'Lower', category: 'Water & land', hint: 'Click or drag: dig the ground down one step (down to 2 below the meadow)' },
+  { id: 'hill', label: 'Hill', category: 'Water & land', hint: 'Hold: the ground rises under the brush, the longer the higher · [ ]: brush size' },
+  { id: 'valley', label: 'Valley', category: 'Water & land', hint: 'Hold: the ground sinks under the brush, the longer the deeper · [ ]: brush size' },
+  { id: 'flatten', label: 'Flatten', category: 'Water & land', hint: 'Hold and drag: level the ground to where you started · makes room for buildings · [ ]: brush size' },
 ];
+/** Hill, valley and flatten: soft round brushes that keep working while held. */
+const SCULPT = (t: ToolId): t is 'hill' | 'valley' | 'flatten' => t === 'hill' || t === 'valley' || t === 'flatten';
+/** Sculpt brush radii (world units) per size step, and how fast hills grow at the brush centre (units / s). */
+export const SCULPT_R = [1, 1.6, 2.4, 3.4];
+const SCULPT_SPEED = 0.9, FLATTEN_RATE = 6;
 const isWorldTool = (t: ToolId): t is WorldTool => WORLD_TOOLS.some((w) => w.id === t);
 /** Brush radii in world units; 0 = place exactly one at the cursor. */
 export const BRUSH = [0, 1, 1.75, 2.5];
@@ -62,7 +69,12 @@ export class Tools {
   private lastDab: THREE.Vector2 | null = null;
   private grab: Grab | null = null;
   /** A land edit in progress: the land before it, plants it swept away, and per-tool state. */
-  private wstroke: { before: Snap; removed: Rec[]; grid: GridStroke; prev?: [number, number]; target?: number } | null = null;
+  private wstroke: { before: Snap; removed: Rec[]; grid: GridStroke; prev?: [number, number]; target?: number; y0?: number; t?: number } | null = null;
+  /** Hills changed mid-stroke: cheap in-place update (the full land rebuild waits for the stroke to end). */
+  onHeights?: (area: readonly [number, number, number, number]) => void;
+  /** A hill / valley / flatten stroke ended (no full land rebuild: levels, water and surfaces can't have changed). */
+  onSculptEnd?: () => void;
+  private readonly plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private shift = false;
   private readonly editor: Editor;
   /** Called whenever the land changes (terrain, water, paths, fences need rebuilding). */
@@ -77,7 +89,7 @@ export class Tools {
   private readonly ray = new THREE.Raycaster();
 
   constructor(
-    private scene: THREE.Scene, private world: World, private terrain: Terrain,
+    private scene: THREE.Scene, private world: World,
     private objects: Objects, private history: History, private rig: CameraRig, private el: HTMLElement, season: Season,
   ) {
     this.season = season;
@@ -88,6 +100,7 @@ export class Tools {
     this.tip.hidden = true;
     document.body.append(this.tip);
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 48).rotateX(-Math.PI / 2), overlayMat());
+    (this.ring.material as THREE.Material).depthTest = false; // stays visible where it cuts into a slope
     this.ring.renderOrder = 5;
     this.overlay.add(this.ring);
     this.editor = new Editor(world, objects);
@@ -199,19 +212,38 @@ export class Tools {
     this.showGhost(null);
     this.objects.setHidden([]);
     this.hideOverlay();
+    if (SCULPT(t)) { this.updateSculpt(t, hit); return; }
     if (this.down && this.wstroke) this.strokeWorld(t, hit);
     const [tx, tz] = this.wstroke?.grid.tile ?? this.world.tileAt(hit.x, hit.z);
     const W = this.world;
     if (t === 'water') {
       // the brush footprint: blue where water goes, red on buildings
-      this.drawTileList(this.editor.brushTiles(tx, tz, this.brush).map(([x, z]) => [x, z, this.objects.occupied(x, z) ? INVALID : WATER]));
+      this.drawTileList(this.editor.brushTiles(tx, tz, this.brush).map(([x, z]) => [x, z, this.objects.occupied(x, z) || (W.hilly(x, z) && !W.isWater(x, z)) ? INVALID : WATER]));
       return;
     }
     const ok = W.inBounds(tx, tz) && !this.objects.occupied(tx, tz) && !(t === 'fence' && W.isWater(tx, tz));
     this.drawTiles([[tx, tz]], ok ? VALID : INVALID);
   }
 
+  /** Hill / valley / flatten: keep working on the ground under the brush for as long as the button is held. */
+  private updateSculpt(t: 'hill' | 'valley' | 'flatten', hit: THREE.Vector3) {
+    const r = SCULPT_R[this.brush], w = this.wstroke;
+    if (this.down && w && w.t !== undefined) {
+      const now = performance.now(), dt = Math.min(0.05, (now - w.t) / 1000);
+      w.t = now;
+      const E = this.editor;
+      const changed = t === 'flatten' ? E.flatten(hit.x, hit.z, r, w.y0!, FLATTEN_RATE * dt) : E.sculpt(hit.x, hit.z, r, (t === 'hill' ? 1 : -1) * SCULPT_SPEED * dt);
+      if (changed) this.onHeights?.(E.dirty);
+    }
+    this.drawRing(hit, r, VALID);
+  }
+
   private beginWorld(t: WorldTool, hit: THREE.Vector3) {
+    if (SCULPT(t)) {
+      // flatten levels to the ground height where the stroke starts; hill / valley keep aiming at that height too
+      this.wstroke = { before: this.world.snapshot(), removed: [], grid: new GridStroke(false), y0: this.world.heightAt(hit.x, hit.z), t: performance.now() };
+      return;
+    }
     const [tx, tz] = this.world.tileAt(hit.x, hit.z), before = this.world.snapshot();
     // paths and fences lock onto straight runs; water and terrain follow the trail freely
     this.wstroke = { before, removed: [], grid: new GridStroke(t === 'dirtPath' || t === 'stonePath' || t === 'fence') };
@@ -250,6 +282,8 @@ export class Tools {
     this.showTip('');
     const after = this.world.snapshot();
     if (World.same(w.before, after) && !w.removed.length) return;
+    // a sculpt stroke already moved ground, grass and objects in place; only the leftovers need finishing
+    if (w.y0 !== undefined) this.onSculptEnd?.();
     this.history.record({ add: [], remove: w.removed, world: { before: w.before, after } });
   }
 
@@ -406,10 +440,13 @@ export class Tools {
     this.rig.ray(this.pointer.x, this.pointer.y, this.ray);
     // Land tools aim at whole tiles by their ground level, ignoring river beds; mid-stroke they aim at
     // the land as it was when the drag began, so the cursor can't jump as the ground changes under it.
-    if (isWorldTool(this.tool)) return this.fieldHit(this.wstroke?.before.h ?? this.world.h);
-    const h = this.ray.intersectObject(this.terrain.group, true)[0];
-    if (!h || !h.face) return null;
-    return h.point.clone().addScaledVector(h.face.normal, -0.02);
+    if (SCULPT(this.tool)) {
+      // mid-stroke, aim at the height the stroke began at, so the cursor doesn't ride up the growing hill
+      const y0 = this.wstroke?.y0;
+      if (y0 !== undefined) { this.plane.constant = -y0; return this.ray.ray.intersectPlane(this.plane, new THREE.Vector3()); }
+    } else if (isWorldTool(this.tool)) return this.fieldHit(this.wstroke?.before.h ?? this.world.h);
+    const { origin: o, direction: d } = this.ray.ray, h = this.world.rayHit(o.x, o.y, o.z, d.x, d.y, d.z);
+    return h ? new THREE.Vector3(h[0], h[1] - 0.02, h[2]) : null;
   }
 
   /** March the cursor ray over a heightfield of tile levels; the first tile it dips into (top or side). */
@@ -482,7 +519,8 @@ export class Tools {
       if (!m.visible) return;
       const mat = m.material as THREE.MeshBasicMaterial;
       mat.color.copy(t[2]); mat.opacity = t[2] === INVALID ? 0.45 : t[2] === WATER ? 0.42 : 0.32;
-      m.position.set(t[0] - HALF + 0.5, this.world.topY(t[0], t[1]) + 0.01, t[1] - HALF + 0.5);
+      const inside = this.world.inBounds(t[0], t[1]);
+      m.position.set(t[0] - HALF + 0.5, inside ? this.world.topY(t[0], t[1]) + this.world.hillRange(t[0], t[1], t[0], t[1])[1] + 0.01 : 0.01, t[1] - HALF + 0.5);
     });
   }
 
@@ -500,7 +538,7 @@ export class Tools {
     m.color.copy(color); m.opacity = color === INVALID ? 0.75 : 0.6;
     this.ring.visible = true;
     this.ring.scale.setScalar(r);
-    this.ring.position.set(at.x, (this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) : 0) + 0.02, at.z);
+    this.ring.position.set(at.x, (this.world.inBounds(tx, tz) ? this.world.heightAt(at.x, at.z) : 0) + 0.02, at.z);
   }
 
   private hideOverlay() { this.tiles.forEach((m) => (m.visible = false)); this.ring.visible = false }

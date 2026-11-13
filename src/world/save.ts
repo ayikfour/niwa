@@ -2,7 +2,9 @@ import { ITEMS, type ItemId } from '../objects/catalog';
 import type { Rec } from './objects';
 import { SEASON_ORDER, type SeasonName } from './seasons';
 import { WEATHER_ORDER, type WeatherKind } from './weather';
-import { N, World, type Snap } from './world';
+import { HN, N, World, type Snap } from './world';
+
+const HILL_Q = 1024;
 
 /** The single autosave slot. Bump VERSION when the format changes; older saves are then ignored. */
 const KEY = 'niwa:save', VERSION = 1;
@@ -13,12 +15,19 @@ export interface Save { land: Snap; objects: Rec[]; meta: SaveMeta }
 
 // the land arrays are small (32×32 bytes each): base64 keeps the save compact
 const LAND = ['h', 'surf', 'hint', 'bridge', 'fence'] as const;
-const b64 = (a: Int8Array | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(a.buffer, a.byteOffset, a.byteLength)));
+const b64 = (a: Int8Array | Uint8Array | Int16Array) => {
+  const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  let out = '';
+  for (let i = 0; i < u.length; i += 8192) out += String.fromCharCode(...u.subarray(i, i + 8192)); // chunked: argument limits
+  return btoa(out);
+};
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 export function writeSave(world: World, objects: Rec[], meta: SaveMeta) {
   const land: Record<string, string> = {};
   for (const k of LAND) land[k] = b64(world[k]);
+  // hills: 1/1024-unit steps in 16 bits (well under an art pixel)
+  land.hill = b64(Int16Array.from(world.hill, (v) => Math.round(v * HILL_Q)));
   const r3 = (v: number) => Math.round(v * 1000) / 1000;
   const data = { v: VERSION, land, objects: objects.map((r) => [r.item, r3(r.x), r3(r.z), r.rot, r.seed]), meta: { ...meta, hour: r3(meta.hour) } };
   try { localStorage.setItem(KEY, JSON.stringify(data)); return true; } catch { return false; }
@@ -37,6 +46,11 @@ export function readSave(): Save | null {
       if (bytes.length !== N * N) return null;
       land[k] = (k === 'h' || k === 'hint' ? new Int8Array(bytes.buffer) : bytes) as never;
     }
+    land.hill = new Float32Array(HN * HN);
+    if (typeof d.land.hill === 'string') {
+      const bytes = unb64(d.land.hill);
+      if (bytes.length === HN * HN * 2) { const q = new Int16Array(bytes.buffer); for (let i = 0; i < q.length; i++) land.hill[i] = q[i] / HILL_Q; }
+    } // older saves have no hills: flat
     const objects: Rec[] = [];
     (d.objects as [ItemId, number, number, number, number][]).forEach(([item, x, z, rot, seed], i) => {
       if (item in ITEMS && [x, z, rot, seed].every(Number.isFinite)) objects.push({ id: i + 1, item, x, z, rot: rot & 3, seed });

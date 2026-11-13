@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { PPU } from './shared';
 
-const ZOOM_MIN = 1, ZOOM_MAX = 6;
+const ZOOM_MIN = 1, ZOOM_MAX = 4; // screen pixels per art pixel (32 art px per tile)
 
 /**
  * Orthographic 2:1 camera with 90° rotation steps, pixel-snapped rendering and
@@ -12,7 +12,7 @@ export class CameraRig {
   readonly renderCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -100, 200);
   readonly target = new THREE.Vector3();
   elev = Math.PI / 6; // 30° → 2:1 tiles
-  zoom = 3;
+  zoom = 2;
   az = Math.PI / 4;
   private azTarget = Math.PI / 4;
   private azFrom = Math.PI / 4; private rotT = 1;
@@ -23,7 +23,7 @@ export class CameraRig {
   /** Supersampling factor: 1 = art pixels (16 per unit); higher = finer, used during a smooth turn. */
   /** Render pixels per art pixel (above 1 only while a smooth rotation supersamples). */
   k = 1;
-  private dispScale = 3; private zoomFrom = 3; private zoomT = 1; private rtPixel = 3;
+  private dispScale = 2; private zoomFrom = 2; private zoomT = 1; private rtPixel = 2;
   private readonly R = new THREE.Vector3(); private readonly F = new THREE.Vector3();
 
   constructor(

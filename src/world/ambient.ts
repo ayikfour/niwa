@@ -71,7 +71,8 @@ export class Ambient {
       let r = Math.random() * total, k = 0;
       while (r > spots[k][2]) r -= spots[k++][2];
       const [x, z] = spots[k];
-      this.anchors.push({ x: x - HALF + Math.random(), y: W.topY(x, z) + 0.25 + Math.random() * 0.6, z: z - HALF + Math.random(), ph: Math.random() * 100, sp: 0.6 + Math.random() * 0.8 });
+      const ax = x - HALF + Math.random(), az = z - HALF + Math.random();
+      this.anchors.push({ x: ax, y: W.heightAt(ax, az) + 0.25 + Math.random() * 0.6, z: az, ph: Math.random() * 100, sp: 0.6 + Math.random() * 0.8 });
     }
   }
 

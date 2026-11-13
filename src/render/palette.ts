@@ -59,3 +59,50 @@ export const PALETTE_COUNT = PALETTE.length;
 const pad = (a: THREE.Vector3[]) => [...a, ...Array.from({ length: MAX_PAL - a.length }, () => new THREE.Vector3())];
 export const PALETTE_LAB = pad(PALETTE.map(oklab));
 export const PALETTE_RGB = pad(PALETTE.map(rgb));
+
+// ---------- lookup table ----------
+/** Grid levels per channel of the palette lookup table. */
+export const LUT_N = 64;
+/**
+ * The palette match, precomputed for every colour on a LUT_N³ grid (sRGB, as the post pass sees it): the
+ * nearest entry, the second nearest and how far between them (0 = on the nearest, 0.5 = halfway), with hue
+ * and colourfulness weighted twice lightness so muted colours don't fall onto the greys. Laid out as a
+ * (LUT_N·LUT_N) × LUT_N texture: x = r + b·LUT_N, y = g. One texture read replaces a search over the whole
+ * palette per art pixel. Built once on the GPU (a JS loop over 262k colours × the palette takes ~1 s).
+ */
+const lutRT = new THREE.WebGLRenderTarget(LUT_N * LUT_N, LUT_N, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, depthBuffer: false });
+export const PALETTE_LUT = lutRT.texture;
+let lutBuilt = false;
+const lutMat = new THREE.ShaderMaterial({
+  uniforms: { uPal: { value: PALETTE_LAB }, uCount: { value: PALETTE_COUNT } },
+  vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: `uniform vec3 uPal[${MAX_PAL}]; uniform int uCount;
+    vec3 toLin(vec3 c){ return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+    void main(){
+      vec2 p = floor(gl_FragCoord.xy);
+      vec3 c = toLin(vec3(mod(p.x, ${LUT_N}.0), p.y, floor(p.x / ${LUT_N}.0)) / ${LUT_N - 1}.0);
+      vec3 lms = pow(max(vec3(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b,
+                              0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b,
+                              0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b), 0.0), vec3(1.0 / 3.0));
+      vec3 lab = vec3(0.2104542553 * lms.x + 0.7936177850 * lms.y - 0.0040720468 * lms.z,
+                      1.9779984951 * lms.x - 2.4285922050 * lms.y + 0.4505937099 * lms.z,
+                      0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z);
+      float d1 = 1e9, d2 = 1e9; int i1 = 0, i2 = 0;
+      for (int i = 0; i < ${MAX_PAL}; i++) {
+        if (i >= uCount) break;
+        vec3 e = uPal[i] - lab; e.yz *= 2.0;
+        float d = dot(e, e);
+        if (d < d1) { d2 = d1; i2 = i1; d1 = d; i1 = i; } else if (d < d2) { d2 = d; i2 = i; }
+      }
+      float t = sqrt(d1) / max(sqrt(d1) + sqrt(d2), 1e-5);
+      gl_FragColor = vec4(float(i1) / 255.0, float(i2) / 255.0, t, 1.0);
+    }`,
+});
+/** Fill the lookup table (once, on first use). */
+export function ensurePaletteLut(renderer: THREE.WebGLRenderer) {
+  if (lutBuilt) return;
+  lutBuilt = true;
+  const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), prev = renderer.getRenderTarget();
+  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), lutMat));
+  renderer.setRenderTarget(lutRT); renderer.render(scene, cam); renderer.setRenderTarget(prev);
+}

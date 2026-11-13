@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Billboards } from '../render/billboards';
-import { hash3, makeRng, toonMat } from '../render/shared';
+import { hash3, makeRng, SPRITE, SPRITE_COUNT, toonMat } from '../render/shared';
 import { atlas, CELLS } from '../render/textures';
 import { DIRS, HALF, N, Surface, World } from './world';
 
@@ -46,14 +46,14 @@ export class Grass {
     const rand = makeRng(99), up = new THREE.Vector3(0, 1, 0), white = new THREE.Color(1, 1, 1);
     this.bb = new Billboards<{ v: number; reed?: boolean }>();
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      const y = this.world.topY(tx, tz) - 0.02, grass = this.world.surface(tx, tz) === Surface.Grass;
-      const n = grass ? Math.min(MAX_PER_TILE, Math.round(this.params.perTile * this.weight(tx, tz) + hash3(tx, tz, 0, 7))) : this.params.perTile;
+      const grass = this.world.surface(tx, tz) === Surface.Grass;
+      const n = grass ? Math.min(MAX_PER_TILE, Math.round(this.params.perTile * SPRITE_COUNT * this.weight(tx, tz) + hash3(tx, tz, 0, 7))) : this.params.perTile;
       for (let k = 0; k < MAX_PER_TILE; k++) {
         const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
         const tall = rand() < this.params.tallShare && !this.world.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
         rand();
         if (!grass || k >= n || this.blocked?.(tx, tz) || (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
-        this.bb.add(new THREE.Vector3(x, y, z), 0.5, tall ? 1 : 0.5,
+        this.bb.add(new THREE.Vector3(x, this.world.heightAt(x, z) - 0.02, z), SPRITE, tall ? SPRITE * 2 : SPRITE,
           tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
           up, white, true, tall ? 1.4 : 1, { v });
       }
@@ -61,20 +61,32 @@ export class Grass {
     // reeds along river banks and pond shores
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (this.world.surface(tx, tz) !== Surface.Grass || this.blocked?.(tx, tz)) continue;
-      const y = this.world.topY(tx, tz) - 0.02;
       DIRS.forEach(([dx, dz], d) => {
         if (!this.world.isWater(tx + dx, tz + dz) || this.world.level(tx + dx, tz + dz) !== this.world.level(tx, tz)) return;
-        for (let k = 0; k < 2; k++) {
+        for (let k = 0; k < 2 * SPRITE_COUNT; k++) {
           if (hash3(tx, tz, d * 3 + k, 41) < (this.buried ? 0.85 : 0.45)) continue; // about one reed clump per bank side (few in winter)
           const t = 0.15 + hash3(tx, tz, d * 3 + k, 42) * 0.7, inset = 0.08 + hash3(tx, tz, d * 3 + k, 43) * 0.12;
           const x = tx - HALF + (dx ? (dx > 0 ? 1 - inset : inset) : t), z = tz - HALF + (dz ? (dz > 0 ? 1 - inset : inset) : t);
-          this.bb.add(new THREE.Vector3(x, y, z), 0.5, 1, CELLS.reeds[k % 2], up, white, true, 1.1, { v: 0.4 + k * 0.2, reed: true });
+          this.bb.add(new THREE.Vector3(x, this.world.heightAt(x, z) - 0.02, z), SPRITE, SPRITE * 2, CELLS.reeds[k % 2], up, white, true, 1.1, { v: 0.4 + k * 0.2, reed: true });
         }
       });
     }
     this.mesh = this.bb.build(this.mat);
     this.parent.add(this.mesh);
     this.recolor(this.ground);
+  }
+
+  /** The ground moved inside `area` ([x0, z0, x1, z1]): slide the tufts there onto it (no rebuild). */
+  reseat(area: readonly [number, number, number, number]) {
+    if (!this.mesh) return;
+    const p = this.mesh.geometry.attributes.position as THREE.BufferAttribute, a = p.array as Float32Array;
+    for (let v = 0; v < p.count; v += 4) { // four corners per tuft share its anchor point
+      const x = a[v * 3], z = a[v * 3 + 2];
+      if (x < area[0] || x > area[2] || z < area[1] || z > area[3]) continue;
+      const y = this.world.heightAt(x, z) - 0.02;
+      for (let k = 0; k < 4; k++) a[(v + k) * 3 + 1] = y;
+    }
+    p.needsUpdate = true;
   }
 
   /**

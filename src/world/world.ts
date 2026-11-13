@@ -12,6 +12,13 @@ export const MIN_LEVEL = -2;
 export const DEPTH = 3;
 /** Water surface and river bed, below the tile's ground level. */
 export const WATER_DROP = 0.12, BED_DROP = 0.42;
+/**
+ * Hills: a smooth height offset sampled K times per tile edge on a (HN × HN) grid of tile corners and
+ * sub-corners, added to each tile's plateau level. Plateau levels make cliffs; hills make slopes.
+ */
+export const K = 4, HN = N * K + 1;
+/** How far hills may rise above / sink below a tile's plateau level (world units). */
+export const HILL_MAX = 3, HILL_MIN = -1.5;
 
 export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3 }
 /** Neighbour directions; a tile's `flow` is an index into this list (-1 = still water / none). */
@@ -19,7 +26,7 @@ export const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 export const dirIndex = (dx: number, dz: number) => DIRS.findIndex(([x, z]) => x === dx && z === dz);
 
 /** Everything about the land itself (not the placed objects): what undo snapshots. */
-export interface Snap { h: Int8Array; surf: Uint8Array; flow: Int8Array; spring: Uint8Array; bridge: Uint8Array; fence: Uint8Array; hint: Int8Array }
+export interface Snap { h: Int8Array; surf: Uint8Array; flow: Int8Array; spring: Uint8Array; bridge: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array }
 
 export class World {
   readonly h = new Int8Array(N * N);
@@ -34,6 +41,8 @@ export class World {
   readonly bridge = new Uint8Array(N * N);
   /** 1 where a fence post stands; rails join posts on neighbouring tiles at the same level. */
   readonly fence = new Uint8Array(N * N);
+  /** Hill height offsets on the HN × HN sample grid (see K). */
+  readonly hill = new Float32Array(HN * HN);
 
   inBounds(x: number, z: number) { return x >= 0 && z >= 0 && x < N && z < N; }
   idx(x: number, z: number) { return z * N + x; }
@@ -49,23 +58,65 @@ export class World {
     return !this.inBounds(nx, nz) || this.h[this.idx(nx, nz)] < this.h[this.idx(x, z)];
   }
   hasFence(x: number, z: number) { return this.inBounds(x, z) && this.fence[this.idx(x, z)] === 1; }
-  /** Ground level of the tile (the bank height for water tiles). */
+  /** Plateau height of the tile (its level, without hills; the bank height for water tiles). */
   topY(x: number, z: number) { return this.level(x, z) * LH; }
+  /** Hill offset at a world position (bilinear between samples). */
+  hillAt(wx: number, wz: number) {
+    const gx = Math.max(0, Math.min(HN - 1.0001, (wx + HALF) * K)), gz = Math.max(0, Math.min(HN - 1.0001, (wz + HALF) * K));
+    const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz, H = this.hill, i = iz * HN + ix;
+    return (H[i] * (1 - fx) + H[i + 1] * fx) * (1 - fz) + (H[i + HN] * (1 - fx) + H[i + HN + 1] * fx) * fz;
+  }
   waterY(x: number, z: number) { return this.topY(x, z) - WATER_DROP; }
   /** Height of the visible ground surface: the river bed for water tiles. */
   groundY(x: number, z: number) { return this.isWater(x, z) ? this.topY(x, z) - BED_DROP : this.topY(x, z); }
 
   /** World position → tile coordinates. */
   tileAt(wx: number, wz: number) { return [Math.floor(wx + HALF), Math.floor(wz + HALF)] as const; }
-  /** Ground height under a world position (flat per tile). */
-  heightAt(wx: number, wz: number) { const [x, z] = this.tileAt(wx, wz); return this.inBounds(x, z) ? this.topY(x, z) : 0; }
+  /** Ground height under a world position: the tile's plateau level plus the hills there. */
+  heightAt(wx: number, wz: number) { const [x, z] = this.tileAt(wx, wz); return this.inBounds(x, z) ? this.topY(x, z) + this.hillAt(wx, wz) : 0; }
+  /** The visible ground surface at a world position (river beds on water tiles); -Infinity off the island. */
+  surfaceY(wx: number, wz: number) {
+    const [x, z] = this.tileAt(wx, wz);
+    return this.inBounds(x, z) ? this.groundY(x, z) + this.hillAt(wx, wz) : -Infinity;
+  }
+  /**
+   * Where a ray first meets the ground: march along it through the band the land can occupy, then bisect
+   * the step where it dipped below the surface (cliff faces included). Far cheaper than intersecting the
+   * terrain mesh's triangles. Returns null if it misses the island.
+   */
+  rayHit(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number) {
+    if (dy >= -1e-4) return null;
+    const top = MAX_LEVEL * LH + HILL_MAX + 0.01, bottom = MIN_LEVEL * LH - BED_DROP + HILL_MIN - 0.01;
+    const t0 = (top - oy) / dy, t1 = (bottom - oy) / dy, step = 0.04;
+    const below = (t: number) => oy + dy * t <= this.surfaceY(ox + dx * t, oz + dz * t);
+    let prev = t0;
+    for (let t = t0; t <= t1; t += step) {
+      if (below(t)) {
+        let a = prev, b = t;
+        for (let i = 0; i < 10; i++) { const m = (a + b) / 2; if (below(m)) b = m; else a = m; }
+        return [ox + dx * b, oy + dy * b, oz + dz * b] as const;
+      }
+      prev = t;
+    }
+    return null;
+  }
+  /** True where a tile has hills on it (any corner or sub-corner off its plateau). */
+  hilly(x: number, z: number) { const [lo, hi] = this.hillRange(x, z, x, z); return Math.max(-lo, hi) > 0.04; }
+  /** Highest and lowest hill offset over a rectangle of tiles (inclusive tile corners). */
+  hillRange(x0: number, z0: number, x1: number, z1: number) {
+    let lo = Infinity, hi = -Infinity;
+    for (let gz = Math.max(0, z0 * K); gz <= Math.min(HN - 1, (z1 + 1) * K); gz++)
+      for (let gx = Math.max(0, x0 * K); gx <= Math.min(HN - 1, (x1 + 1) * K); gx++) { const v = this.hill[gz * HN + gx]; lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    return [lo, hi] as const;
+  }
 
   snapshot(): Snap {
-    return { h: this.h.slice(), surf: this.surf.slice(), flow: this.flow.slice(), spring: this.spring.slice(), bridge: this.bridge.slice(), fence: this.fence.slice(), hint: this.hint.slice() };
+    return { h: this.h.slice(), surf: this.surf.slice(), flow: this.flow.slice(), spring: this.spring.slice(), bridge: this.bridge.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice() };
   }
   restore(s: Snap) {
     this.h.set(s.h); this.surf.set(s.surf); this.flow.set(s.flow); this.spring.set(s.spring);
     this.bridge.set(s.bridge); this.fence.set(s.fence); this.hint.set(s.hint);
+    if (s.hill) this.hill.set(s.hill); else this.hill.fill(0);
   }
 
   /**

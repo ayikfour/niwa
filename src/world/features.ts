@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { hash3, toonMat } from '../render/shared';
+import { hash3, PPU, toonMat } from '../render/shared';
 import { boxGeo, colMat, texMat } from '../render/textures';
-import { DIRS, HALF, N, Surface, World } from './world';
+import { DIRS, HALF, K, N, Surface, World } from './world';
 
 // ---------- path painting ----------
-const PX = N * 16;
+// One texel per art pixel; noise scales and edge widths are in 16-px units times S, so paths keep the same
+// shape at any density and the extra pixels go into finer edges and cobbles.
+const P = PPU, S = PPU / 16, PX = N * P;
 /**
  * One island's path image and material. Each Features owns its own: the build menu's scratch island
  * must never paint over the real island's paths.
@@ -16,7 +18,7 @@ function makePathLayer() {
   const ctx = canvas.getContext('2d')!;
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true }); // trodden snow: the path still shows
+  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true, form: 0.45 }); // trodden snow: the path still shows
   mat.polygonOffset = true; mat.polygonOffsetFactor = -1; mat.polygonOffsetUnits = -1;
   return { ctx, tex, mat };
 }
@@ -40,30 +42,31 @@ function paintPaths(W: World, layer: PathLayer) {
     const stone = W.surface(tx, tz) === Surface.Stone;
     const open: [number, number][] = [];
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if ((dx || dz) && !joins(tx, tz, tx + dx, tz + dz)) open.push([dx, dz]);
-    for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) {
-      const px = tx * 16 + i, pz = tz * 16 + j, cx = i + 0.5, cz = j + 0.5;
+    for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
+      const px = tx * P + i, pz = tz * P + j, cx = i + 0.5, cz = j + 0.5;
       // distance (px) to the nearest neighbouring tile that isn't path
       let d = 99;
       for (const [dx, dz] of open) {
-        const ex = dx > 0 ? 16 - cx : dx < 0 ? cx : 0, ez = dz > 0 ? 16 - cz : dz < 0 ? cz : 0;
+        const ex = dx > 0 ? P - cx : dx < 0 ? cx : 0, ez = dz > 0 ? P - cz : dz < 0 ? cz : 0;
         d = Math.min(d, dx && dz ? Math.hypot(ex, ez) : dx ? ex : ez);
       }
-      const edge = 1.6 + vnoise(px / 5, pz / 5, 31) * 2.6;
+      const edge = (1.6 + vnoise(px / (5 * S), pz / (5 * S), 31) * 2.6) * S + vnoise(px / 2, pz / 2, 38) * (S - 1);
       if (d < edge) continue;
       const rim = d < edge + 1;
       if (!stone) {
         // occasional grass clumps, scattered by noise rather than on a grid
-        if (!rim && vnoise(px / 2.2, pz / 2.2, 32) > 0.83 && hash3(px, pz, 0, 33) > 0.3) continue;
-        const n = vnoise(px / 4, pz / 4, 34), r = hash3(px, pz, 0, 35);
+        if (!rim && vnoise(px / (2.2 * S), pz / (2.2 * S), 32) > 0.83 && hash3(px, pz, 0, 33) > 0.3) continue;
+        const n = vnoise(px / (4 * S), pz / (4 * S), 34), r = hash3(px, pz, 0, 35);
         let c = n < 0.35 ? [116, 86, 58] : n < 0.68 ? [128, 96, 66] : [140, 106, 74];
         if (r < 0.05) c = [96, 70, 48]; else if (r > 0.975) c = [170, 150, 118];
         put(px, pz, rim ? [104, 78, 52] : c);
       } else {
-        const row = Math.floor(pz / 4), off = (row % 2) * 2, ci = (px + off) % 4, cj = pz % 4;
-        const id = Math.floor((px + off) / 4) * 7 + row * 13, sh = Math.floor(hash3(id, 0, 0, 36) * 5) * 7 - 14;
-        const mortar = ci === 3 || cj === 3;
+        const C = Math.round(4 * S), row = Math.floor(pz / C), off = (row % 2) * Math.round(2 * S), ci = (px + off) % C, cj = pz % C;
+        const id = Math.floor((px + off) / C) * 7 + row * 13, sh = Math.floor(hash3(id, 0, 0, 36) * 5) * 7 - 14;
+        const mortar = ci === C - 1 || cj === C - 1;
         if (mortar && hash3(px, pz, 0, 37) > 0.93) continue; // a little moss in the joints
-        const c = mortar ? [104, 100, 92] : (cj === 0 ? [192, 188, 176] : [160, 156, 146]).map((v) => v + sh);
+        // cobbles: lit top-left edge, shaded bottom-right edge
+        const c = mortar ? [104, 100, 92] : (cj === 0 || ci === 0 ? [192, 188, 176] : cj === C - 2 || ci === C - 2 ? [140, 136, 128] : [160, 156, 146]).map((v) => v + sh);
         put(px, pz, rim ? [96, 92, 86] : c);
       }
     }
@@ -101,9 +104,11 @@ export class Features {
 
   constructor(private world: World) { this.build(); }
 
-  build() {
+  /** Rebuild everything; `repaint` = false keeps the path image (only the ground under it moved). */
+  build(repaint = true) {
     this.group.traverse((o) => { if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose(); });
     this.group.clear();
+    if (repaint) paintPaths(this.world, this.paths);
     const paths = this.buildPaths();
     if (paths) this.group.add(paths);
     const b = new Batch();
@@ -120,22 +125,27 @@ export class Features {
    */
   private buildPaths() {
     const W = this.world, pos: number[] = [], uv: number[] = [], idx: number[] = [];
-    paintPaths(W, this.paths);
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.isPath(tx, tz)) continue;
-      const y = W.topY(tx, tz) + 0.004, x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;
-      for (const [a, c] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-        pos.push(x0 + a, y, z0 + c);
-        uv.push((tx + a) / N, 1 - (tz + c) / N);
+      // a K × K grid per tile, draped over the hills (heights from this tile's own plateau, so a path
+      // at a cliff edge never borrows the neighbour's level)
+      const top = W.topY(tx, tz) + 0.004, x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;
+      for (let j = 0; j <= K; j++) for (let i = 0; i <= K; i++) {
+        const x = x0 + i / K, z = z0 + j / K;
+        pos.push(x, top + W.hillAt(x, z), z);
+        uv.push((tx + i / K) / N, 1 - (tz + j / K) / N);
       }
-      idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
+      for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) {
+        const a = b + j * (K + 1) + i, c = a + K + 1;
+        idx.push(a, c, a + 1, a + 1, c, c + 1);
+      }
     }
     if (!pos.length) return null;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setIndex(idx);
+    g.computeVertexNormals(); // lit like the slope it lies on
     const m = new THREE.Mesh(g, this.paths.mat);
     m.receiveShadow = true;
     return m;
@@ -190,12 +200,18 @@ export class Features {
     const W = this.world, wood = colMat('#8a6440'), cap = colMat('#6e4e32');
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.hasFence(tx, tz)) continue;
-      const x = tx - HALF + 0.5, z = tz - HALF + 0.5, y = W.topY(tx, tz);
+      const x = tx - HALF + 0.5, z = tz - HALF + 0.5, y = W.topY(tx, tz) + W.hillAt(x, z);
       b.box(wood, 0.11, 0.72, 0.11, x, y + 0.36, z);
       b.box(cap, 0.14, 0.04, 0.14, x, y + 0.74, z);
       for (const [dx, dz] of [[1, 0], [0, 1]]) {
         if (!W.hasFence(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) !== W.level(tx, tz)) continue;
-        for (const ry of [0.28, 0.56]) b.box(wood, 1.0, 0.06, 0.05, x + dx / 2, y + ry, z + dz / 2, dz ? Math.PI / 2 : 0);
+        // rails slope with the ground between the two posts
+        const y2 = W.topY(tx + dx, tz + dz) + W.hillAt(x + dx, z + dz), rise = y2 - y, len = Math.hypot(1, rise);
+        for (const ry of [0.28, 0.56]) {
+          const g = boxGeo(len, 0.06, 0.05).rotateZ(Math.atan2(rise, 1));
+          if (dz) g.rotateY(-Math.PI / 2);
+          b.add(wood, g.translate(x + dx / 2, (y + y2) / 2 + ry, z + dz / 2));
+        }
       }
     }
   }

@@ -1,7 +1,16 @@
 import * as THREE from 'three';
 
-/** One world unit = one tile = 16 art pixels, always. */
-export const PPU = 16;
+/**
+ * Art pixels per world unit (one tile): 32, so objects get enough pixels for fine detail and the island is
+ * shown at a small pixel scale (zoom 2 by default). ?ppu=16 in the URL brings back the old density for
+ * comparison. World-space pixel patterns in the shaders (leaf clumps, flecks, ripples, foam, snow grain,
+ * waterfall streaks) scale with it so they stay the same size in art pixels.
+ */
+export const PPU = (() => { const v = Number(new URLSearchParams(location.search).get('ppu')); return v >= 8 && v <= 64 ? v : 32; })();
+/** World size of an 8-px atlas sprite cell (tufts, flowers): one texel per art pixel at any density. */
+export const SPRITE = 8 / PPU;
+/** How many more sprites cover the same ground than at the original 16 px per tile (they're smaller). */
+export const SPRITE_COUNT = PPU / 16;
 
 // ---------- seeded randomness ----------
 export function makeRng(seed: number) {
@@ -37,6 +46,8 @@ export const U = {
   uT1: { value: 0.72 }, uT2: { value: 1.1 }, uT3: { value: 1.6 }, uHalfMix: { value: 0.55 }, uDither: { value: 0.14 },
   uShadowTint: { value: new THREE.Vector3() }, uHighTint: { value: new THREE.Vector3() },
   uCloud: { value: 0 }, uCloudScale: { value: 0.12 }, uCloudSpeed: { value: 0.35 },
+  // form light: the sun's compass direction (xz), so slopes read even when the sun is overhead
+  uFormDir: { value: new THREE.Vector2(0, 1) },
   uWaterDeep: { value: new THREE.Vector3() }, uWaterMid: { value: new THREE.Vector3() }, uWaterShallow: { value: new THREE.Vector3() }, uFoamColor: { value: new THREE.Vector3(1, 1, 1) },
   uShoreBands: { value: new THREE.Vector2(0.45, 0.8) }, uRipples: { value: 0.05 }, uFoam: { value: 0.6 }, uFlowSpeed: { value: 0.5 }, uIce: { value: 0 },
   // time of day: a tint over every lit surface, and warm light pools around lamps and windows at night
@@ -44,6 +55,7 @@ export const U = {
   uLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uLampCount: { value: 0 },
   uLampColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
   // winter: snow settles on up-facing surfaces
+  uPPU: { value: PPU },
   uSnow: { value: 0 }, uSnowColor: { value: new THREE.Vector3(0.74, 0.83, 0.95) },
   // how deep the snow lies on the ground, island-wide (world/snowMap); off for the build menu's thumbnails
   uSnowMap: { value: null as THREE.Texture | null }, uSnowMapOn: { value: 0 },
@@ -59,11 +71,11 @@ float bayer4(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4;
   float m[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.); return m[i] / 16.0; }
 `;
 
-const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm;
+const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm; uniform float uPPU;
 uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor;
 uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable; uniform float uSnowUp; uniform float uSnowMix; uniform float uSnowCover; uniform float uSnowGround;
 uniform sampler2D uSnowMap; uniform float uSnowMapOn;
-uniform vec3 uShadowTint; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
+uniform vec2 uFormDir; uniform float uForm; uniform vec3 uShadowTint; uniform float uShadowHue; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
 uniform float uT1; uniform float uT2; uniform float uT3; uniform float uHalfMix;
 uniform float uCloud; uniform float uCloudScale; uniform float uCloudSpeed; uniform float uTime;
 ${NOISE}`;
@@ -78,6 +90,9 @@ const TOON_BODY = `
     float n = vnoise(q) * 0.65 + vnoise(q * 2.1 + 7.0) * 0.35;
     L *= 1.0 - uCloud * smoothstep(0.5, 0.64, n);
   }
+  // form light (ground): slopes facing the sun's compass direction brighten, those facing away darken,
+  // however high the sun stands; flat ground is untouched
+  if (uForm > 0.0) L += uForm * dot(normalize(vWNrm).xz, uFormDir);
   float dz = (bayer4(gl_FragCoord.xy) - 0.47) * uDither * uDitherScale;
   L += dz;
   vec3 c = diffuseColor.rgb;
@@ -88,7 +103,7 @@ const TOON_BODY = `
     float up = vWNrm.y, cov = uSnowCover;
     if (uSnowGround > 0.5 && uSnowMapOn > 0.5) cov = texture2D(uSnowMap, (vWPos.xz + 16.0) / 32.0).r; // the 32×32 island
     cov *= uSnow * mix(0.8, 1.0, smoothstep(uSnowUp, 1.0, up)); // slopes hold a little less
-    float n = vnoise(vWPos.xz * 1.7 + 11.0) * 0.55 + vnoise(vWPos.xz * 5.0) * 0.3 + vnoise(vWPos.xz * 16.0) * 0.15;
+    float n = vnoise(vWPos.xz * 1.7 + 11.0) * 0.55 + vnoise(vWPos.xz * 5.0) * 0.3 + vnoise(vWPos.xz * uPPU) * 0.15;
     float lim = cov * 1.2 - 0.1;
     if (n < lim || (n < lim + 0.07 && bayer4(gl_FragCoord.xy) < 0.5)) {
       // soft drifts: broad bands of brighter snow
@@ -100,8 +115,9 @@ const TOON_BODY = `
   }
   if (uWet > 0.0 && !snowed && uSnowable > 0.5) c *= 1.0 - 0.17 * uWet * step(0.3, vWNrm.y); // rain-darkened ground and roofs
   vec3 albedo = c;
-  if (L < uT1) c *= uShadowTint;
-  else if (L < uT2) c *= mix(uShadowTint, vec3(1.0), uHalfMix);
+  vec3 sT = mix(vec3(dot(uShadowTint, vec3(0.299, 0.587, 0.114))), uShadowTint, uShadowHue);
+  if (L < uT1) c *= sT;
+  else if (L < uT2) c *= mix(sT, vec3(1.0), uHalfMix);
   else if (L >= uT3 && !snowed) c *= uHighTint; // no warm highlight on snow: it only dithered into yellow specks
   c *= uTint;
   // lamp light: a few hard-edged steps, dithered between them, like hand-painted light pools
@@ -148,9 +164,9 @@ const WATER_BODY = `
   float sh = vShore + (bayer4(gl_FragCoord.xy) - 0.5) * 0.16;
   vec3 wc = sh < uShoreBands.x ? uWaterDeep : (sh < uShoreBands.y ? uWaterMid : uWaterShallow);
   vec2 p = vWPos.xz - vFlow * uTime * uFlowSpeed;
-  if (hash2(floor(p * vec2(16.0 / 3.0, 16.0))) > 1.0 - uRipples) wc = mix(wc, uWaterShallow * 1.2 + 0.04, 0.75);
-  if (hash2(floor(vWPos.xz * 16.0) + floor(uTime * 2.0) * 13.1) > 0.996) wc = uFoamColor;
-  float fz = 1.0 - uFoam * 0.3 + (hash2(floor(vWPos.xz * 16.0) + floor(uTime * 3.0) * 7.3) - 0.5) * 0.14;
+  if (hash2(floor(p * vec2(uPPU / 3.0, uPPU))) > 1.0 - uRipples) wc = mix(wc, uWaterShallow * 1.2 + 0.04, 0.75);
+  if (hash2(floor(vWPos.xz * uPPU) + floor(uTime * 2.0) * 13.1) > 0.996) wc = uFoamColor;
+  float fz = 1.0 - uFoam * 0.3 + (hash2(floor(vWPos.xz * uPPU) + floor(uTime * 3.0) * 7.3) - 0.5) * 0.14;
   if (uFoam > 0.0 && vShore > fz) wc = uFoamColor;
   if (uIce > 0.0) {
     // winter: moving water stays open (darker, cooler); ice shelves grow from the banks, wider on still
@@ -171,11 +187,11 @@ const CLUMP_BODY = `
 {
   // accent flecks ~3 art px across, gathered loosely into drifts so they read as blossom / turning leaves
   if (uAccentOn > 0.5 && uAccentShare > 0.0) {
-    vec3 cell = floor(vWPos * 5.0);
+    vec3 cell = floor(vWPos * 5.0 * uPPU / 16.0);
     float h = hash2(cell.xz + cell.y * 7.13), grp = vnoise(vWPos.xz * 1.1 + vWPos.y * 0.7);
     if (h * (0.55 + 0.9 * grp) > 1.0 - uAccentShare * 1.2) diffuseColor.rgb = uAccent * vColor;
   }
-  vec3 q = vWPos * 3.2;
+  vec3 q = vWPos * 3.2 * uPPU / 16.0;
   float n = vnoise(vec2(q.x + q.y * 0.8, q.z - q.y * 0.6)) * 0.62 + vnoise(vec2(q.x * 2.3 - q.y, q.z * 2.3 + q.y * 1.3)) * 0.38;
   n += vWNrm.y * 0.12;
   diffuseColor.rgb *= n > 0.62 ? 1.18 : (n < 0.4 ? 0.8 : 1.0);
@@ -189,18 +205,27 @@ export interface ToonOpts {
   clumps?: boolean;
   /** With clumps: sprinkle the season's accent colour as flecks. */
   accent?: boolean;
+  /**
+   * How much of the shadow tint's hue this surface takes (1 = all of it; lower keeps warm colours warm in
+   * shade, e.g. bark, which otherwise turns grey under the cool blue shadow).
+   */
+  shadowHue?: number;
+  /** Form light strength (ground): see uFormDir. */
+  form?: number;
   /** How fully snow covers it (paths: trodden, so the ground shows through). */
   snowMix?: number;
   /** Ground: snow depth comes from the island's snow map. */
   ground?: boolean;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false, shadowHue = 1, form = 0 }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
     s.uniforms.uDitherScale = { value: ditherScale };
     s.uniforms.uAccentOn = { value: accent ? 1 : 0 };
+    s.uniforms.uShadowHue = { value: shadowHue };
+    s.uniforms.uForm = { value: form };
     // water ices over instead; grass tufts already take the season's ground colour
     s.uniforms.uSnowable = { value: water || billboard === 'upright' ? 0 : 1 };
     // tree crowns hold snow only on their tops, so the green still shows on the sides

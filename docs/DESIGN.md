@@ -3,7 +3,7 @@
 A cozy sandbox: build a tiny floating-island diorama. No goals, no costs. Web only (a Tauri desktop wrap can come later).
 
 ## Rendering
-- **Low-poly 3D, rendered at native pixel resolution.** 16 art pixels per tile (1 world unit = 1 tile = 16 px). No anti-aliasing, nearest-neighbour integer upscale. Not a pixel filter on a high-res render.
+- **Low-poly 3D, rendered at native pixel resolution.** 32 art pixels per tile (1 world unit = 1 tile = 32 px), shown at 2 screen px per art px by default (zoom 1–4). Textures, sprites and the path image are drawn at that density, so every texel is one art pixel. No anti-aliasing, nearest-neighbour integer upscale. Not a pixel filter on a high-res render. The palette match is a precomputed lookup table (built once on the GPU).
 - Pipeline ported from the Pixzels shading lab (`../pixzels/prototypes/style-test/lab`): procedural pixel-art textures (plaster, planks, roof, stone, cliff), banded toon lighting with shadow/highlight tints and dither, depth-edge outlines, colour grading (per time-of-day presets).
 - **Calm look** (chosen by A/B against the lab look; the comparison tool lives on the `proto/calm-look` branch):
   - **Palette lock:** every pixel snaps to a fixed ~86-colour palette of muted, hue-shifted ramps (`render/palette.ts`), matched in OKLab with hue weighted over lightness; ordered dither only near the midpoint between two entries, so flat areas stay one clean colour.
@@ -22,7 +22,7 @@ A cozy sandbox: build a tiny floating-island diorama. No goals, no costs. Web on
 
 ## World
 - Fixed **32×32** floating island with a soil/rock cliff edge.
-- **Discrete height levels** (step = 0.5 tile). Cliff texture on step faces. (Fallback: flat, if steps eat the schedule.)
+- **Plateau levels + hills.** Each tile has a plateau level (cliffs form where levels change); on top, a smooth hill height sampled 4× per tile edge gives slopes. Ground normals come from the slope, so hills are lit and shadowed.
 - Surfaces: grass, dirt path, stone path, water.
 - New game = small starter scene. "Reset island" (confirmed) is a total reset: every object, path, fence and water removed, the land flattened to one level of meadow. It's one undo step (⌘Z brings it all back).
 - **Autosave**, one slot in localStorage: the land (heights, surfaces, water hints, bridges, fences), every placed object (item, seed, position, rotation — the seed rebuilds the same variant), the time, day, speed, season and let-it-change. Saved ~0.8 s after each edit, when the tab is hidden or closed, and every 30 s. A versioned format; an unreadable save falls back to the starter scene. Undo history isn't saved.
@@ -33,7 +33,7 @@ A cozy sandbox: build a tiny floating-island diorama. No goals, no costs. Web on
 | Nature | oak, pine, bush, flowers, tall grass, rock |
 | Buildings | cottage, barn, well |
 | Paths | dirt path, stone path, fence (on tile edges, auto-connecting) |
-| Water & land | water (one tool, adjustable width), raise / lower terrain |
+| Water & land | water (one tool, adjustable width), raise / lower terrain (plateau steps), hill / valley / flatten brushes |
 | Decor | lantern post |
 
 Bridges are automatic (path stroke across a river).
@@ -43,6 +43,7 @@ Bridges are automatic (path stroke across a river).
 - Buildings need a flat footprint and no water. Foliage on grass. Nothing on rivers except bridges.
 - Water is painted (click or drag; width 1 for streams, wider for ponds; wide brushes don't climb above the tile you start on). How it moves is solved from the land: water at one level forms a body; a body with somewhere to pour (a lower neighbour or the island edge) runs toward its nearest spill, otherwise it stays still. Drag direction only breaks ties on flat ground. Springs appear at the upper end of a stream nothing feeds. Every water face over a drop is a waterfall (onto water, onto land, or off the edge into the void); neighbouring falls over the same edge join into one sheet. Raising/lowering land just re-solves the water.
 - Terrain levels −2…4 (dig two steps below the meadow).
+- **Hill, Valley, Flatten:** soft round brushes (`[` `]` size) that keep working while held: the ground rises or sinks the longer you hold; Flatten eases it to the height where the stroke began. They fade out around buildings (hills slope down to meet them) and, for now, leave ground touching water alone. Buildings need near-flat ground (Flatten makes room). Water can't be painted on slopes yet: ponds on hills, sloped streams and springs come with the water rework.
 
 ## Tools
 - Ghost preview under the cursor, red when invalid. Click to place, R rotates 90° before placing.

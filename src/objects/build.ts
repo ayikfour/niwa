@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Billboards } from '../render/billboards';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { hash3, sstep, toonMat } from '../render/shared';
+import { hash3, SPRITE, SPRITE_COUNT, sstep, toonMat } from '../render/shared';
 import { atlas, boxGeo, CELLS, colMat, texMat, type TexName } from '../render/textures';
 import type { Season } from '../world/seasons';
 
@@ -197,23 +197,23 @@ export function rock(rng: Rng): Model {
 
 export function flowers(rng: Rng): Model {
   const root = new THREE.Group(), bb = new Billboards<null>(), kind = Math.floor(rng() * CELLS.flowers.length);
-  const n = 6 + Math.floor(rng() * 5);
+  const n = Math.round((6 + Math.floor(rng() * 5)) * SPRITE_COUNT);
   for (let i = 0; i < n; i++) {
     const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * 0.45;
     const c = rng() < 0.8 ? CELLS.flowers[kind] : pick(rng, CELLS.flowers);
-    bb.add(new THREE.Vector3(Math.cos(a) * r, -0.02, Math.sin(a) * r), 0.5, 0.5, c, UP, WHITE, true, 0.8);
+    bb.add(new THREE.Vector3(Math.cos(a) * r, -0.02, Math.sin(a) * r), SPRITE, SPRITE, c, UP, WHITE, true, 0.8);
   }
-  for (let i = 0; i < 2; i++) bb.add(new THREE.Vector3((rng() - 0.5) * 0.7, -0.02, (rng() - 0.5) * 0.7), 0.5, 0.5, CELLS.sprout, UP, WHITE, true, 0.4);
+  for (let i = 0; i < 2 * SPRITE_COUNT; i++) bb.add(new THREE.Vector3((rng() - 0.5) * 0.7, -0.02, (rng() - 0.5) * 0.7), SPRITE, SPRITE, CELLS.sprout, UP, WHITE, true, 0.4);
   root.add(noPick(bb.build(tuftMat)));
   return finish(root, (S) => { root.visible = S.flowers; });
 }
 
 export function tallGrass(rng: Rng): Model {
   const root = new THREE.Group(), bb = new Billboards<{ v: number }>();
-  const n = 7 + Math.floor(rng() * 5);
+  const n = Math.round((7 + Math.floor(rng() * 5)) * SPRITE_COUNT);
   for (let i = 0; i < n; i++) {
     const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * 0.38;
-    bb.add(new THREE.Vector3(Math.cos(a) * r, -0.02, Math.sin(a) * r), 0.5, 1, pick(rng, CELLS.tall), UP, WHITE, true, 1.4, { v: rng() });
+    bb.add(new THREE.Vector3(Math.cos(a) * r, -0.02, Math.sin(a) * r), SPRITE, SPRITE * 2, pick(rng, CELLS.tall), UP, WHITE, true, 1.4, { v: rng() });
   }
   const mesh = noPick(bb.build(tuftMat));
   root.add(mesh);
