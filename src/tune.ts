@@ -1,0 +1,70 @@
+/**
+ * World settings the tuning panels can change at runtime (Nature, World, Buildings). Code that builds the
+ * land, water, paths, trees and buildings reads these values when it builds, so a change only needs the
+ * matching rebuild (see main.ts). The defaults are the game's look; nothing here is saved with the island.
+ * No imports: world, hydro and the builders all read this, and it must load before any of them.
+ */
+export const TUNE = {
+  wind: {
+    /** Multiplies the weather's wind (sway, smoke and rain drift). */
+    strength: 1,
+    /** How much the breeze rises and falls (0 = steady). */
+    gusts: 1,
+    /** Tree crowns' lean, and grass tufts' sway, per unit of wind. */
+    treeSway: 1,
+    grassSway: 1,
+  },
+  trees: {
+    /** Oaks and pines are built at this scale. */
+    scale: 1.35,
+    /** Trunk height (oak, pine), crown size (oak, bush), puffs per crown, lumpiness of each puff. */
+    trunk: 1,
+    crown: 1,
+    puffs: 1,
+    lumps: 0.09,
+  },
+  terrain: {
+    /** How far plateau outlines wander from the tile edges (tiles). */
+    edgeWander: 0.42,
+    /** Softening radius of plateau edges (tiles): rounder corners and lips. */
+    edgeSoftness: 0.36,
+    /** Half-width of the S-curve across a level step (0.05 = a sheer face, 0.5 = a gentle slope). */
+    faceSlope: 0.25,
+    /** Bumps on cliff faces (world units). */
+    faceRoughness: 0.08,
+  },
+  water: {
+    /** How far shorelines wander from the tile edges (tiles), and their softening radius. */
+    shoreWander: 0.42,
+    shoreSoftness: 0.38,
+    /** The sandy band along shores, and the bed under the water. */
+    sand: '#b3a27a',
+    bed: '#5f5340',
+  },
+  paths: {
+    /** Dirt path half-width (tiles), how much it varies along the path, and the edge's roughness (art px). */
+    width: 0.34,
+    widthVariation: 0.08,
+    edgeRoughness: 2.2,
+    /** Dirt mottling: dark, mid and light tones. */
+    dirtDark: '#705238',
+    dirtMid: '#7a5a3e',
+    dirtLight: '#826042',
+    /** Pebbles and grass clumps (1 = the default amount, 0 = none). */
+    pebbles: 1,
+    grassClumps: 1,
+  },
+  buildings: {
+    /** Roof steepness (multiplies each building's roof rise). */
+    roofPitch: 1,
+    /** Lit windows at night. */
+    windowGlow: '#ffd27a',
+    /** Chimney smoke (0 = none). */
+    smoke: 1,
+  },
+};
+
+export type Tune = typeof TUNE;
+
+/** '#rrggbb' → [r, g, b] (0–255). */
+export const rgb = (hex: string) => { const n = parseInt(hex.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };

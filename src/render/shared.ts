@@ -40,7 +40,7 @@ export const MAX_LAMPS = 32;
 
 // ---------- uniforms shared by every toon material ----------
 export const U = {
-  uTime: { value: 0 }, uSway: { value: 0 },
+  uTime: { value: 0 }, uSway: { value: 0 }, uTreeSway: { value: 1 }, uGrassSway: { value: 1 },
   // weather: how wet the ground is (rain darkens up-facing surfaces)
   uWet: { value: 0 },
   uT1: { value: 0.72 }, uT2: { value: 1.1 }, uT3: { value: 1.6 }, uHalfMix: { value: 0.55 }, uDither: { value: 0.14 },
@@ -141,17 +141,17 @@ const CROWN_SWAY = `#include <begin_vertex>
     float h = max(0.0, position.y - 0.8);
     vec3 o = vec3(modelMatrix[3][0], 0.0, modelMatrix[3][2]);
     float t = uTime * 1.1 + o.x * 0.61 + o.z * 0.37;
-    transformed.x += (sin(t) * 0.7 + sin(t * 2.3) * 0.3 + 0.4) * 0.022 * h * uSway;
-    transformed.z += (cos(t * 0.8) * 0.6 + 0.2) * 0.014 * h * uSway;
+    transformed.x += (sin(t) * 0.7 + sin(t * 2.3) * 0.3 + 0.4) * 0.022 * h * uSway * uTreeSway;
+    transformed.z += (cos(t * 0.8) * 0.6 + 0.2) * 0.014 * h * uSway * uTreeSway;
   }`;
 
-const BB_HEAD = 'attribute vec2 aCorner;\nattribute float aSway;\nuniform float uTime;\nuniform float uSway;\n';
+const BB_HEAD = 'attribute vec2 aCorner;\nattribute float aSway;\nuniform float uTime;\nuniform float uSway;\nuniform float uGrassSway;\n';
 const bbBody = (type: string) => `
   vec3 camR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
   vec3 camU = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
   ${type === 'upright' ? 'camR = normalize(vec3(camR.x, 0.0, camR.z)); camU = vec3(0.0, 1.0, 0.0);' : ''}
   vec3 transformed = position + camR * aCorner.x + camU * aCorner.y;
-  transformed.xz += vec2(sin(uTime * 1.7 + position.x * 0.9 + position.z * 0.7), cos(uTime * 1.3 + position.z)) * 0.045 * aSway * uSway;`;
+  transformed.xz += vec2(sin(uTime * 1.7 + position.x * 0.9 + position.z * 0.7), cos(uTime * 1.3 + position.z)) * 0.045 * aSway * uSway * uGrassSway;`;
 
 // water: colour bands by distance to the shore, ripples drifting with the flow, shore foam, sparkles (from the lab)
 const WATER_VHEAD = 'attribute float aShore;\nattribute vec2 aFlow;\nattribute float aSteep;\nattribute float aFoot;\nvarying float vShore;\nvarying vec2 vFlow;\nvarying float vSteep;\nvarying float vFoot;\n';
@@ -268,7 +268,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
     if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
     if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow; vSteep = aSteep; vFoot = aFoot;');
-    if (clumps) vs = 'uniform float uTime;\nuniform float uSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
+    if (clumps) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);

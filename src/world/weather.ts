@@ -1,3 +1,4 @@
+import { TUNE } from '../tune';
 import type { SeasonName } from './seasons';
 
 export type WeatherKind = 'clear' | 'rain' | 'snow';
@@ -43,7 +44,8 @@ export class Weather {
     this.rain = ease(this.rain, this.kind === 'rain');
     this.snow = ease(this.snow, this.kind === 'snow');
     const gust = 0.5 + 0.5 * Math.sin(this.t * 0.31) * Math.sin(this.t * 0.17 + 1.3);
-    this.wind = 0.45 + gust * 0.45 + this.rain * 0.7 + this.snow * 0.2;
+    const W = TUNE.wind;
+    this.wind = Math.max(0, 0.675 + (gust - 0.5) * 0.45 * W.gusts + this.rain * 0.7 + this.snow * 0.2) * W.strength;
     return changed;
   }
 

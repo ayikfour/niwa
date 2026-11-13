@@ -1,3 +1,5 @@
+import { TUNE } from './tune';
+import { createWorldPanels } from './ui/worldPanel';
 import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
@@ -224,12 +226,9 @@ const panel = createLookPanel((t: Tuning) => {
   base = t;
   rig.elev = THREE.MathUtils.degToRad(t.tilt);
   if (t.zoom !== rig.zoom) rig.setZoom(t.zoom);
-  const gp = grass.params;
-  if (t.perTile !== gp.perTile || t.tallShare !== gp.tallShare) { Object.assign(gp, { perTile: t.perTile, tallShare: t.tallShare, bladeTone: t.bladeTone }); grass.build(); }
-  else if (t.bladeTone !== gp.bladeTone) { gp.bladeTone = t.bladeTone; grass.recolor(cur.ground); }
   STROKE.lockAfter = t.lockAfter; STROKE.turn = t.turnTolerance;
   rig.rotateTime = t.rotateTime; rig.smoothRotate = t.smoothRotation;
-  // thumbnails only depend on the light, colours and tilt (not zoom, grass or drawing settings)
+  // thumbnails only depend on the light, colours and tilt (not zoom or drawing settings)
   const key = JSON.stringify([t.tilt, ...Object.keys(DEFAULT_LOOK).map((k) => t[k as keyof Tuning])]);
   if (key !== thumbLook) { thumbLook = key; invalidateThumbs(); }
 });
@@ -278,7 +277,20 @@ clockPanel.setSeason(season); clockPanel.setLetChange(letChange); hud.setInfo(SE
 applySeason(cur); // the starting (possibly saved) season, everywhere
 
 const sky: Sky = { look: { ...DEFAULT_LOOK }, tint: new THREE.Vector3(), night: 0 };
-const DAY_GLASS = new THREE.Color('#9fb4ba'), NIGHT_GLASS = new THREE.Color('#ffd27a'), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
+const DAY_GLASS = new THREE.Color('#9fb4ba'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
+
+// ---------- nature, world & building tuning ----------
+const TREES = new Set(['oak', 'pine', 'bush']), BUILDINGS = new Set(['cottage', 'barn', 'well']);
+const worldPanels = createWorldPanels((groups, gp) => {
+  if (groups.has('wind')) { U.uTreeSway.value = TUNE.wind.treeSway; U.uGrassSway.value = TUNE.wind.grassSway; }
+  const g = grass.params;
+  if (gp.perTile !== g.perTile || gp.tallShare !== g.tallShare) { Object.assign(g, gp); grass.build(); }
+  else if (gp.bladeTone !== g.bladeTone) { g.bladeTone = gp.bladeTone; grass.recolor(cur.ground); }
+  if (groups.has('terrain') || groups.has('water')) refreshWorld(); // plateaus, shores, water and everything on them
+  else if (groups.has('paths')) features.build(true);
+  if (groups.has('trees')) { objects.rebuild((i) => TREES.has(i)); invalidateThumbs(); }
+  if (groups.has('buildings')) { objects.rebuild((i) => BUILDINGS.has(i)); NIGHT_GLASS.set(TUNE.buildings.windowGlow); invalidateThumbs(); }
+});
 /** Light the scene for the current time of day. */
 function updateSky(dt: number) {
   skyAt(base, clock.hour, sky);
@@ -372,4 +384,4 @@ function frame(now: number) {
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, worldPanels, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

@@ -1,17 +1,16 @@
 import { createDialKit, createDialRoot } from 'dialkit/vanilla';
 import 'dialkit/vanilla/styles.css';
 import { DEFAULT_LOOK, type Look } from '../render/post';
-import { DEFAULT_GRASS, type GrassParams } from '../world/grass';
 import { STROKE } from '../tools/gridStroke';
 
 /** Everything the tuning panel controls, flattened. */
-export type Tuning = Look & GrassParams & { tilt: number; zoom: number; lockAfter: number; turnTolerance: number; rotateTime: number; smoothRotation: boolean };
+export type Tuning = Look & { tilt: number; zoom: number; lockAfter: number; turnTolerance: number; rotateTime: number; smoothRotation: boolean };
 
-const L = DEFAULT_LOOK, G = DEFAULT_GRASS;
+const L = DEFAULT_LOOK;
 const act = (label: string) => ({ type: 'action' as const, label });
 const col = (v: string) => ({ type: 'color' as const, default: v });
 
-// Folder layout mirrors the Pixzels shading lab panel.
+// Folder layout mirrors the Pixzels shading lab panel. Grass, trees, wind, land and buildings: worldPanel.ts.
 const CONFIG = {
   presets: {
     default: act('Default light'), morning: act('Morning'), noon: act('Noon'), goldenHour: act('Golden hour'), overcast: act('Overcast'),
@@ -53,7 +52,6 @@ const CONFIG = {
   },
   camera: { _collapsed: true, tilt: [30, 20, 60, 1], zoom: [2, 1, 4, 1], rotateTime: [0.35, 0.15, 1, 0.01], smoothRotation: false },
   drawing: { _collapsed: true, lockAfter: [STROKE.lockAfter, 1, 8, 1], turnTolerance: [STROKE.turn, 0.5, 3, 0.05] },
-  grass: { _collapsed: true, perTile: [G.perTile, 0, 40, 1], tallShare: [G.tallShare, 0, 1, 0.01], bladeTone: [G.bladeTone, 0.4, 1.3, 0.01] },
 };
 
 // Light & palette presets carried over from the lab.
@@ -103,14 +101,14 @@ export function createLookPanel(onChange: (t: Tuning) => void) {
   };
   show(shown);
   createDialRoot({ target: host, position: 'top-right', theme: 'dark' });
-  const kit = createDialKit('Shading & lighting', CONFIG as never, {
+  const kit = createDialKit('Look', CONFIG as never, {
     id: 'niwa-look-2', // new id: values saved for the old look would otherwise override the calm defaults
     persist: true,
     onAction: (path: string) => {
       const key = path.split('.').pop()!;
       if (LIGHT[key]) {
         const keep = flatten(kit.getValues() as Record<string, unknown>);
-        // a light preset starts from the defaults, but keeps grading, camera and grass as they are
+        // a light preset starts from the defaults, but keeps grading and camera as they are
         const patch: Record<string, unknown> = { ...DEFAULT_LOOK, ...LIGHT[key] };
         for (const k of ['exposure', 'saturation', 'contrast', 'gain', 'lift', 'posterize', 'background', 'tone', 'toneShadow', 'toneHigh', 'palette', 'paletteDither']) patch[k] = keep[k];
         kit.setValues(nest(patch) as never);

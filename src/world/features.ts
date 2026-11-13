@@ -1,3 +1,4 @@
+import { rgb, TUNE } from '../tune';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, PPU, toonMat } from '../render/shared';
@@ -143,7 +144,9 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
       if (W.inBounds(x, z) && W.isPath(x, z) && W.level(x, z) === W.level(tx, tz)) near.push(ribbon(x, z));
     }
     // half-width (tiles): dirt wanders between narrow and wide along its length; cobbles stay wider and even
-    const base = stone ? 0.4 : 0.34, swing = stone ? 0.03 : 0.08;
+    const T = TUNE.paths, base = stone ? Math.max(0.4, T.width) : T.width, swing = stone ? 0.03 : T.widthVariation;
+    const dark = rgb(T.dirtDark), midC = rgb(T.dirtMid), light = rgb(T.dirtLight);
+    const tuftAt = 1 - (1 - 0.76) * T.grassClumps, tuftMid = 1 - (1 - 0.86) * T.grassClumps, pebAt = 1 - 0.1 * T.pebbles;
     for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
       const px = tx * P + i, pz = tz * P + j, x = px + 0.5, z = pz + 0.5;
       let d = Infinity;
@@ -156,22 +159,22 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
         if (into < 0.4 * P) w = Math.max(w, P * (0.47 - 0.3 * Math.max(0, into / P - 0.1)));
       }
       // rough edge: a slow wander, a finer nibble, and single pixels dithered across the last one
-      const edge = w + (vnoise(px / (5 * S), pz / (5 * S), 31) * 2 - 1) * 2.2 * S + (vnoise(px / 2, pz / 2, 38) - 0.5) * 1.6 * S;
+      const edge = w + (vnoise(px / (5 * S), pz / (5 * S), 31) * 2 - 1) * T.edgeRoughness * S + (vnoise(px / 2, pz / 2, 38) - 0.5) * 1.6 * S;
       if (d > edge + 0.5 || (d > edge - 0.5 && hash3(px, pz, 0, 40) > 0.5)) continue;
       const rim = d > edge - 1.5;
       if (!stone) {
         // occasional grass clumps, scattered by noise rather than on a grid, mostly toward the edges
-        const tuft = vnoise(px / (2.2 * S), pz / (2.2 * S), 32) > (d > w * 0.6 ? 0.76 : 0.86) && hash3(px, pz, 0, 33) > 0.3;
+        const tuft = vnoise(px / (2.2 * S), pz / (2.2 * S), 32) > (d > w * 0.6 ? tuftAt : tuftMid) && hash3(px, pz, 0, 33) > 0.3;
         if (!rim && tuft) continue;
         // a worn, darker track down the middle; pebbles toward the edges
         const n = vnoise(px / (4 * S), pz / (4 * S), 34), rr = hash3(px, pz, 0, 35), mid = d < w * 0.45;
         // mottled in close tones (a light tone over large patches reads as pale blotches once graded)
-        let c = n < 0.38 ? [112, 82, 56] : n < 0.8 ? [122, 90, 62] : [130, 96, 66];
-        if (mid && n < 0.5) c = [108, 80, 54];
+        let c = n < 0.38 ? dark : n < 0.8 ? midC : light;
+        if (mid && n < 0.5) c = dark.map((v) => v - 4);
         // dark grit, and only a rare pale fleck: light specks read as white dots once dithered
         if (rr < 0.05) c = [96, 70, 48]; else if (rr > 0.996) c = [158, 132, 100];
         // a few small pebbles, only in the outer band, close to the dirt in tone
-        const peb = d > w * 0.65 && vnoise(px / (1.3 * S), pz / (1.3 * S), 41) > 0.9;
+        const peb = d > w * 0.65 && vnoise(px / (1.3 * S), pz / (1.3 * S), 41) > pebAt;
         put(px, pz, rim ? [104, 78, 52] : peb ? (hash3(px, pz, 0, 42) > 0.6 ? [136, 124, 106] : [116, 104, 90]) : c);
       } else {
         const C = Math.round(4 * S), row = Math.floor(pz / C), off = (row % 2) * Math.round(2 * S), ci = (px + off) % C, cj = pz % C;

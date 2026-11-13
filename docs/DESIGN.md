@@ -84,6 +84,12 @@ Bridges are automatic (path stroke across a river). Where a bridge meets its ban
 - **Sky & season card** (top right): time with a sun / moon, day number, 1× / 4×, play / pause, a scrubber coloured like the day, the four seasons, "let the seasons change", the weather (clear / rain / snow) and "let the weather change".
 - **Controls card** behind a "?" button (bottom right), also on the ? key.
 - Developer extras: the tuning panel (T) and performance stats (`) are hidden by default; their visibility is remembered.
+- Tuning panels (T, DialKit), each persisted in localStorage, not in the island save:
+  - **Look:** light presets, sun and shadows, light bands, edges, atmosphere, water colours, colour grading, camera, drawing.
+  - **Nature:** wind (strength, gusts, tree and grass sway), trees (scale, trunk height, crown size, puffs, lumpiness; placed trees rebuild), grass (density, tall share, tone).
+  - **World:** terrain (plateau edge wander and softness, face slope, face roughness), water (shore wander and softness, sand and bed colours), paths (width, width variation, edge roughness, dirt tones, pebbles, grass clumps), rendering (pixels per tile: reloads with `?ppu`). Terrain and water changes redo the whole land; wander plus softness is capped at about a tile, since local refreshes only look that far around an edit.
+  - **Buildings:** roof pitch (placed buildings rebuild), window glow at night, chimney smoke.
+  - The game code reads these from one settings object (`src/tune.ts`); a change rebuilds only what depends on it.
 
 ## Out of MVP
 Sound, crop fields, touch devices, desktop wrapper.

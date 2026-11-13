@@ -1,3 +1,4 @@
+import { TUNE } from '../tune';
 import * as THREE from 'three';
 import { NOISE, U } from '../render/shared';
 import { Surface, World, HALF, N } from './world';
@@ -91,6 +92,7 @@ export class Ambient {
       // rises fast at first, then slows and spreads as the wind takes it
       const l = p.life, up = 1 - (1 - l) * (1 - l), sway = Math.sin(this.t * 0.9 + p.w * 6) * 0.15 * l;
       const lean = 0.4 + wind * 1.1; // a stronger wind bends the plume over and keeps it lower
+      if (p.w >= TUNE.buildings.smoke) { sp.setXYZ(i, 0, -999, 0); sl.setX(i, 1); continue; } // thinned out by the tuning panel
       sp.setXYZ(i, o.x + l * l * 1.1 * lean + p.dx * l * 0.7 + sway, o.y + up * 1.9 / Math.sqrt(lean), o.z - l * 0.4 * lean + p.dz * l * 0.7 + sway * 0.5);
       sl.setX(i, l);
     }

@@ -1,3 +1,4 @@
+import { TUNE } from '../tune';
 import { hash3 } from '../render/shared';
 import { CARVE, settle } from './hydro';
 
@@ -25,11 +26,8 @@ export const HILL_MAX = 3, HILL_MIN = -1.5;
  * Under buildings the ground stays an exact, flat pad; under painted water the curve is near-sheer (waterfalls).
  */
 export const K2 = 8, GN = N * K2 + 1;
-/** Warp amplitude (tiles) and frequency (per tile) of plateau outlines; softening radius (tiles). */
-const WARP = 0.42, WARP_F = 0.75, SOFT_R = 0.36;
-const RING = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * SOFT_R, Math.sin(k * Math.PI / 4) * SOFT_R]);
-/** Bumps on cliff faces (world units). */
-const ROUGH = 0.08;
+/** Warp frequency (per tile) of plateau outlines; the amplitude, softening, face slope and roughness are in TUNE.terrain. */
+const WARP_F = 0.75;
 
 /** Smooth value noise in [0, 1) from integer hashes (deterministic: the land must rebuild identically). */
 export function vnoise(x: number, y: number, salt: number) {
@@ -136,8 +134,11 @@ export class World {
   /** Plateau outline warp per sample (fixed: it depends only on position), filled on first use. */
   private static warpX: Float32Array | null = null;
   private static warpZ: Float32Array | null = null;
+  private static warpAmp = NaN;
   private static warps() {
-    if (!World.warpX) {
+    const WARP = TUNE.terrain.edgeWander;
+    if (!World.warpX || World.warpAmp !== WARP) {
+      World.warpAmp = WARP;
       const X = new Float32Array(GN * GN), Z = new Float32Array(GN * GN);
       for (let gz = 0; gz < GN; gz++) for (let gx = 0; gx < GN; gx++) {
         const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx;
@@ -152,7 +153,8 @@ export class World {
   /** Recompute the plateau field and ground samples over a block of tiles (default: the whole island). */
   updatePlateau(tx0 = 0, tz0 = 0, tx1 = N - 1, tz1 = N - 1) {
     const h = this.h, lv = (px: number, pz: number) => h[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
-    const [WX, WZ] = World.warps();
+    const [WX, WZ] = World.warps(), T = TUNE.terrain, R = T.edgeSoftness;
+    const RING = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * R, Math.sin(k * Math.PI / 4) * R]);
     const gx0 = Math.max(0, (tx0 - 1) * K2), gx1 = Math.min(GN - 1, (tx1 + 2) * K2), gz0 = Math.max(0, (tz0 - 1) * K2), gz1 = Math.min(GN - 1, (tz1 + 2) * K2);
     for (let gz = gz0; gz <= gz1; gz++)
       for (let gx = gx0; gx <= gx1; gx++) {
@@ -164,9 +166,9 @@ export class World {
         if (hi === lo) { this.plat[i] = lo * LH; this.lip[i] = lo * LH; continue; }
         // a steep S-curve: rounded lip and soft foot on land; under painted water nearly a sheer drop, so a
         // river holds its level to the brink and falls (the brink still follows the same wandering outline)
-        const t = (sum / 9 - lo) / (hi - lo), half = this.underWater(gx, gz) ? 0.07 : 0.25;
+        const t = (sum / 9 - lo) / (hi - lo), half = this.underWater(gx, gz) ? Math.min(0.07, T.faceSlope) : T.faceSlope;
         const u = Math.min(1, Math.max(0, (t - 0.5 + half) / (2 * half))), c = u * u * (3 - 2 * u);
-        const bump = ROUGH * (vnoise(x * 5, z * 5, 73) * 2 - 1) * 4 * c * (1 - c) * (hi - lo);
+        const bump = T.faceRoughness * (vnoise(x * 5, z * 5, 73) * 2 - 1) * 4 * c * (1 - c) * (hi - lo);
         this.plat[i] = (lo + (hi - lo) * c) * LH + bump;
         this.lip[i] = hi * LH;
       }

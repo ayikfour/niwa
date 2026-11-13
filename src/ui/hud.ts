@@ -12,7 +12,7 @@ const CONTROLS: [string, string][] = [
   ['Esc', 'Done / deselect'],
   ['P', 'Pause or play time'],
   ['`', 'Performance stats'],
-  ['T', 'Tuning panel (look & light)'],
+  ['T', 'Tuning panels (look, nature, world, buildings)'],
 ];
 
 /**

@@ -1,3 +1,4 @@
+import { TUNE } from '../tune';
 import * as THREE from 'three';
 import { hash3, toonMat } from '../render/shared';
 import { TEX } from '../render/textures';
@@ -13,7 +14,7 @@ const FORM = 0.45;
 /** World units covered by one vertical repeat of the cliff texture. */
 const WALL = 4;
 /** River bed (where the carve is deep) and the sandy band along the shore. */
-const BED = new THREE.Color('#5f5340'), SAND = new THREE.Color('#b3a27a');
+const BED = new THREE.Color(), SAND = new THREE.Color(); // set from TUNE.water on each recolour
 
 /** Ground-colour variation, banded so the toon shading turns it into soft patches (from the lab). */
 const groundFactor = (x: number, z: number) => {
@@ -57,6 +58,7 @@ export class Terrain {
     this.ground = ground;
     const W = this.world, col = this.top.geometry.attributes.color as THREE.BufferAttribute;
     const g = new THREE.Color(ground), c = new THREE.Color();
+    SAND.set(TUNE.water.sand); BED.set(TUNE.water.bed);
     for (let i = from; i < (to < 0 ? col.count : to); i++) {
       const si = this.sampleOf[i], m = W.wmask[si];
       c.copy(g).multiplyScalar(this.factor[i] * this.shape(si));

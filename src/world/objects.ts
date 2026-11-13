@@ -245,6 +245,16 @@ export class Objects {
   }
 
   clear() { for (const id of [...this.live.keys()]) this.remove(id); this.nextId = 1; }
+  /** Rebuild the models of the placed objects that match (a tuning change to their builders); records stay as they are. */
+  rebuild(match: (item: Rec['item']) => boolean) {
+    for (const l of this.live.values()) {
+      if (!match(l.rec.item)) continue;
+      l.holder.remove(l.model.root);
+      l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
+      l.model = this.build(l.rec);
+      l.holder.add(l.model.root);
+    }
+  }
 
   /** What the cursor is over: a solid mesh first, then the nearest small scatter item (flowers, grass) or building tile. */
   pick(ray: THREE.Raycaster, ground: THREE.Vector3 | null): Rec | null {

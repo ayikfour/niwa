@@ -1,3 +1,4 @@
+import { TUNE } from '../tune';
 import * as THREE from 'three';
 import { Billboards } from '../render/billboards';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -40,8 +41,6 @@ function finish(root: THREE.Group, recolor: (s: Season) => void = () => {}, extr
 // where puffs press together) is baked into vertex colours; leaf clumps and the season's accent flecks are
 // painted by the canopy shader.
 
-/** Oaks and pines are built at this scale: big crowns over short, sturdy trunks. */
-export const TREE_SCALE = 1.35;
 
 // one material per kind: the season sets its colour; vertex colours carry only the baked occlusion
 const CANOPY = {
@@ -78,7 +77,7 @@ function canopy(rng: Rng, c: THREE.Vector3, R: THREE.Vector3, n: number, puffR: 
     if (i === 0) d = new THREE.Vector3(0, 0.35, 0);
     else { const a = (i / (n - 1)) * Math.PI * 2 + rng() * 0.7, y = -0.35 + rng() * 0.9; d = new THREE.Vector3(Math.cos(a) * 0.7, y, Math.sin(a) * 0.7); }
     const r = puffR * (i === 0 ? 1.15 : 0.85 + rng() * 0.3) * (1 - Math.max(0, -d.y) * 0.35);
-    const g = lumpySphere(r, 2, rng, 0.09);
+    const g = lumpySphere(r, 2, rng, TUNE.trees.lumps);
     const at = new THREE.Vector3(c.x + d.x * R.x * 0.66, c.y + d.y * R.y * 0.66, c.z + d.z * R.z * 0.66);
     g.translate(at.x, at.y, at.z);
     parts.push(g); centres.push(at); radii.push(r);
@@ -120,26 +119,27 @@ function trunk(root: THREE.Group, rBottom: number, rTop: number, h: number) {
 
 export function oak(rng: Rng): Model {
   const outer = new THREE.Group(), root = put(new THREE.Group(), outer);
-  root.scale.setScalar(TREE_SCALE);
-  const s = 0.6 + rng() * 0.25, th = 1.5 * s + 0.45;
+  const T = TUNE.trees;
+  root.scale.setScalar(T.scale);
+  const s = 0.6 + rng() * 0.25, th = (1.5 * s + 0.45) * T.trunk;
   // canopy sits lower and spreads wider than the current oak: a short, sturdy trunk under a big crown
   const c = new THREE.Vector3((rng() - 0.5) * 0.2, th * 0.72 + 0.95 * s, (rng() - 0.5) * 0.2);
-  const R = new THREE.Vector3(1.45 * s * (0.9 + rng() * 0.2), 1.1 * s * (0.9 + rng() * 0.2), 1.45 * s * (0.9 + rng() * 0.2)).multiplyScalar(1.15);
+  const R = new THREE.Vector3(1.45 * s * (0.9 + rng() * 0.2), 1.1 * s * (0.9 + rng() * 0.2), 1.45 * s * (0.9 + rng() * 0.2)).multiplyScalar(1.15 * T.crown);
   trunk(root, 0.3 * s, 0.17 * s, th * 0.72 + 0.7);
   // two short limbs reaching into the canopy
   for (const sgn of [1, -1]) {
     const limb = put(new THREE.Mesh(new THREE.CylinderGeometry(0.07 * s, 0.11 * s, 0.9 * s, 6), texMat('bark')), root, sgn * 0.2 * s, th * 0.72 + 0.15, 0.05 * sgn);
     limb.rotation.z = -sgn * 0.6; limb.rotation.y = rng() * Math.PI;
   }
-  const { geo, paint } = canopy(rng, c, R, 11, 0.72 * s);
+  const { geo, paint } = canopy(rng, c, R, Math.max(4, Math.round(11 * T.puffs)), 0.72 * s * T.crown);
   root.add(new THREE.Mesh(geo, CANOPY.oak));
   return finish(outer, painter(geo, paint, 'oak'));
 }
 
 export function bush(rng: Rng): Model {
-  const root = new THREE.Group(), s = 0.8 + rng() * 0.35;
+  const root = new THREE.Group(), s = (0.8 + rng() * 0.35) * TUNE.trees.crown;
   const c = new THREE.Vector3(0, 0.34 * s, 0), R = new THREE.Vector3(0.55 * s * (1 + rng() * 0.3), 0.4 * s, 0.55 * s * (1 + rng() * 0.3));
-  const { geo, paint } = canopy(rng, c, R, 5, 0.32 * s);
+  const { geo, paint } = canopy(rng, c, R, Math.max(3, Math.round(5 * TUNE.trees.puffs)), 0.32 * s);
   root.add(new THREE.Mesh(geo, CANOPY.bush));
   return finish(root, painter(geo, paint, 'bush'));
 }
@@ -147,12 +147,12 @@ export function bush(rng: Rng): Model {
 /** Pine: stacked rounded tiers (lathe skirts), darker underneath each tier and toward the bottom. */
 export function pine(rng: Rng): Model {
   const outer = new THREE.Group(), root = put(new THREE.Group(), outer);
-  root.scale.setScalar(TREE_SCALE);
-  const s = 0.7 + rng() * 0.3, h = 3.3 * s, base = 1.05 + 0.25 * s;
+  root.scale.setScalar(TUNE.trees.scale);
+  const s = 0.7 + rng() * 0.3, h = 3.3 * s, base = (1.05 + 0.25 * s) * TUNE.trees.trunk, cw = TUNE.trees.crown;
   trunk(root, 0.22 * s, 0.13 * s, base + 0.5);
   const T = 4, parts: THREE.BufferGeometry[] = [], aos: number[] = [];
   for (let k = 0; k < T; k++) {
-    const f = k / T, r = (1.2 - f * 0.85) * s, th = (h / T) * 1.55, y0 = base - 0.1 + f * h * 0.82;
+    const f = k / T, r = (1.2 - f * 0.85) * s * cw, th = (h / T) * 1.55, y0 = base - 0.1 + f * h * 0.82;
     const prof = [[0.001, th], [r * 0.32, th * 0.74], [r * 0.7, th * 0.34], [r, th * 0.07], [r * 0.88, -0.03], [r * 0.45, 0.06], [0.001, 0.14]]
       .map(([x, y]) => new THREE.Vector2(x, y));
     const g = new THREE.LatheGeometry(prof, 11, rng() * Math.PI).deleteAttribute('uv');
@@ -258,7 +258,7 @@ export function cottage(rng: Rng): Model {
   tbox(0.06, 0.48, 0.5, wood, W / 2 + 0.03, base + 0.92, -0.2, root);
   tbox(0.07, 0.34, 0.36, glassMat, W / 2 + 0.035, base + 0.92, -0.2, root);
   lights.push(new THREE.Vector3(W / 2 + 0.1, base + 0.92, -0.2));
-  const top = base + H, rise = 1.0;
+  const top = base + H, rise = 1.0 * TUNE.buildings.roofPitch;
   gable(root, W, D, top, rise, plaster);
   tbox(0.08, 0.6, 0.08, wood, W / 2 + 0.01, top + 0.3, 0, root);
   gableRoof(root, W, D, top, rise, 0.3, pick(rng, ['roof', 'roof', 'shingle'] as const), '#4e3424');
@@ -270,7 +270,7 @@ export function cottage(rng: Rng): Model {
 
 export function barn(rng: Rng): Model {
   // Built with the ridge along X and the doors on the +X gable end, then turned so the doors face +Z.
-  const root = new THREE.Group(), g = new THREE.Group(), W = 3.4, D = 2.4, H = 1.6, base = 0.2, rise = 1.15;
+  const root = new THREE.Group(), g = new THREE.Group(), W = 3.4, D = 2.4, H = 1.6, base = 0.2, rise = 1.15 * TUNE.buildings.roofPitch;
   g.rotation.y = -Math.PI / 2; root.add(g);
   const wall = texMat('boards', pick(rng, ['#b4483a', '#a8402f', '#9e4a3a', '#b8664a'])), trim = colMat('#ece2cc');
   tbox(W + 0.16, base, D + 0.16, texMat('stone'), 0, base / 2, 0, g);

@@ -1,3 +1,4 @@
+import { TUNE } from '../tune';
 import { DIRS, GN, HALF, K2, N, Surface, vnoise, type World } from './world';
 
 /**
@@ -19,7 +20,7 @@ export const WATER_DROP = 0.12, CARVE = 0.42;
 /** Longest derived stream (tiles); how much lower a neighbour must be for water to run on to it. */
 const STREAM_MAX = 48, RUN_ON = 0.06;
 /** Shore outline: warp amplitude / frequency (tiles) and softening radius. */
-const WARP = 0.42, WARP_F = 0.85, SOFT_R = 0.38;
+const WARP_F = 0.85; // amplitude and softening: TUNE.water
 
 const clamp01 = (v: number) => v < 0 ? 0 : v > 1 ? 1 : v;
 
@@ -52,9 +53,11 @@ class Heap {
 }
 
 /** Shore outline warp per sample (fixed), filled on first use. */
-let warpX: Float32Array | null = null, warpZ: Float32Array | null = null;
+let warpX: Float32Array | null = null, warpZ: Float32Array | null = null, warpAmp = NaN;
 function warps() {
-  if (!warpX) {
+  const WARP = TUNE.water.shoreWander;
+  if (!warpX || warpAmp !== WARP) {
+    warpAmp = WARP;
     warpX = new Float32Array(GN * GN); warpZ = new Float32Array(GN * GN);
     for (let gz = 0; gz < GN; gz++) for (let gx = 0; gx < GN; gx++) {
       const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx;
@@ -135,7 +138,7 @@ export function settle(W: World) {
   }
 
   // ---------- 2. soft wet mask ----------
-  const M = W.wmask, ring = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * SOFT_R, Math.sin(k * Math.PI / 4) * SOFT_R]);
+  const M = W.wmask, SOFT_R = TUNE.water.shoreSoftness, ring = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * SOFT_R, Math.sin(k * Math.PI / 4) * SOFT_R]);
   const wetAt = (px: number, pz: number) => {
     const tx = Math.floor(px + HALF), tz = Math.floor(pz + HALF);
     return W.inBounds(tx, tz) ? (wet[tz * N + tx] ? 1 : 0) : (wet[Math.max(0, Math.min(N - 1, tz)) * N + Math.max(0, Math.min(N - 1, tx))] ? 1 : 0);
