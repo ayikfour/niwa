@@ -142,7 +142,7 @@ function refreshEdits() {
   const all = join(r, wet)!;
   terrain.updateHeights(worldBox(all), pinned);
   if (wet) water.build();
-  features.build(paths ? grow(paths, 1) : false); // a path's edges look at its neighbours
+  features.build(paths ? grow(paths, 3) : false); // a ribbon bends by its neighbours' links, and pixels measure the next tile's ribbon too
   grass.rebuild(grow(all, 1));
   objects.reposition(worldBox(grow(all, 1)));
   ambient.placeFlies();

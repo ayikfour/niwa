@@ -35,41 +35,144 @@ function vnoise(x: number, y: number, salt: number) {
 /** Tiles a repaint covers: [x0, z0, x1, z1] inclusive. */
 export type TileRect = readonly [number, number, number, number];
 
+/**
+ * A path tile's ribbon, in island pixels: the centreline pieces (segments, with curves already cut into
+ * short segments) and the solid squares where four path tiles meet. Links run to the four edge
+ * midpoints (and to a corner, for a diagonal step with nothing beside it); a turn curves from one
+ * midpoint to the other around the tile centre, so painted corners become bends and staircases wiggle.
+ */
+interface Ribbon { seg: number[]; box: number[]; bridge: number[] }
+function ribbonOf(W: World, tx: number, tz: number): Ribbon {
+  const seg: number[] = [], box: number[] = [], bridge: number[] = [];
+  const cx = (tx + 0.5) * P, cz = (tz + 0.5) * P, h = P / 2;
+  const isBridge = (x: number, z: number) => W.inBounds(x, z) && W.bridge[W.idx(x, z)] > 0;
+  // a neighbour counts as path if it's path (or a bridge) on the same level
+  // (or straight across a one-level step: the two tiles form a ramp)
+  const joinsFrom = (fx: number, fz: number, x: number, z: number) =>
+    W.inBounds(x, z) && (W.isPath(x, z) || isBridge(x, z)) &&
+    (W.level(x, z) === W.level(fx, fz) || (Math.abs(x - fx) + Math.abs(z - fz) === 1 && W.ramp(fx, fz, x, z)));
+  const joins = (x: number, z: number) => joinsFrom(tx, tz, x, z);
+  const link = DIRS.map(([dx, dz]) => joins(tx + dx, tz + dz));
+  // is a path tile a turn (exactly one link along x and one along z)?
+  const turn = (x: number, z: number) => {
+    if (!W.isPath(x, z)) return false;
+    const l = DIRS.map(([dx, dz]) => joinsFrom(x, z, x + dx, z + dz));
+    return l.filter(Boolean).length === 2 && l[0] !== l[1];
+  };
+  const mid = (d: number) => [cx + DIRS[d][0] * h, cz + DIRS[d][1] * h];
+  const line = (ax: number, az: number, bx: number, bz: number) => seg.push(ax, az, bx, bz);
+  // a bend from one edge midpoint to another, pulled toward the centre (quadratic, in short pieces);
+  // `k` straightens it toward the chord (0 = round bend, 1 = straight across the corner)
+  const bend = (a: number, b: number, k = 0) => {
+    const [ax, az] = mid(a), [bx, bz] = mid(b);
+    const cx2 = cx + ((ax + bx) / 2 - cx) * k, cz2 = cz + ((az + bz) / 2 - cz) * k;
+    let px = ax, pz = az;
+    for (let q = 1; q <= 8; q++) {
+      const t = q / 8, u = 1 - t, x = u * u * ax + 2 * u * t * cx2 + t * t * bx, z = u * u * az + 2 * u * t * cz2 + t * t * bz;
+      line(px, pz, x, z); px = x; pz = z;
+    }
+  };
+  const n = link.filter(Boolean).length;
+  const perp = (a: number, b: number) => (a < 2) !== (b < 2); // DIRS: 0, 1 run along x; 2, 3 along z
+  if (n === 2 && link[0] !== link[1]) {
+    // a turn: one bend. In a staircase (the tiles it links to turn too) it cuts across the corner,
+    // so a diagonal stroke reads as a gently winding diagonal, not a zigzag
+    const [a, b] = link.flatMap((l, d) => l ? [d] : []);
+    const stairs = [a, b].filter((d) => turn(tx + DIRS[d][0], tz + DIRS[d][1])).length;
+    bend(a, b, [0, 0.45, 0.8][stairs]);
+  } else {
+    // straight runs, ends and junctions: spokes to the centre, with bends filling the inner corners
+    link.forEach((l, d) => { if (l) { const [x, z] = mid(d); line(cx, cz, x, z); } });
+    if (n >= 3) for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) if (link[a] && link[b] && perp(a, b)) bend(a, b);
+    if (n === 0) line(cx, cz, cx, cz); // a lone tile: a round patch
+  }
+  // diagonal steps with no path beside them: a spoke to the shared corner
+  for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    if (!joins(tx + dx, tz + dz) || joins(tx + dx, tz) || joins(tx, tz + dz)) continue;
+    line(cx, cz, cx + dx * h, cz + dz * h);
+  }
+  // wide paths: where this tile and the three around a corner are all path, fill the quarter between the centres
+  for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    if (!(joins(tx + dx, tz) && joins(tx, tz + dz) && joins(tx + dx, tz + dz))) continue;
+    box.push(Math.min(cx, cx + dx * h), Math.min(cz, cz + dz * h), Math.max(cx, cx + dx * h), Math.max(cz, cz + dz * h));
+  }
+  // bridge ends: the path opens out to the deck's width there
+  DIRS.forEach(([dx, dz], d) => { if (link[d] && isBridge(tx + dx, tz + dz)) bridge.push(...mid(d), dx, dz); });
+  return { seg, box, bridge };
+}
+
+/** Distance (px) from a point to a ribbon's centreline and fills. */
+function ribbonDist(r: Ribbon, x: number, z: number) {
+  let d2 = Infinity;
+  const s = r.seg;
+  for (let k = 0; k < s.length; k += 4) {
+    const ax = s[k], az = s[k + 1], ex = s[k + 2] - ax, ez = s[k + 3] - az, l = ex * ex + ez * ez;
+    const t = l ? Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l)) : 0;
+    const qx = x - ax - ex * t, qz = z - az - ez * t;
+    d2 = Math.min(d2, qx * qx + qz * qz);
+  }
+  const b = r.box;
+  for (let k = 0; k < b.length; k += 4) {
+    const qx = Math.max(b[k] - x, 0, x - b[k + 2]), qz = Math.max(b[k + 1] - z, 0, z - b[k + 3]);
+    d2 = Math.min(d2, qx * qx + qz * qz);
+  }
+  return Math.sqrt(d2);
+}
+
 /** Repaint the path image over a block of tiles (default: all of it). */
 function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 1]) {
   const tx0 = Math.max(0, r[0]), tz0 = Math.max(0, r[1]), tx1 = Math.min(N - 1, r[2]), tz1 = Math.min(N - 1, r[3]);
   if (tx0 > tx1 || tz0 > tz1) return;
   const img = layer.img, data = img.data;
   for (let pz = tz0 * P; pz < (tz1 + 1) * P; pz++) data.fill(0, (pz * PX + tx0 * P) * 4, (pz * PX + (tx1 + 1) * P) * 4);
-  // a neighbour counts as path if it's path (or a bridge) on the same level
-  // (or straight across a one-level step: the two tiles form a ramp)
-  const joins = (tx: number, tz: number, x: number, z: number) =>
-    W.inBounds(x, z) && (W.isPath(x, z) || W.bridge[W.idx(x, z)] > 0) &&
-    (W.level(x, z) === W.level(tx, tz) || (Math.abs(x - tx) + Math.abs(z - tz) === 1 && W.ramp(tx, tz, x, z)));
   const put = (px: number, pz: number, c: number[]) => { const i = (pz * PX + px) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255; };
+  // ribbons of the block and a ring around it (a pixel near a tile edge measures the neighbour's ribbon too)
+  const rib = new Map<number, Ribbon>();
+  const ribbon = (x: number, z: number) => {
+    const k = z * N + x;
+    let v = rib.get(k);
+    if (!v) { v = W.isPath(x, z) ? ribbonOf(W, x, z) : { seg: [], box: [], bridge: [] }; rib.set(k, v); }
+    return v;
+  };
   for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
     if (!W.isPath(tx, tz)) continue;
-    const stone = W.surface(tx, tz) === Surface.Stone;
-    const open: [number, number][] = [];
-    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if ((dx || dz) && !joins(tx, tz, tx + dx, tz + dz)) open.push([dx, dz]);
+    const stone = W.surface(tx, tz) === Surface.Stone, own = ribbon(tx, tz);
+    const near: Ribbon[] = [own];
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const x = tx + dx, z = tz + dz;
+      if (W.inBounds(x, z) && W.isPath(x, z) && W.level(x, z) === W.level(tx, tz)) near.push(ribbon(x, z));
+    }
+    // half-width (tiles): dirt wanders between narrow and wide along its length; cobbles stay wider and even
+    const base = stone ? 0.4 : 0.34, swing = stone ? 0.03 : 0.08;
     for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
-      const px = tx * P + i, pz = tz * P + j, cx = i + 0.5, cz = j + 0.5;
-      // distance (px) to the nearest neighbouring tile that isn't path
-      let d = 99;
-      for (const [dx, dz] of open) {
-        const ex = dx > 0 ? P - cx : dx < 0 ? cx : 0, ez = dz > 0 ? P - cz : dz < 0 ? cz : 0;
-        d = Math.min(d, dx && dz ? Math.hypot(ex, ez) : dx ? ex : ez);
+      const px = tx * P + i, pz = tz * P + j, x = px + 0.5, z = pz + 0.5;
+      let d = Infinity;
+      for (const rb of near) d = Math.min(d, ribbonDist(rb, x, z));
+      let w = (base + swing * (vnoise(px / (14 * S), pz / (14 * S), 39) * 2 - 1)) * P;
+      // open out to the bridge deck's width where the path steps onto it
+      const bs = own.bridge;
+      for (let k = 0; k < bs.length; k += 4) {
+        const into = (bs[k] - x) * bs[k + 2] + (bs[k + 1] - z) * bs[k + 3]; // px back from the deck's edge
+        if (into < 0.4 * P) w = Math.max(w, P * (0.47 - 0.3 * Math.max(0, into / P - 0.1)));
       }
-      const edge = (1.6 + vnoise(px / (5 * S), pz / (5 * S), 31) * 2.6) * S + vnoise(px / 2, pz / 2, 38) * (S - 1);
-      if (d < edge) continue;
-      const rim = d < edge + 1;
+      // rough edge: a slow wander, a finer nibble, and single pixels dithered across the last one
+      const edge = w + (vnoise(px / (5 * S), pz / (5 * S), 31) * 2 - 1) * 2.2 * S + (vnoise(px / 2, pz / 2, 38) - 0.5) * 1.6 * S;
+      if (d > edge + 0.5 || (d > edge - 0.5 && hash3(px, pz, 0, 40) > 0.5)) continue;
+      const rim = d > edge - 1.5;
       if (!stone) {
-        // occasional grass clumps, scattered by noise rather than on a grid
-        if (!rim && vnoise(px / (2.2 * S), pz / (2.2 * S), 32) > 0.83 && hash3(px, pz, 0, 33) > 0.3) continue;
-        const n = vnoise(px / (4 * S), pz / (4 * S), 34), r = hash3(px, pz, 0, 35);
-        let c = n < 0.35 ? [116, 86, 58] : n < 0.68 ? [128, 96, 66] : [140, 106, 74];
-        if (r < 0.05) c = [96, 70, 48]; else if (r > 0.975) c = [170, 150, 118];
-        put(px, pz, rim ? [104, 78, 52] : c);
+        // occasional grass clumps, scattered by noise rather than on a grid, mostly toward the edges
+        const tuft = vnoise(px / (2.2 * S), pz / (2.2 * S), 32) > (d > w * 0.6 ? 0.76 : 0.86) && hash3(px, pz, 0, 33) > 0.3;
+        if (!rim && tuft) continue;
+        // a worn, darker track down the middle; pebbles toward the edges
+        const n = vnoise(px / (4 * S), pz / (4 * S), 34), rr = hash3(px, pz, 0, 35), mid = d < w * 0.45;
+        // mottled in close tones (a light tone over large patches reads as pale blotches once graded)
+        let c = n < 0.38 ? [112, 82, 56] : n < 0.8 ? [122, 90, 62] : [130, 96, 66];
+        if (mid && n < 0.5) c = [108, 80, 54];
+        // dark grit, and only a rare pale fleck: light specks read as white dots once dithered
+        if (rr < 0.05) c = [96, 70, 48]; else if (rr > 0.996) c = [158, 132, 100];
+        // a few small pebbles, only in the outer band, close to the dirt in tone
+        const peb = d > w * 0.65 && vnoise(px / (1.3 * S), pz / (1.3 * S), 41) > 0.9;
+        put(px, pz, rim ? [104, 78, 52] : peb ? (hash3(px, pz, 0, 42) > 0.6 ? [136, 124, 106] : [116, 104, 90]) : c);
       } else {
         const C = Math.round(4 * S), row = Math.floor(pz / C), off = (row % 2) * Math.round(2 * S), ci = (px + off) % C, cj = pz % C;
         const id = Math.floor((px + off) / C) * 7 + row * 13, sh = Math.floor(hash3(id, 0, 0, 36) * 5) * 7 - 14;
@@ -84,7 +187,6 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
   layer.ctx.putImageData(img, 0, 0, tx0 * P, tz0 * P, (tx1 - tx0 + 1) * P, (tz1 - tz0 + 1) * P);
   layer.tex.needsUpdate = true;
 }
-
 
 /** Collects boxes per material and merges them into one mesh each (fences, bridges, spring stones). */
 class Batch {
@@ -133,8 +235,8 @@ export class Features {
   }
 
   /**
-   * Paths are painted into one island-wide pixel texture (16 px per tile) in world space, so wide
-   * paths are solid, edges wander organically, cobbles run on across tiles and nothing repeats.
+   * Paths are painted into one island-wide pixel texture (one texel per art pixel) in world space as
+   * ribbons (see ribbonOf), so turns curve, edges wander, cobbles run on across tiles and nothing repeats.
    * Each path tile gets a quad that samples its patch of that texture.
    */
   private buildPaths() {
