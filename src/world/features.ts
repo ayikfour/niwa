@@ -34,8 +34,10 @@ function vnoise(x: number, y: number, salt: number) {
 function paintPaths(W: World, layer: PathLayer) {
   const img = layer.ctx.createImageData(PX, PX), data = img.data;
   // a neighbour counts as path if it's path (or a bridge) on the same level
+  // (or straight across a one-level step: the two tiles form a ramp)
   const joins = (tx: number, tz: number, x: number, z: number) =>
-    W.inBounds(x, z) && (W.isPath(x, z) || W.bridge[W.idx(x, z)] > 0) && W.level(x, z) === W.level(tx, tz);
+    W.inBounds(x, z) && (W.isPath(x, z) || W.bridge[W.idx(x, z)] > 0) &&
+    (W.level(x, z) === W.level(tx, tz) || (Math.abs(x - tx) + Math.abs(z - tz) === 1 && W.ramp(tx, tz, x, z)));
   const put = (px: number, pz: number, c: number[]) => { const i = (pz * PX + px) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255; };
   for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
     if (!W.isPath(tx, tz)) continue;
@@ -129,10 +131,10 @@ export class Features {
       if (!W.isPath(tx, tz)) continue;
       // a K × K grid per tile, draped over the hills (heights from this tile's own plateau, so a path
       // at a cliff edge never borrows the neighbour's level)
-      const top = W.topY(tx, tz) + 0.004, x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;
+      const x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;
       for (let j = 0; j <= K; j++) for (let i = 0; i <= K; i++) {
         const x = x0 + i / K, z = z0 + j / K;
-        pos.push(x, top + W.hillAt(x, z), z);
+        pos.push(x, W.tileSurface(tx, tz, x, z) + 0.004, z);
         uv.push((tx + i / K) / N, 1 - (tz + j / K) / N);
       }
       for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) {
@@ -200,13 +202,13 @@ export class Features {
     const W = this.world, wood = colMat('#8a6440'), cap = colMat('#6e4e32');
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.hasFence(tx, tz)) continue;
-      const x = tx - HALF + 0.5, z = tz - HALF + 0.5, y = W.topY(tx, tz) + W.hillAt(x, z);
+      const x = tx - HALF + 0.5, z = tz - HALF + 0.5, y = W.heightAt(x, z);
       b.box(wood, 0.11, 0.72, 0.11, x, y + 0.36, z);
       b.box(cap, 0.14, 0.04, 0.14, x, y + 0.74, z);
       for (const [dx, dz] of [[1, 0], [0, 1]]) {
         if (!W.hasFence(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) !== W.level(tx, tz)) continue;
         // rails slope with the ground between the two posts
-        const y2 = W.topY(tx + dx, tz + dz) + W.hillAt(x + dx, z + dz), rise = y2 - y, len = Math.hypot(1, rise);
+        const y2 = W.heightAt(x + dx, z + dz), rise = y2 - y, len = Math.hypot(1, rise);
         for (const ry of [0.28, 0.56]) {
           const g = boxGeo(len, 0.06, 0.05).rotateZ(Math.atan2(rise, 1));
           if (dz) g.rotateY(-Math.PI / 2);

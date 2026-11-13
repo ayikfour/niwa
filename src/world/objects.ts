@@ -159,6 +159,7 @@ export class Objects {
     }
     // stay inside the island and off step edges for the trunk
     if (Math.abs(x) > HALF - 0.12 || Math.abs(z) > HALF - 0.12) return no;
+    if (W.slopeAt(x, z) > 0.9) return no; // nothing grows out of a cliff face
     for (const { rec } of this.live.values()) {
       const o = ITEMS[rec.item];
       if (o.grid || rec.id === ignore) continue;
@@ -202,7 +203,7 @@ export class Objects {
     this.live.set(rec.id, { rec, model, holder, blobs });
     this.nextId = Math.max(this.nextId, rec.id + 1);
     if (ITEMS[rec.item].grid) {
-      for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot)) this.occ[this.world.idx(tx, tz)] = rec.id;
+      for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot)) { this.occ[this.world.idx(tx, tz)] = rec.id; this.world.pinned[this.world.idx(tx, tz)] = 1; }
       this.onGridChange?.();
     }
   }
@@ -215,7 +216,7 @@ export class Objects {
     l.blobs?.geometry.dispose();
     this.live.delete(id);
     if (ITEMS[l.rec.item].grid) {
-      for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot)) this.occ[this.world.idx(tx, tz)] = 0;
+      for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot)) { this.occ[this.world.idx(tx, tz)] = 0; this.world.pinned[this.world.idx(tx, tz)] = 0; }
       this.onGridChange?.();
     }
   }

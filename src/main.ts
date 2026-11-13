@@ -64,15 +64,17 @@ scene.add(terrain.group);
 const objects = new Objects(world, cur);
 scene.add(objects.group);
 let grassDirty = false, worldDirty = false, waterTiles = -1;
-objects.onGridChange = () => { grassDirty = true; };
+objects.onGridChange = () => { worldDirty = true; }; // buildings pin the ground under them (and push grass aside)
 starterLand(new Editor(world, objects));
+world.updatePlateau(); // objects are placed (and checked against slopes) on the land as it now is
 loadStarter(objects);
-if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); for (const r of saved.objects) objects.add(r); }
+if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) objects.add(r); }
 const water = new Water(world), features = new Features(world), ambient = new Ambient(world);
 scene.add(water.group, features.group, ambient.group);
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
 terrain.build(cur.ground);
+objects.reposition();
 grass.build();
 grassDirty = false;
 ambient.placeFlies();

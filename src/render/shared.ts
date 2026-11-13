@@ -197,6 +197,20 @@ const CLUMP_BODY = `
   diffuseColor.rgb *= n > 0.62 ? 1.18 : (n < 0.4 ? 0.8 : 1.0);
 }`;
 
+// ground: steep faces (cliffs, steep banks) show the soil-and-rock texture instead of grass, mapped across the
+// face horizontally and down from the top of the face (vLip), with a dithered seam where grass gives way
+const ROCK_BODY = `
+{
+  vec3 rn = normalize(vWNrm);
+  float steep = 1.0 - rn.y;
+  float m = smoothstep(0.42, 0.56, steep);
+  if (m > 0.0 && bayer4(gl_FragCoord.xy) < m) {
+    float u = abs(rn.x) > abs(rn.z) ? vWPos.z : vWPos.x;
+    vec2 ruv = vec2(u / 2.0, 1.0 - clamp(vLip - vWPos.y, 0.0, 3.98) / 4.0);
+    diffuseColor.rgb = texture2D(uRockMap, ruv).rgb;
+  }
+}`;
+
 export type Billboard = 'sphere' | 'upright' | null;
 export interface ToonOpts {
   color?: string; map?: THREE.Texture | null; alphaTest?: number; vertexColors?: boolean;
@@ -212,13 +226,15 @@ export interface ToonOpts {
   shadowHue?: number;
   /** Form light strength (ground): see uFormDir. */
   form?: number;
+  /** Ground only: texture for steep faces (needs an aLip attribute: the height of the top of the face). */
+  rock?: THREE.Texture | null;
   /** How fully snow covers it (paths: trodden, so the ground shows through). */
   snowMix?: number;
   /** Ground: snow depth comes from the island's snow map. */
   ground?: boolean;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false, shadowHue = 1, form = 0 }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
@@ -226,6 +242,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.uniforms.uAccentOn = { value: accent ? 1 : 0 };
     s.uniforms.uShadowHue = { value: shadowHue };
     s.uniforms.uForm = { value: form };
+    if (rock) s.uniforms.uRockMap = { value: rock };
     // water ices over instead; grass tufts already take the season's ground colour
     s.uniforms.uSnowable = { value: water || billboard === 'upright' ? 0 : 1 };
     // tree crowns hold snow only on their tops, so the green still shows on the sides
@@ -238,12 +255,14 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
     if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow;');
     if (clumps) vs = 'uniform float uTime;\nuniform float uSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
+    if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
     if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
+    if (rock) fs = 'uniform sampler2D uRockMap;\nvarying float vLip;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + ROCK_BODY);
     if (clumps) fs = 'uniform vec3 uAccent; uniform float uAccentShare; uniform float uAccentOn;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + CLUMP_BODY);
     s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${!!rock}`;
   return m;
 }

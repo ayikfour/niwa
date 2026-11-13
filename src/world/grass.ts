@@ -8,7 +8,9 @@ export interface GrassParams { perTile: number; tallShare: number; bladeTone: nu
 export const DEFAULT_GRASS: GrassParams = { perTile: 3, tallShare: 0.35, bladeTone: 0.88 };
 /** Winter reeds, dried out. */
 const STRAW = new THREE.Color('#b59d68');
-const MAX_PER_TILE = 40; // rng stride per tile, so changing density keeps existing tufts in place
+const MAX_PER_TILE = 40;
+/** Steeper than this (rise per unit) is a cliff face: bare rock, no tufts. */
+const CLIFF_SLOPE = 1.1; // rng stride per tile, so changing density keeps existing tufts in place
 
 /** Tiny pixel grass tufts gathered at edges and in patches over the grass (never placed by the player). */
 export class Grass {
@@ -52,7 +54,7 @@ export class Grass {
         const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
         const tall = rand() < this.params.tallShare && !this.world.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
         rand();
-        if (!grass || k >= n || this.blocked?.(tx, tz) || (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
+        if (!grass || k >= n || this.world.slopeAt(x, z) > CLIFF_SLOPE || this.blocked?.(tx, tz) || (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
         this.bb.add(new THREE.Vector3(x, this.world.heightAt(x, z) - 0.02, z), SPRITE, tall ? SPRITE * 2 : SPRITE,
           tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
           up, white, true, tall ? 1.4 : 1, { v });

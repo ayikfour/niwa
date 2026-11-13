@@ -19,6 +19,25 @@ export const WATER_DROP = 0.12, BED_DROP = 0.42;
 export const K = 4, HN = N * K + 1;
 /** How far hills may rise above / sink below a tile's plateau level (world units). */
 export const HILL_MAX = 3, HILL_MIN = -1.5;
+/**
+ * Plateaus: tile levels turned into a soft, organic height field on a finer grid (K2 samples per tile edge).
+ * Levels are looked up through a gentle noise warp (edges wander, corners round off), averaged over a small
+ * disc and pushed through a steep S-curve: a steep face with a rounded grassy lip and a soft foot.
+ * Next to water the steps stay exact (vertical banks), until water learns to follow the land.
+ */
+export const K2 = 8, GN = N * K2 + 1;
+/** Warp amplitude (tiles) and frequency (per tile) of plateau outlines; softening radius (tiles). */
+const WARP = 0.42, WARP_F = 0.75, SOFT_R = 0.36;
+/** Bumps on cliff faces (world units) and how far from water steps stay exact (tiles). */
+const ROUGH = 0.08, EXACT_NEAR_WATER = 0.45;
+
+/** Smooth value noise in [0, 1) from integer hashes (deterministic: the land must rebuild identically). */
+function vnoise(x: number, y: number, salt: number) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, s = (t: number) => t * t * (3 - 2 * t);
+  const a = hash3(xi, yi, 0, salt), b = hash3(xi + 1, yi, 0, salt), c = hash3(xi, yi + 1, 0, salt), d = hash3(xi + 1, yi + 1, 0, salt);
+  const u = s(xf), v = s(yf);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
 
 export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3 }
 /** Neighbour directions; a tile's `flow` is an index into this list (-1 = still water / none). */
@@ -41,8 +60,20 @@ export class World {
   readonly bridge = new Uint8Array(N * N);
   /** 1 where a fence post stands; rails join posts on neighbouring tiles at the same level. */
   readonly fence = new Uint8Array(N * N);
+  /** 1 under buildings (kept by Objects): the plateau stays an exact, flat pad there. Not part of the land's undo. */
+  readonly pinned = new Uint8Array(N * N);
   /** Hill height offsets on the HN × HN sample grid (see K). */
   readonly hill = new Float32Array(HN * HN);
+  // Plateau field (derived from levels and water by updatePlateau, never saved), GN × GN samples:
+  /** Soft plateau height (world units, no hills). */
+  readonly plat = new Float32Array(GN * GN);
+  /** Top of the nearest cliff face above a sample (world units): where the rock texture starts. */
+  readonly lip = new Float32Array(GN * GN);
+  /** 1 = soft plateau, 0 = exact tile step (next to water); blended in between. */
+  readonly soft = new Float32Array(GN * GN);
+  /** The ground surface at each sample (the tile the sample opens: its lower-right tile), for normals and shading. */
+  readonly G = new Float32Array(GN * GN);
+  private wdist = new Float32Array(GN * GN);
 
   inBounds(x: number, z: number) { return x >= 0 && z >= 0 && x < N && z < N; }
   idx(x: number, z: number) { return z * N + x; }
@@ -72,12 +103,135 @@ export class World {
 
   /** World position → tile coordinates. */
   tileAt(wx: number, wz: number) { return [Math.floor(wx + HALF), Math.floor(wz + HALF)] as const; }
-  /** Ground height under a world position: the tile's plateau level plus the hills there. */
-  heightAt(wx: number, wz: number) { const [x, z] = this.tileAt(wx, wz); return this.inBounds(x, z) ? this.topY(x, z) + this.hillAt(wx, wz) : 0; }
+  /** Ground height under a world position: plateau plus hills (the bank height on water tiles). */
+  heightAt(wx: number, wz: number) {
+    const [x, z] = this.tileAt(wx, wz);
+    if (!this.inBounds(x, z)) return 0;
+    return this.isWater(x, z) ? this.topY(x, z) + this.hillAt(wx, wz) : this.landY(x, z, wx, wz) + this.hillAt(wx, wz);
+  }
+  /** Steepness of the ground at a point: rise per unit (0 = flat; ~1.2 and up reads as a cliff face). */
+  slopeAt(wx: number, wz: number) {
+    const e = 0.12;
+    return Math.hypot(this.heightAt(wx + e, wz) - this.heightAt(wx - e, wz), this.heightAt(wx, wz + e) - this.heightAt(wx, wz - e)) / (2 * e);
+  }
+  /** Distance (in samples) from every sample to the nearest water tile: a two-pass chamfer transform. */
+  private waterDistance() {
+    const D = this.wdist, R2 = Math.SQRT2;
+    for (let gz = 0; gz < GN; gz++) for (let gx = 0; gx < GN; gx++) {
+      // a sample is "in" water if any tile it touches is water
+      let w = false;
+      for (let tz = Math.ceil(gz / K2) - 1; tz <= Math.floor(gz / K2) && !w; tz++) for (let tx = Math.ceil(gx / K2) - 1; tx <= Math.floor(gx / K2); tx++) if (this.isWater(tx, tz)) { w = true; break; }
+      D[gz * GN + gx] = w ? 0 : 1e9;
+    }
+    for (let gz = 0; gz < GN; gz++) for (let gx = 0; gx < GN; gx++) {
+      const i = gz * GN + gx; let d = D[i];
+      if (gx > 0) d = Math.min(d, D[i - 1] + 1);
+      if (gz > 0) { d = Math.min(d, D[i - GN] + 1); if (gx > 0) d = Math.min(d, D[i - GN - 1] + R2); if (gx < GN - 1) d = Math.min(d, D[i - GN + 1] + R2); }
+      D[i] = d;
+    }
+    for (let gz = GN - 1; gz >= 0; gz--) for (let gx = GN - 1; gx >= 0; gx--) {
+      const i = gz * GN + gx; let d = D[i];
+      if (gx < GN - 1) d = Math.min(d, D[i + 1] + 1);
+      if (gz < GN - 1) { d = Math.min(d, D[i + GN] + 1); if (gx < GN - 1) d = Math.min(d, D[i + GN + 1] + R2); if (gx > 0) d = Math.min(d, D[i + GN - 1] + R2); }
+      D[i] = d;
+    }
+  }
+
+  /** Recompute the plateau field and ground samples over a block of tiles (default: the whole island). */
+  updatePlateau(tx0 = 0, tz0 = 0, tx1 = N - 1, tz1 = N - 1) {
+    this.waterDistance();
+    const lv = (px: number, pz: number) => this.h[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
+    const ring = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * SOFT_R, Math.sin(k * Math.PI / 4) * SOFT_R]);
+    const gx0 = Math.max(0, (tx0 - 1) * K2), gx1 = Math.min(GN - 1, (tx1 + 2) * K2), gz0 = Math.max(0, (tz0 - 1) * K2), gz1 = Math.min(GN - 1, (tz1 + 2) * K2);
+    for (let gz = gz0; gz <= gz1; gz++)
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx;
+        // steps stay exact right next to water
+        const dw = this.wdist[i] / K2;
+        const sw = Math.min(1, Math.max(0, (dw - EXACT_NEAR_WATER * 0.5) / (EXACT_NEAR_WATER * 0.5)));
+        this.soft[i] = this.touchesPinned(gx, gz) ? 0 : sw * sw * (3 - 2 * sw);
+        // warped, softened level
+        // two octaves: broad bays and headlands, plus a finer wobble so long edges never read as straight
+        const wx = x + WARP * ((vnoise(x * WARP_F, z * WARP_F, 71) * 2 - 1) * 0.75 + (vnoise(x * WARP_F * 2.7, z * WARP_F * 2.7, 74) * 2 - 1) * 0.35);
+        const wz = z + WARP * ((vnoise(x * WARP_F, z * WARP_F, 72) * 2 - 1) * 0.75 + (vnoise(x * WARP_F * 2.7, z * WARP_F * 2.7, 75) * 2 - 1) * 0.35);
+        let sum = lv(wx, wz), lo = sum, hi = sum;
+        for (const [ox, oz] of ring) { const l = lv(wx + ox, wz + oz); sum += l; lo = Math.min(lo, l); hi = Math.max(hi, l); }
+        if (hi === lo) { this.plat[i] = lo * LH; this.lip[i] = lo * LH; continue; }
+        const t = (sum / 9 - lo) / (hi - lo), u = Math.min(1, Math.max(0, (t - 0.25) / 0.5)), c = u * u * (3 - 2 * u);
+        const bump = ROUGH * (vnoise(x * 5, z * 5, 73) * 2 - 1) * 4 * c * (1 - c) * (hi - lo);
+        this.plat[i] = (lo + (hi - lo) * c) * LH + bump;
+        this.lip[i] = hi * LH;
+      }
+    this.applyRamps(gx0, gz0, gx1, gz1);
+    this.updateGround(gx0, gz0, gx1, gz1);
+  }
+  private touchesPinned(gx: number, gz: number) {
+    for (let tz = Math.ceil(gz / K2) - 1; tz <= Math.floor(gz / K2); tz++) for (let tx = Math.ceil(gx / K2) - 1; tx <= Math.floor(gx / K2); tx++)
+      if (this.inBounds(tx, tz) && this.pinned[this.idx(tx, tz)]) return true;
+    return false;
+  }
+  /**
+   * Where a path steps between neighbouring tiles one level apart, the two tiles become a ramp: the ground
+   * eases from the upper tile's centre down to the lower one's (rock faces stay at the ramp's sides).
+   */
+  private applyRamps(gx0: number, gz0: number, gx1: number, gz1: number) {
+    // a tile can top several ramps (a ridge with paths down both sides): each point takes the lowest candidate
+    const ramp = new Map<number, number>();
+    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+      if (!this.rampTile(tx, tz)) continue;
+      for (const [dx, dz] of DIRS) {
+        const ux = tx + dx, uz = tz + dz;
+        if (!this.isPath(ux, uz) || this.level(ux, uz) !== this.level(tx, tz) - 1) continue;
+        const hi = this.level(tx, tz), cx = tx + 0.5 - HALF, cz = tz + 0.5 - HALF;
+        const ax = Math.min(tx, ux) * K2, bx = (Math.max(tx, ux) + 1) * K2, az = Math.min(tz, uz) * K2, bz = (Math.max(tz, uz) + 1) * K2;
+        for (let gz = Math.max(az, gz0); gz <= Math.min(bz, gz1); gz++) for (let gx = Math.max(ax, gx0); gx <= Math.min(bx, gx1); gx++) {
+          const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx;
+          const t = Math.min(1, Math.max(0, (x - cx) * dx + (z - cz) * dz)), e = t * t * (3 - 2 * t);
+          const y = (hi - e) * LH, was = ramp.get(i);
+          if (was === undefined || y < was) ramp.set(i, y);
+          this.lip[i] = Math.max(this.lip[i], hi * LH);
+        }
+      }
+    }
+    for (const [i, y] of ramp) { this.plat[i] = y; this.soft[i] = 1; }
+  }
+  /** A path tile with a path on a neighbouring tile one level down (the top of a ramp), away from water. */
+  private rampTile(tx: number, tz: number) {
+    if (!this.isPath(tx, tz)) return false;
+    return DIRS.some(([dx, dz]) => this.isPath(tx + dx, tz + dz) && this.level(tx + dx, tz + dz) === this.level(tx, tz) - 1);
+  }
+  /** Do two neighbouring tiles join by a ramp (both path, one level apart)? */
+  ramp(ax: number, az: number, bx: number, bz: number) {
+    return this.isPath(ax, az) && this.isPath(bx, bz) && Math.abs(this.level(ax, az) - this.level(bx, bz)) === 1;
+  }
+  /** Refresh the ground samples G over a block of samples (after hills or plateaus changed). */
+  updateGround(gx0 = 0, gz0 = 0, gx1 = GN - 1, gz1 = GN - 1) {
+    for (let gz = Math.max(0, gz0); gz <= Math.min(GN - 1, gz1); gz++) for (let gx = Math.max(0, gx0); gx <= Math.min(GN - 1, gx1); gx++) {
+      const x = gx / K2 - HALF, z = gz / K2 - HALF;
+      this.G[gz * GN + gx] = this.tileSurface(Math.min(N - 1, Math.floor(gx / K2)), Math.min(N - 1, Math.floor(gz / K2)), x, z);
+    }
+  }
+  /** Bilinear lookup in a GN × GN field. */
+  private field(f: Float32Array, wx: number, wz: number) {
+    const gx = Math.max(0, Math.min(GN - 1.0001, (wx + HALF) * K2)), gz = Math.max(0, Math.min(GN - 1.0001, (wz + HALF) * K2));
+    const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz, i = iz * GN + ix;
+    return (f[i] * (1 - fx) + f[i + 1] * fx) * (1 - fz) + (f[i + GN] * (1 - fx) + f[i + GN + 1] * fx) * fz;
+  }
+  /** Plateau height of land tile (tx, tz) at a point: the soft field, or the exact step next to water. */
+  landY(tx: number, tz: number, wx: number, wz: number) {
+    const s = this.field(this.soft, wx, wz), exact = this.topY(tx, tz);
+    return s <= 0 ? exact : exact + (this.field(this.plat, wx, wz) - exact) * s;
+  }
+  /** Top of the cliff face above a point (for the rock texture). */
+  lipAt(wx: number, wz: number) { return this.field(this.lip, wx, wz); }
+  /** Surface of tile (tx, tz) at a point: its river bed if water, else plateau plus hills. */
+  tileSurface(tx: number, tz: number, wx: number, wz: number) {
+    return this.isWater(tx, tz) ? this.groundY(tx, tz) : this.landY(tx, tz, wx, wz) + this.hillAt(wx, wz);
+  }
   /** The visible ground surface at a world position (river beds on water tiles); -Infinity off the island. */
   surfaceY(wx: number, wz: number) {
     const [x, z] = this.tileAt(wx, wz);
-    return this.inBounds(x, z) ? this.groundY(x, z) + this.hillAt(wx, wz) : -Infinity;
+    return this.inBounds(x, z) ? this.tileSurface(x, z, wx, wz) : -Infinity;
   }
   /**
    * Where a ray first meets the ground: march along it through the band the land can occupy, then bisect
