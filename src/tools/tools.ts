@@ -22,7 +22,7 @@ export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'W
   { id: 'lower', label: 'Lower', category: 'Water & land', hint: 'Click or drag: dig the ground down one step (down to 2 below the meadow)' },
   { id: 'hill', label: 'Hill', category: 'Water & land', hint: 'Hold: the ground rises under the brush, the longer the higher · [ ]: brush size' },
   { id: 'valley', label: 'Valley', category: 'Water & land', hint: 'Hold: the ground sinks under the brush, the longer the deeper · [ ]: brush size' },
-  { id: 'flatten', label: 'Flatten', category: 'Water & land', hint: 'Hold and drag: level the ground to where you started · makes room for buildings · [ ]: brush size' },
+  { id: 'flatten', label: 'Flatten', category: 'Water & land', hint: 'Hold and drag: smooth hills and valleys back to flat ground · makes room for buildings · [ ]: brush size' },
 ];
 /** Hill, valley and flatten: soft round brushes that keep working while held. */
 const SCULPT = (t: ToolId): t is 'hill' | 'valley' | 'flatten' => t === 'hill' || t === 'valley' || t === 'flatten';
@@ -130,6 +130,8 @@ export class Tools {
 
   /** Left-drag pans the camera only with the hand tool, and not while holding an object. */
   get panning() { return this.tool === null && !this.grab; }
+  /** A land stroke (water, paths, fences, raise / lower, a hill brush, erase) is being dragged. */
+  get stroking() { return this.down && this.wstroke !== null; }
 
   setTool(t: ToolId) {
     if (this.down) { this.down = false; this.end(); }
@@ -218,7 +220,7 @@ export class Tools {
     const W = this.world;
     if (t === 'water') {
       // the brush footprint: blue where water goes, red on buildings
-      this.drawTileList(this.editor.brushTiles(tx, tz, this.brush).map(([x, z]) => [x, z, this.objects.occupied(x, z) || (W.hilly(x, z) && !W.isWater(x, z)) ? INVALID : WATER]));
+      this.drawTileList(this.editor.brushTiles(tx, tz, this.brush).map(([x, z]) => [x, z, this.objects.occupied(x, z) ? INVALID : WATER]));
       return;
     }
     const ok = W.inBounds(tx, tz) && !this.objects.occupied(tx, tz) && !(t === 'fence' && W.isWater(tx, tz));
@@ -232,7 +234,7 @@ export class Tools {
       const now = performance.now(), dt = Math.min(0.05, (now - w.t) / 1000);
       w.t = now;
       const E = this.editor;
-      const changed = t === 'flatten' ? E.flatten(hit.x, hit.z, r, w.y0!, FLATTEN_RATE * dt) : E.sculpt(hit.x, hit.z, r, (t === 'hill' ? 1 : -1) * SCULPT_SPEED * dt);
+      const changed = t === 'flatten' ? E.flatten(hit.x, hit.z, r, FLATTEN_RATE * dt) : E.sculpt(hit.x, hit.z, r, (t === 'hill' ? 1 : -1) * SCULPT_SPEED * dt);
       if (changed) this.onHeights?.(E.dirty);
     }
     this.drawRing(hit, r, VALID);
@@ -240,7 +242,7 @@ export class Tools {
 
   private beginWorld(t: WorldTool, hit: THREE.Vector3) {
     if (SCULPT(t)) {
-      // flatten levels to the ground height where the stroke starts; hill / valley keep aiming at that height too
+      // the brush keeps aiming at the ground height where the stroke starts, so it doesn't ride up a growing hill
       this.wstroke = { before: this.world.snapshot(), removed: [], grid: new GridStroke(false), y0: this.world.heightAt(hit.x, hit.z), t: performance.now() };
       return;
     }

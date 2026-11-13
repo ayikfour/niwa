@@ -16,11 +16,12 @@ function makePathLayer() {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = PX;
   const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(PX, PX);
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.colorSpace = THREE.SRGBColorSpace;
   const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true, form: 0.45 }); // trodden snow: the path still shows
   mat.polygonOffset = true; mat.polygonOffsetFactor = -1; mat.polygonOffsetUnits = -1;
-  return { ctx, tex, mat };
+  return { ctx, img, tex, mat };
 }
 type PathLayer = ReturnType<typeof makePathLayer>;
 
@@ -31,15 +32,22 @@ function vnoise(x: number, y: number, salt: number) {
   return a + (b - a) * s(xf) + (c - a) * s(yf) + (a - b - c + d) * s(xf) * s(yf);
 }
 
-function paintPaths(W: World, layer: PathLayer) {
-  const img = layer.ctx.createImageData(PX, PX), data = img.data;
+/** Tiles a repaint covers: [x0, z0, x1, z1] inclusive. */
+export type TileRect = readonly [number, number, number, number];
+
+/** Repaint the path image over a block of tiles (default: all of it). */
+function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 1]) {
+  const tx0 = Math.max(0, r[0]), tz0 = Math.max(0, r[1]), tx1 = Math.min(N - 1, r[2]), tz1 = Math.min(N - 1, r[3]);
+  if (tx0 > tx1 || tz0 > tz1) return;
+  const img = layer.img, data = img.data;
+  for (let pz = tz0 * P; pz < (tz1 + 1) * P; pz++) data.fill(0, (pz * PX + tx0 * P) * 4, (pz * PX + (tx1 + 1) * P) * 4);
   // a neighbour counts as path if it's path (or a bridge) on the same level
   // (or straight across a one-level step: the two tiles form a ramp)
   const joins = (tx: number, tz: number, x: number, z: number) =>
     W.inBounds(x, z) && (W.isPath(x, z) || W.bridge[W.idx(x, z)] > 0) &&
     (W.level(x, z) === W.level(tx, tz) || (Math.abs(x - tx) + Math.abs(z - tz) === 1 && W.ramp(tx, tz, x, z)));
   const put = (px: number, pz: number, c: number[]) => { const i = (pz * PX + px) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255; };
-  for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+  for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
     if (!W.isPath(tx, tz)) continue;
     const stone = W.surface(tx, tz) === Surface.Stone;
     const open: [number, number][] = [];
@@ -73,7 +81,7 @@ function paintPaths(W: World, layer: PathLayer) {
       }
     }
   }
-  layer.ctx.putImageData(img, 0, 0);
+  layer.ctx.putImageData(img, 0, 0, tx0 * P, tz0 * P, (tx1 - tx0 + 1) * P, (tz1 - tz0 + 1) * P);
   layer.tex.needsUpdate = true;
 }
 
@@ -106,11 +114,15 @@ export class Features {
 
   constructor(private world: World) { this.build(); }
 
-  /** Rebuild everything; `repaint` = false keeps the path image (only the ground under it moved). */
-  build(repaint = true) {
+  /**
+   * Rebuild the meshes. `repaint`: true repaints the whole path image, a tile block repaints just those tiles
+   * (paths changed there), false keeps it (only the ground under it moved).
+   */
+  build(repaint: boolean | TileRect = true) {
     this.group.traverse((o) => { if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose(); });
     this.group.clear();
-    if (repaint) paintPaths(this.world, this.paths);
+    if (repaint === true) paintPaths(this.world, this.paths);
+    else if (repaint) paintPaths(this.world, this.paths, repaint);
     const paths = this.buildPaths();
     if (paths) this.group.add(paths);
     const b = new Batch();
@@ -164,7 +176,7 @@ export class Features {
     const isBridge = (x: number, z: number) => W.inBounds(x, z) && W.bridge[W.idx(x, z)] > 0 && W.isWater(x, z);
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!isBridge(tx, tz)) continue;
-      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5, y = W.topY(tx, tz), lv = W.level(tx, tz);
+      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5, y = W.landAt(cx, cz), lv = W.level(tx, tz);
       // link per direction (+x, −x, +z, −z): another bridge, or the bank, on the same level
       const link = DIRS.map(([dx, dz]) => {
         const nx = tx + dx, nz = tz + dz;
@@ -223,7 +235,7 @@ export class Features {
     const W = this.world, mats = [colMat('#8f8a80'), colMat('#7d8a6a')];
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.spring[W.idx(tx, tz)] || !W.isWater(tx, tz)) continue;
-      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5, y = W.topY(tx, tz), f = W.flowOf(tx, tz);
+      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5, y = W.landAt(cx, cz) - 0.12, f = W.flowOf(tx, tz);
       for (let k = 0; k < 6; k++) {
         const a = (k / 6) * Math.PI * 2 + hash3(tx, tz, k, 3);
         const dx = Math.cos(a), dz = Math.sin(a);

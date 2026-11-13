@@ -131,7 +131,7 @@ export class Objects {
       if (!W.inBounds(t0x, t0z)) return no;
       const lv = W.level(t0x, t0z);
       for (const [tx, tz] of tiles) {
-        if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || W.surface(tx, tz) === Surface.Water || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
+        if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || W.isWater(tx, tz) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
       // buildings need (nearly) flat ground: the Flatten brush makes room for them on a hill
       const [ex, ez] = tiles[tiles.length - 1], [lo, hi] = W.hillRange(t0x, t0z, ex, ez);
@@ -149,7 +149,7 @@ export class Objects {
     const [tx, tz] = W.tileAt(x, z);
     if (!W.inBounds(tx, tz)) return no;
     const s = W.surface(tx, tz);
-    if (s === Surface.Water || (def.grass && s !== Surface.Grass)) return no;
+    if (W.isWater(tx, tz) || W.wetAt(x, z) > 0.3 || (def.grass && s !== Surface.Grass)) return no;
     if (W.hasFence(tx, tz) && item !== 'flowers' && item !== 'tallGrass') return no; // only small plants grow between rails
     // keep clear of buildings, including the canopy's reach over them
     const r = def.canopy ?? def.radius * 0.55;

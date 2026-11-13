@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { hash3, toonMat } from '../render/shared';
 import { TEX } from '../render/textures';
-import { DEPTH, DIRS, GN, HALF, K2, N, Surface, World } from './world';
+import { CARVE } from './hydro';
+import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, World } from './world';
 
 /** Ground vertices per tile edge: one per plateau-field sample, so cliff faces have shape. */
 const SUB = K2;
@@ -11,8 +12,8 @@ const CURVE = 0.12, STEEP = 0.08;
 const FORM = 0.45;
 /** World units covered by one vertical repeat of the cliff texture. */
 const WALL = 4;
-// Paths are drawn as overlays on top of grass, so only the river bed needs its own ground colour.
-const SURFACE_COLOR: Record<number, string> = { [Surface.Water]: '#5f5340' };
+/** River bed (where the carve is deep) and the sandy band along the shore. */
+const BED = new THREE.Color('#5f5340'), SAND = new THREE.Color('#b3a27a');
 
 /** Ground-colour variation, banded so the toon shading turns it into soft patches (from the lab). */
 const groundFactor = (x: number, z: number) => {
@@ -54,15 +55,19 @@ export class Terrain {
   /** Repaint the ground (season change), or just vertices [from, to). */
   recolor(ground: string, from = 0, to = -1) {
     this.ground = ground;
-    const col = this.top.geometry.attributes.color as THREE.BufferAttribute;
-    const g = new THREE.Color(ground), c = new THREE.Color(), per = (SUB + 1) * (SUB + 1);
-    const surfCols: Record<number, THREE.Color> = {};
-    for (const k in SURFACE_COLOR) surfCols[+k] = new THREE.Color(SURFACE_COLOR[+k]);
+    const W = this.world, col = this.top.geometry.attributes.color as THREE.BufferAttribute;
+    const g = new THREE.Color(ground), c = new THREE.Color();
     for (let i = from; i < (to < 0 ? col.count : to); i++) {
-      const t = (i / per) | 0, s = this.world.surf[t];
-      c.copy(surfCols[s] ?? g).multiplyScalar(this.factor[i] * (s === Surface.Water ? 1 : this.shape(this.sampleOf[i])));
+      const si = this.sampleOf[i], m = W.wmask[si];
+      c.copy(g).multiplyScalar(this.factor[i] * this.shape(si));
+      if (m > 0.12) {
+        // sand rises out of the water along the shore; under the water the bed goes dark and muddy
+        const sand = Math.min(1, (m - 0.12) / 0.16), bed = Math.min(1, Math.max(0, (m - 0.5) / 0.25));
+        c.lerp(SAND, sand * (1 - bed)).lerp(BED, bed);
+      }
       col.setXYZ(i, c.r, c.g, c.b);
     }
+    if (from === 0 && to < 0) col.clearUpdateRanges(); // all of it goes up, whatever ranges an edit queued
     col.needsUpdate = true;
   }
 
@@ -81,31 +86,32 @@ export class Terrain {
   }
 
   /**
-   * Hills changed inside `area` ([x0, z0, x1, z1], world units; all of the island if omitted): move those
-   * ground vertices in place, refresh their normals and colour, and rebuild the walls only if the area reaches one.
+   * The land changed inside `area` ([x0, z0, x1, z1], world units; all of the island if omitted): move those
+   * ground vertices in place, refresh their normals and colour, and rebuild the walls if the area reaches one
+   * (or `walls` says a building's pad came or went). Only the touched vertex range is sent to the GPU.
    */
-  updateHeights(area?: readonly [number, number, number, number]) {
-    const W = this.world, g = this.top.geometry, p = g.attributes.position as THREE.BufferAttribute;
+  updateHeights(area?: readonly [number, number, number, number], walls = !area) {
+    const W = this.world, g = this.top.geometry, p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute;
     // tiles touched, one tile wider so normals and shading at the rim (which read neighbours) update too
     const tx0 = area ? Math.max(0, Math.floor(area[0] + HALF) - 1) : 0, tx1 = area ? Math.min(N - 1, Math.floor(area[2] + HALF) + 1) : N - 1;
     const tz0 = area ? Math.max(0, Math.floor(area[1] + HALF) - 1) : 0, tz1 = area ? Math.min(N - 1, Math.floor(area[3] + HALF) + 1) : N - 1;
-    const per = (SUB + 1) * (SUB + 1);
+    const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array;
     W.updateGround(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
-    let walls = !area;
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       const v0 = (tz * N + tx) * per;
-      const lip = g.attributes.aLip as THREE.BufferAttribute;
       for (let v = v0; v < v0 + per; v++) {
-        const x = p.getX(v), z = p.getZ(v);
-        p.setY(v, this.vertexY(tx, tz, v - v0, x, z, this.sampleOf[v])); lip.setX(v, W.lipAt(x, z) + W.hillAt(x, z));
+        const x = P[v * 3], z = P[v * 3 + 2], si = this.sampleOf[v];
+        P[v * 3 + 1] = this.vertexY(tx, tz, v - v0, x, z, si); L[v] = W.lip[si] + W.hillAt(x, z);
       }
-      lip.needsUpdate = true;
       this.writeNormals(g, v0, v0 + per);
       this.recolor(this.ground, v0, v0 + per);
       if (!walls) walls = this.hasWall(tx, tz);
     }
-    p.needsUpdate = true;
-    g.computeBoundingSphere(); g.computeBoundingBox();
+    // the touched tiles' vertices: whole rows of tiles from the first to the last
+    const from = (tz0 * N + tx0) * per, count = ((tz1 * N + tx1 + 1) * per) - from;
+    for (const [att, size] of [[p, 3], [lip, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
+      (att as THREE.BufferAttribute).addUpdateRange(from * size, count * size); att.needsUpdate = true;
+    }
     if (walls) {
       this.group.remove(this.walls); this.walls.geometry.dispose();
       this.walls = this.buildWalls();
@@ -113,12 +119,13 @@ export class Terrain {
     }
   }
 
-  /** Could a wall stand on one of this tile's edges (rim, water, or a different level next door)? */
+  /** Could a wall stand on one of this tile's edges? Only at the island rim and around a building's exact pad. */
   private hasWall(tx: number, tz: number) {
     const W = this.world;
+    if (W.pinned[W.idx(tx, tz)]) return true;
     for (const [dx, dz] of DIRS) {
       const nx = tx + dx, nz = tz + dz;
-      if (!W.inBounds(nx, nz) || W.level(nx, nz) !== W.level(tx, tz) || W.isWater(nx, nz) !== W.isWater(tx, tz)) return true;
+      if (!W.inBounds(nx, nz) || W.pinned[W.idx(nx, nz)]) return true;
     }
     return false;
   }
@@ -126,15 +133,15 @@ export class Terrain {
   /** A vertex's height: the shared ground sample inside a tile; on its border, the tile's own surface (tiles may part there). */
   private vertexY(tx: number, tz: number, local: number, x: number, z: number, si: number) {
     const i = local % (SUB + 1), j = (local / (SUB + 1)) | 0;
-    return i === 0 || j === 0 || i === SUB || j === SUB ? this.world.tileSurface(tx, tz, x, z) : this.world.G[si];
+    // on a tile's border it's the tile's own surface, which only parts from the shared sample at an exact pad
+    return (i === 0 || j === 0 || i === SUB || j === SUB) && this.world.soft[si] < 1 ? this.world.tileSurface(tx, tz, x, z) : this.world.G[si];
   }
 
   /** Ground normals from the ground samples (central differences), so soft edges and hills shade smoothly. */
   private writeNormals(g: THREE.BufferGeometry, from = 0, to = -1) {
-    const W = this.world, G = W.G, n = g.attributes.normal as THREE.BufferAttribute;
-    const v3 = new THREE.Vector3(), per = (SUB + 1) * (SUB + 1);
+    const G = this.world.G, n = g.attributes.normal as THREE.BufferAttribute;
+    const v3 = new THREE.Vector3();
     for (let v = from; v < (to < 0 ? n.count : to); v++) {
-      if (W.surf[(v / per) | 0] === Surface.Water) { n.setXYZ(v, 0, 1, 0); continue; }
       const s = this.sampleOf[v], gx = s % GN, gz = (s / GN) | 0;
       const xa = Math.max(0, gx - 1), xb = Math.min(GN - 1, gx + 1), za = Math.max(0, gz - 1), zb = Math.min(GN - 1, gz + 1);
       const dx = (G[gz * GN + xb] - G[gz * GN + xa]) * K2 / (xb - xa), dz = (G[zb * GN + gx] - G[za * GN + gx]) * K2 / (zb - za);
@@ -167,25 +174,26 @@ export class Terrain {
     g.setAttribute('aLip', new THREE.Float32BufferAttribute(lip, 1));
     g.setIndex(idx);
     this.writeNormals(g);
+    // bounds fixed to everything the land can reach, so edits never have to recompute them over every vertex
+    g.boundingBox = new THREE.Box3(new THREE.Vector3(-HALF, MIN_LEVEL * LH - CARVE + HILL_MIN, -HALF), new THREE.Vector3(HALF, MAX_LEVEL * LH + HILL_MAX, HALF));
+    g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
     const m = new THREE.Mesh(g, toonMat({ vertexColors: true, ground: true, form: FORM, rock: TEX.cliff }));
     m.receiveShadow = true; m.castShadow = true;
     return m;
   }
 
   /**
-   * Vertical faces wherever two neighbouring tiles' surfaces part along their shared edge: river banks (down
-   * to the bed), exact steps beside water, and the island rim down to its ragged underside. Soft plateau
-   * edges are one continuous surface, so they need none. Water stays open where it flows on or pours over.
+   * Vertical faces wherever two neighbouring tiles' surfaces part along their shared edge: the island rim down
+   * to its ragged underside, and exact steps at a building's pad. Soft plateau edges, banks and river beds are
+   * one continuous surface, so they need none.
    */
   private buildWalls() {
     const W = this.world, pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = [];
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!this.hasWall(tx, tz)) continue;
-      DIRS.forEach(([dx, dz], d) => {
-        const nx = tx + dx, nz = tz + dz, rim = !W.inBounds(nx, nz), water = W.isWater(tx, tz);
-        // A water tile's wall starts at its bank top, except where the water carries on: into more water,
-        // or pouring over the side (a waterfall hangs there instead of a wall of glass).
-        const open = water && (W.spills(tx, tz, d) || W.isWater(nx, nz));
+      DIRS.forEach(([dx, dz]) => {
+        const nx = tx + dx, nz = tz + dz, rim = !W.inBounds(nx, nz);
+        if (!rim && W.isWater(tx, tz) && W.isWater(nx, nz)) return; // a waterfall's own sheet is the face there
         const x0 = tx - HALF, z0 = tz - HALF;
         let ax: number, az: number, bx: number, bz: number;
         if (dx === 1) { ax = bx = x0 + 1; az = z0; bz = z0 + 1; }
@@ -196,8 +204,8 @@ export class Terrain {
         let any = false;
         for (let s = 0; s <= SUB; s++) {
           const t = s / SUB, x = ax + (bx - ax) * t, z = az + (bz - az) * t;
-          const top = water ? (open ? W.groundY(tx, tz) : W.topY(tx, tz)) : W.tileSurface(tx, tz, x, z);
-          const bottom = rim ? -DEPTH - jag(x, z) : W.isWater(nx, nz) ? W.groundY(nx, nz) : W.tileSurface(nx, nz, x, z);
+          const top = W.tileSurface(tx, tz, x, z);
+          const bottom = rim ? -DEPTH - jag(x, z) : W.tileSurface(nx, nz, x, z);
           tops.push(top); bots.push(Math.min(top, bottom)); xs.push(x); zs.push(z);
           if (top - bottom > 1e-3) any = true;
         }

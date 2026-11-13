@@ -1,28 +1,29 @@
 import * as THREE from 'three';
-import { Billboards } from '../render/billboards';
 import { hash3, makeRng, SPRITE, SPRITE_COUNT, toonMat } from '../render/shared';
 import { atlas, CELLS } from '../render/textures';
 import { DIRS, HALF, N, Surface, World } from './world';
 
+interface Tuft { x: number; z: number; tall: boolean; v: number; sway: number; cell: [number, number, number, number]; reed?: boolean }
 export interface GrassParams { perTile: number; tallShare: number; bladeTone: number; }
 export const DEFAULT_GRASS: GrassParams = { perTile: 3, tallShare: 0.35, bladeTone: 0.88 };
 /** Winter reeds, dried out. */
 const STRAW = new THREE.Color('#b59d68');
 const MAX_PER_TILE = 40;
 /** Steeper than this (rise per unit) is a cliff face: bare rock, no tufts. */
-const CLIFF_SLOPE = 1.1; // rng stride per tile, so changing density keeps existing tufts in place
+const CLIFF_SLOPE = 1.1;
 
 /** Tiny pixel grass tufts gathered at edges and in patches over the grass (never placed by the player). */
 export class Grass {
   mesh: THREE.Mesh | null = null;
-  private bb = new Billboards<{ v: number; reed?: boolean }>();
+  /** The tufts in the mesh, in quad order (for recolouring). */
+  private quads: Tuft[] = [];
   private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide });
 
   params: GrassParams = { ...DEFAULT_GRASS };
   private snow = 0;
   /** Snow has settled: only a sparse share of tufts stays above it. */
   private get buried() { return this.snow >= 0.5; }
-  get count() { return this.bb.count; }
+  get count() { return this.quads.length; }
   /** Tiles where no tufts grow (under buildings). */
   blocked?: (tx: number, tz: number) => boolean;
 
@@ -43,39 +44,69 @@ export class Grass {
     return p > 0.45 ? 0.8 : 0.1;
   }
 
-  build() {
+  /** Tufts per tile (x, z, tall, atlas cell, sway, tone, reed), so an edit regenerates just the tiles it touched. */
+  private tiles: Tuft[][] = Array.from({ length: N * N }, () => []);
+
+  /** Regenerate every tile's tufts and rebuild the mesh. */
+  build() { this.rebuild([0, 0, N - 1, N - 1]); }
+
+  /** Regenerate the tufts on a block of tiles ([x0, z0, x1, z1], inclusive) and rebuild the mesh. */
+  rebuild(r: readonly [number, number, number, number]) {
+    for (let tz = Math.max(0, r[1]); tz <= Math.min(N - 1, r[3]); tz++) for (let tx = Math.max(0, r[0]); tx <= Math.min(N - 1, r[2]); tx++) this.tiles[tz * N + tx] = this.grow(tx, tz);
     if (this.mesh) { this.parent.remove(this.mesh); this.mesh.geometry.dispose(); }
-    const rand = makeRng(99), up = new THREE.Vector3(0, 1, 0), white = new THREE.Color(1, 1, 1);
-    this.bb = new Billboards<{ v: number; reed?: boolean }>();
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      const grass = this.world.surface(tx, tz) === Surface.Grass;
-      const n = grass ? Math.min(MAX_PER_TILE, Math.round(this.params.perTile * SPRITE_COUNT * this.weight(tx, tz) + hash3(tx, tz, 0, 7))) : this.params.perTile;
-      for (let k = 0; k < MAX_PER_TILE; k++) {
-        const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
-        const tall = rand() < this.params.tallShare && !this.world.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
-        rand();
-        if (!grass || k >= n || this.world.slopeAt(x, z) > CLIFF_SLOPE || this.blocked?.(tx, tz) || (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
-        this.bb.add(new THREE.Vector3(x, this.world.heightAt(x, z) - 0.02, z), SPRITE, tall ? SPRITE * 2 : SPRITE,
-          tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
-          up, white, true, tall ? 1.4 : 1, { v });
+    // one upright quad per tuft (the billboard layout: anchor per corner, corner offset, uv, normal, colour, sway)
+    const q = this.quads = this.tiles.flat(), n = q.length;
+    const pos = new Float32Array(n * 12), corner = new Float32Array(n * 8), uv = new Float32Array(n * 8), nor = new Float32Array(n * 12);
+    const sway = new Float32Array(n * 4), idx = new Uint32Array(n * 6);
+    for (let k = 0; k < n; k++) {
+      const t = q[k], y = this.world.heightAt(t.x, t.z) - 0.02, h = t.tall ? SPRITE * 2 : SPRITE, w = SPRITE / 2, [u0, v0, u1, v1] = t.cell;
+      const xs = [-w, w, w, -w], ys = [0, 0, h, h], us = [u0, u1, u1, u0], vs = [v0, v0, v1, v1];
+      for (let c = 0; c < 4; c++) {
+        const v = k * 4 + c;
+        pos[v * 3] = t.x; pos[v * 3 + 1] = y; pos[v * 3 + 2] = t.z; nor[v * 3 + 1] = 1;
+        corner[v * 2] = xs[c]; corner[v * 2 + 1] = ys[c]; uv[v * 2] = us[c]; uv[v * 2 + 1] = vs[c];
+        sway[v] = c >= 2 ? t.sway : 0;
       }
+      idx.set([k * 4, k * 4 + 1, k * 4 + 2, k * 4, k * 4 + 2, k * 4 + 3], k * 6);
     }
-    // reeds along river banks and pond shores
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (this.world.surface(tx, tz) !== Surface.Grass || this.blocked?.(tx, tz)) continue;
-      DIRS.forEach(([dx, dz], d) => {
-        if (!this.world.isWater(tx + dx, tz + dz) || this.world.level(tx + dx, tz + dz) !== this.world.level(tx, tz)) return;
-        for (let k = 0; k < 2 * SPRITE_COUNT; k++) {
-          if (hash3(tx, tz, d * 3 + k, 41) < (this.buried ? 0.85 : 0.45)) continue; // about one reed clump per bank side (few in winter)
-          const t = 0.15 + hash3(tx, tz, d * 3 + k, 42) * 0.7, inset = 0.08 + hash3(tx, tz, d * 3 + k, 43) * 0.12;
-          const x = tx - HALF + (dx ? (dx > 0 ? 1 - inset : inset) : t), z = tz - HALF + (dz ? (dz > 0 ? 1 - inset : inset) : t);
-          this.bb.add(new THREE.Vector3(x, this.world.heightAt(x, z) - 0.02, z), SPRITE, SPRITE * 2, CELLS.reeds[k % 2], up, white, true, 1.1, { v: 0.4 + k * 0.2, reed: true });
-        }
-      });
-    }
-    this.mesh = this.bb.build(this.mat);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('aCorner', new THREE.BufferAttribute(corner, 2));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 12), 3));
+    g.setAttribute('aSway', new THREE.BufferAttribute(sway, 1));
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    this.mesh = new THREE.Mesh(g, this.mat);
+    this.mesh.frustumCulled = false; this.mesh.receiveShadow = true;
     this.parent.add(this.mesh);
     this.recolor(this.ground);
+  }
+
+  /** One tile's tufts (its own random stream, so neighbours never shift when it changes). */
+  private grow(tx: number, tz: number) {
+    const out: Tuft[] = [], W = this.world;
+    if (W.surface(tx, tz) !== Surface.Grass || this.blocked?.(tx, tz)) return out;
+    const rand = makeRng(99 + (tz * N + tx) * 977);
+    const n = Math.min(MAX_PER_TILE, Math.round(this.params.perTile * SPRITE_COUNT * this.weight(tx, tz) + hash3(tx, tz, 0, 7)));
+    for (let k = 0; k < n; k++) {
+      const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
+      const tall = rand() < this.params.tallShare && !W.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
+      if (W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE || (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
+      out.push({ x, z, tall, v, sway: tall ? 1.4 : 1, cell: tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)] });
+    }
+    // reeds along river banks and pond shores
+    DIRS.forEach(([dx, dz], d) => {
+      if (!W.isWater(tx + dx, tz + dz)) return;
+      for (let k = 0; k < 2 * SPRITE_COUNT; k++) {
+        if (hash3(tx, tz, d * 3 + k, 41) < (this.buried ? 0.85 : 0.45)) continue; // about one reed clump per bank side (few in winter)
+        const t = 0.15 + hash3(tx, tz, d * 3 + k, 42) * 0.7, inset = 0.08 + hash3(tx, tz, d * 3 + k, 43) * 0.12;
+        const x = tx - HALF + (dx ? (dx > 0 ? 1 - inset : inset) : t), z = tz - HALF + (dz ? (dz > 0 ? 1 - inset : inset) : t);
+        if (W.wetAt(x, z) > 0.62) continue; // reeds stand in the shallows, not out in open water
+        out.push({ x, z, tall: true, v: 0.4 + k * 0.2, reed: true, sway: 1.1, cell: CELLS.reeds[k % 2] });
+      }
+    });
+    return out;
   }
 
   /** The ground moved inside `area` ([x0, z0, x1, z1]): slide the tufts there onto it (no rebuild). */
@@ -101,9 +132,11 @@ export class Grass {
     if (!this.mesh) return;
     if (this.buried !== wasBuried) { this.build(); return; }
     const g = new THREE.Color(ground), reed = new THREE.Color(ground).lerp(STRAW, snow);
-    this.bb.recolor(this.mesh, (m, c) => {
-      const tone = this.params.bladeTone + m.v * 0.12 + (m.v > 0.85 ? 0.3 : 0);
-      c.copy(m.reed ? reed : g).multiplyScalar(tone);
+    const col = this.mesh.geometry.attributes.color as THREE.BufferAttribute, a = col.array as Float32Array, c = new THREE.Color();
+    this.quads.forEach((m, k) => {
+      c.copy(m.reed ? reed : g).multiplyScalar(this.params.bladeTone + m.v * 0.12 + (m.v > 0.85 ? 0.3 : 0));
+      for (let v = k * 4; v < k * 4 + 4; v++) { a[v * 3] = c.r; a[v * 3 + 1] = c.g; a[v * 3 + 2] = c.b; }
     });
+    col.needsUpdate = true;
   }
 }

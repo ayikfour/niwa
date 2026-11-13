@@ -154,8 +154,8 @@ const bbBody = (type: string) => `
   transformed.xz += vec2(sin(uTime * 1.7 + position.x * 0.9 + position.z * 0.7), cos(uTime * 1.3 + position.z)) * 0.045 * aSway * uSway;`;
 
 // water: colour bands by distance to the shore, ripples drifting with the flow, shore foam, sparkles (from the lab)
-const WATER_VHEAD = 'attribute float aShore;\nattribute vec2 aFlow;\nvarying float vShore;\nvarying vec2 vFlow;\n';
-const WATER_FHEAD = `varying float vShore; varying vec2 vFlow;
+const WATER_VHEAD = 'attribute float aShore;\nattribute vec2 aFlow;\nattribute float aSteep;\nattribute float aFoot;\nvarying float vShore;\nvarying vec2 vFlow;\nvarying float vSteep;\nvarying float vFoot;\n';
+const WATER_FHEAD = `varying float vShore; varying vec2 vFlow; varying float vSteep; varying float vFoot;
 uniform vec3 uWaterDeep; uniform vec3 uWaterMid; uniform vec3 uWaterShallow; uniform vec3 uFoamColor;
 uniform vec2 uShoreBands; uniform float uRipples; uniform float uFoam; uniform float uFlowSpeed; uniform float uIce;
 `;
@@ -168,6 +168,20 @@ const WATER_BODY = `
   if (hash2(floor(vWPos.xz * uPPU) + floor(uTime * 2.0) * 13.1) > 0.996) wc = uFoamColor;
   float fz = 1.0 - uFoam * 0.3 + (hash2(floor(vWPos.xz * uPPU) + floor(uTime * 3.0) * 7.3) - 0.5) * 0.14;
   if (uFoam > 0.0 && vShore > fz) wc = uFoamColor;
+  // foot of a fall: the pool froths where the water lands, darker just beyond
+  if (vFoot > 0.0 && vSteep < 0.6) {
+    float fr = hash2(floor(vWPos.xz * uPPU * 0.5) + floor(uTime * 2.5) * 3.7);
+    if (fr < vFoot * 0.9) wc = uFoamColor; else if (vFoot > 0.2) wc = mix(wc, uWaterDeep, 0.35);
+  }
+  // falls: where the surface pours down steeply it turns to bright streaks running down, with foam bands
+  if (vSteep > 0.6) {
+    vec2 fd = length(vFlow) > 0.01 ? normalize(vFlow) : vec2(0.0, 1.0);
+    float col = floor(dot(vWPos.xz, vec2(-fd.y, fd.x)) * uPPU);
+    float sp = 1.1 + hash2(vec2(col, 1.0)) * 0.6;
+    float seg = hash2(vec2(col, floor((vWPos.y + uTime * sp) * uPPU / 3.0)));
+    vec3 fc = seg > 0.62 ? uFoamColor : (seg > 0.28 ? uWaterShallow * 1.2 + 0.04 : uWaterMid);
+    if (bayer4(gl_FragCoord.xy) < smoothstep(0.6, 1.0, vSteep)) wc = fc;
+  }
   if (uIce > 0.0) {
     // winter: moving water stays open (darker, cooler); ice shelves grow from the banks, wider on still
     // water, and still ponds freeze over in a few broad sheets with crack lines
@@ -253,7 +267,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.uniforms.uSnowUp = { value: clumps ? (accent ? 0.7 : 0.86) : 0.45 }; // pines (no accent): just the tier tops
     let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
     if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
-    if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow;');
+    if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow; vSteep = aSteep; vFoot = aFoot;');
     if (clumps) vs = 'uniform float uTime;\nuniform float uSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');

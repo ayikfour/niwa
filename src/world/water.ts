@@ -1,11 +1,7 @@
 import * as THREE from 'three';
 import { NOISE, toonMat, U } from '../render/shared';
-import { DEPTH, DIRS, HALF, N, World } from './world';
+import { DEPTH, DIRS, GN, HALF, K2, N, World } from './world';
 
-const SUB = 4;
-/** How far from a bank the water reaches its deepest colour. */
-const SHORE = 0.5;
-const STILL = [0.14, 0.06];
 
 /**
  * Waterfall sheets: columns of falling streaks, foam lip at the top; rim falls dissolve into the void.
@@ -22,7 +18,7 @@ const fallMat = new THREE.ShaderMaterial({
     uniform float uTime; uniform float uPPU; uniform vec3 uDeep; uniform vec3 uMid; uniform vec3 uLight; uniform vec3 uFoam; uniform float uIce; uniform vec3 uTint;
     void main(){
       float col = floor(vAlong * uPPU);
-      float sp = 2.4 + hash2(vec2(col, 1.0)) * 1.4;
+      float sp = 1.1 + hash2(vec2(col, 1.0)) * 0.6;
       float seg = hash2(vec2(col, floor((vW.y + uTime * sp) * uPPU / 3.0)));
       vec3 c = seg > 0.72 ? uLight : (seg < 0.22 ? uDeep : uMid);
       if (min(vEdge.x, vEdge.y) < 1.5 / uPPU) c = uDeep; // dark lip only at a sheet's free ends
@@ -64,43 +60,57 @@ export class Water {
     if (falls) this.group.add(falls);
   }
 
+  /**
+   * The water surface: a grid over every tile the water reaches, at the solved surface height (flat ponds,
+   * sloping streams, steep falls). It reaches a little past the shore; the ground hides what lies above it, so
+   * the shoreline is wherever water meets land. Depth (to the carved bed) drives shallow and foam colours.
+   */
   private buildSurface() {
-    const W = this.world, pos: number[] = [], shore: number[] = [], flow: number[] = [], idx: number[] = [];
+    const W = this.world, pos: number[] = [], shore: number[] = [], flow: number[] = [], steep: number[] = [], foot: number[] = [], idx: number[] = [];
+    const S = W.ws, G = W.G, M = W.wmask;
+    /** Surface steepness at a sample (rise per unit), 0 where undefined. */
+    const steepAt = (gx: number, gz: number) => {
+      const nx = Math.min(GN - 1, gx + 1), px = Math.max(0, gx - 1), nz = Math.min(GN - 1, gz + 1), pz = Math.max(0, gz - 1);
+      const sx = S[gz * GN + nx] - S[gz * GN + px], sz = S[nz * GN + gx] - S[pz * GN + gx];
+      return Number.isNaN(sx + sz) ? 0 : Math.hypot(sx, sz) * K2 / 2;
+    };
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!W.isWater(tx, tz)) continue;
-      const y = W.waterY(tx, tz), f = W.flowOf(tx, tz), fv = f >= 0 ? DIRS[f] : STILL;
-      // A side is open when water continues there (or the river pours off the island).
-      const open = (dx: number, dz: number) => {
-        const nx = tx + dx, nz = tz + dz;
-        return W.isWater(nx, nz) || W.spills(tx, tz, DIRS.findIndex(([a, b]) => a === dx && b === dz));
-      };
-      const oxp = open(1, 0), oxn = open(-1, 0), ozp = open(0, 1), ozn = open(0, -1);
-      const base = pos.length / 3;
-      for (let j = 0; j <= SUB; j++) for (let i = 0; i <= SUB; i++) {
-        const u = i / SUB, v = j / SUB;
-        let d = 9;
-        if (!oxp) d = Math.min(d, 1 - u); if (!oxn) d = Math.min(d, u);
-        if (!ozp) d = Math.min(d, 1 - v); if (!ozn) d = Math.min(d, v);
-        // inner corners: both sides open but the diagonal is land
-        for (const [cx, cz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-          if (open(cx, 0) && open(0, cz) && !W.isWater(tx + cx, tz + cz) && W.inBounds(tx + cx, tz + cz))
-            d = Math.min(d, Math.hypot(cx > 0 ? 1 - u : u, cz > 0 ? 1 - v : v));
+      let any = false;
+      for (let j = 0; j <= K2 && !any; j += 2) for (let i = 0; i <= K2; i += 2) if (M[(tz * K2 + j) * GN + tx * K2 + i] > 0.02 && !Number.isNaN(S[(tz * K2 + j) * GN + tx * K2 + i])) { any = true; break; }
+      if (!any) continue;
+      const map: number[] = [];
+      for (let j = 0; j <= K2; j++) for (let i = 0; i <= K2; i++) {
+        const gx = tx * K2 + i, gz = tz * K2 + j, si = gz * GN + gx, y = S[si];
+        if (Number.isNaN(y)) { map.push(-1); continue; }
+        map.push(pos.length / 3);
+        pos.push(gx / K2 - HALF, y, gz / K2 - HALF);
+        shore.push(1 - Math.min(1, Math.max(0, (y - G[si]) / 0.3)));
+        flow.push(W.wfx[si], W.wfz[si]);
+        const st = steepAt(gx, gz);
+        steep.push(st);
+        // the foot of a fall: calm water within a few samples below a steep stretch froths
+        let f = 0;
+        if (st < 0.6) for (let dz = -3; dz <= 3; dz++) for (let dx = -3; dx <= 3; dx++) {
+          const qx = gx + dx, qz = gz + dz;
+          if (qx < 0 || qz < 0 || qx >= GN || qz >= GN || Number.isNaN(S[qz * GN + qx]) || S[qz * GN + qx] < y + 0.3) continue;
+          if (steepAt(qx, qz) > 0.6) f = Math.max(f, 1 - Math.hypot(dx, dz) / 4);
         }
-        pos.push(tx - HALF + u, y, tz - HALF + v);
-        shore.push(1 - Math.min(1, d / SHORE));
-        flow.push(fv[0], fv[1]);
+        foot.push(f);
       }
-      for (let j = 0; j < SUB; j++) for (let i = 0; i < SUB; i++) {
-        const a = base + j * (SUB + 1) + i, b = a + 1, c = a + SUB + 1, e = c + 1;
-        idx.push(a, c, b, b, c, e);
+      for (let j = 0; j < K2; j++) for (let i = 0; i < K2; i++) {
+        const a = map[j * (K2 + 1) + i], b = map[j * (K2 + 1) + i + 1], c = map[(j + 1) * (K2 + 1) + i], d = map[(j + 1) * (K2 + 1) + i + 1];
+        if (a < 0 || b < 0 || c < 0 || d < 0) continue;
+        idx.push(a, c, b, b, c, d);
       }
     }
-    if (!pos.length) return null;
+    if (!idx.length) return null;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     g.setAttribute('aShore', new THREE.Float32BufferAttribute(shore, 1));
     g.setAttribute('aFlow', new THREE.Float32BufferAttribute(flow, 2));
+    g.setAttribute('aSteep', new THREE.Float32BufferAttribute(steep, 1));
+    g.setAttribute('aFoot', new THREE.Float32BufferAttribute(foot, 1));
     g.setIndex(idx);
     const m = new THREE.Mesh(g, this.mat);
     m.receiveShadow = true;
@@ -114,8 +124,11 @@ export class Water {
     const groups = new Map<string, Fall[]>();
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) for (let d = 0; d < 4; d++) {
       if (!W.spills(tx, tz, d)) continue;
-      const [dx, dz] = DIRS[d], nx = tx + dx, nz = tz + dz, top = W.waterY(tx, tz), rim = !W.inBounds(nx, nz);
-      const bottom = rim ? -DEPTH - 2.6 : W.isWater(nx, nz) ? W.waterY(nx, nz) - 0.04 : W.topY(nx, nz);
+      // only falls off the island's rim hang as sheets; falls inside the island are steep stretches of surface
+      const [dx, dz] = DIRS[d], nx = tx + dx, nz = tz + dz, rim = !W.inBounds(nx, nz);
+      const ex = tx - HALF + 0.5 + dx * 0.5, ez = tz - HALF + 0.5 + dz * 0.5, wy = W.waterAt(ex - dx * 0.02, ez - dz * 0.02);
+      const top = Math.round((Number.isNaN(wy) ? W.heightAt(ex - dx * 0.05, ez - dz * 0.05) : wy) * 64) / 64; // rounded: neighbours share a sheet
+      const bottom = -DEPTH - 2.6;
       const f: Fall = { x: tx, z: tz, d, dx, dz, top, bottom, rim, a0: 0, a1: 1 };
       const key = `${d}:${dx ? tx : tz}:${top}`;
       (groups.get(key) ?? groups.set(key, []).get(key)!).push(f);

@@ -29,7 +29,7 @@ import { glassMat } from './objects/build';
 import { createClockPanel } from './ui/clockPanel';
 import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
-import { HALF, Surface, World } from './world/world';
+import { HALF, HN, K, N, Surface, World } from './world/world';
 
 // ---------- renderer ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -84,7 +84,7 @@ const snowMap = new SnowMap();
 U.uSnowMap.value = snowMap.texture; U.uSnowMapOn.value = 1;
 let snowDirty = true;
 
-/** Rebuild everything drawn from the land after an edit, undo or reset. */
+/** Rebuild everything drawn from the land (a reset, a loaded island, a changed look). */
 function refreshWorld() {
   worldDirty = false; grassDirty = false; waterTiles = -1;
   world.solveWater();
@@ -93,6 +93,58 @@ function refreshWorld() {
   features.build();
   grass.build();
   objects.reposition();
+  ambient.placeFlies();
+  snowDirty = true;
+  drawn = landState();
+}
+
+// ---------- local refresh after an edit ----------
+/** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
+const landState = () => ({ h: world.h.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), pinned: world.pinned.slice(), hill: world.hill.slice(), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+let drawn = landState(), refreshedAt = 0;
+type Rect = [number, number, number, number];
+const grow = (r: Rect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
+const join = (a: Rect | null, b: Rect | null): Rect | null => !a ? b : !b ? a : [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+const worldBox = (r: Rect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[3] + 1 - HALF] as const;
+/** Is there water (painted or derived) on any tile of a block? */
+const waterIn = (r: Rect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r[0]; x <= r[2]; x++) if (world.isWater(x, z) || world.isPainted(x, z)) return true; return false; };
+
+function refreshEdits() {
+  worldDirty = false;
+  const was = drawn, now = landState();
+  let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
+  const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone;
+  const mark = (r: Rect | null, x: number, z: number): Rect => r ? [Math.min(r[0], x), Math.min(r[1], z), Math.max(r[2], x), Math.max(r[3], z)] : [x, z, x, z];
+  for (let t = 0; t < N * N; t++) {
+    const x = t % N, z = (t / N) | 0;
+    if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.pinned[t] !== now.pinned[t] || was.bridge[t] !== now.bridge[t]) { // a bridge shapes its banks
+      land = mark(land, x, z);
+      if (pathy(was.surf[t]) || pathy(now.surf[t]) || was.bridge[t] !== now.bridge[t]) paths = mark(paths, x, z); // paths join bridges
+    }
+    else if (was.fence[t] !== now.fence[t] || was.occ[t] !== now.occ[t]) deco = mark(deco, x, z); // grass only grows around these
+  }
+  for (let i = 0; i < HN * HN; i++) if (was.hill[i] !== now.hill[i]) { // hills (an undone sculpt stroke)
+    const gx = i % HN, gz = (i / HN) | 0;
+    land = mark(mark(land, Math.min(N - 1, Math.floor(gx / K)), Math.min(N - 1, Math.floor(gz / K))), Math.max(0, Math.ceil(gx / K) - 1), Math.max(0, Math.ceil(gz / K) - 1));
+  }
+  drawn = now;
+  let pinned = false; // a building's pad came or went: its walls change
+  for (let t = 0; t < N * N && !pinned; t++) pinned = was.pinned[t] !== now.pinned[t];
+  if (!land) {
+    if (deco) { features.build(false); grass.rebuild(grow(deco, 1)); snowDirty = true; }
+    return;
+  }
+  waterTiles = -1;
+  // ramps and path edges reach one tile out; water within reach has to re-settle
+  const r = grow(land, 1);
+  world.updatePlateau(r[0], r[1], r[2], r[3]);
+  const wet = waterIn(grow(land, 3)) ? world.resettle() : null;
+  const all = join(r, wet)!;
+  terrain.updateHeights(worldBox(all), pinned);
+  if (wet) water.build();
+  features.build(paths ? grow(paths, 1) : false); // a path's edges look at its neighbours
+  grass.rebuild(grow(all, 1));
+  objects.reposition(worldBox(grow(all, 1)));
   ambient.placeFlies();
   snowDirty = true;
 }
@@ -105,7 +157,11 @@ tools.onWorld = () => { worldDirty = true; };
 // grass tufts are re-seated in place every frame; paths and fences are re-laid (without repainting the path
 // image) a few times a second. The full rebuild runs when the stroke ends.
 let heightsAt = 0;
+/** Everything a sculpt stroke touched so far (world box), to tell whether water has to re-settle at the end. */
+const stroked = [Infinity, Infinity, -Infinity, -Infinity];
 tools.onHeights = (area) => {
+  stroked[0] = Math.min(stroked[0], area[0]); stroked[1] = Math.min(stroked[1], area[1]);
+  stroked[2] = Math.max(stroked[2], area[2]); stroked[3] = Math.max(stroked[3], area[3]);
   terrain.updateHeights(area);
   objects.reposition(area);
   grass.reseat(area);
@@ -113,7 +169,16 @@ tools.onHeights = (area) => {
   if (now - heightsAt > 120) { heightsAt = now; features.build(false); }
 };
 // and when the stroke ends: the last re-lay of paths and fences, and fireflies back over the new ground
-tools.onSculptEnd = () => { features.build(false); ambient.placeFlies(); };
+tools.onSculptEnd = () => {
+  // land moved under or beside water: it re-settles (the local refresh picks the stroke up from the hills);
+  // elsewhere the ground is already in place: re-lay paths and fences, and regrow the grass on the stroke
+  const [x0, z0] = world.tileAt(stroked[0], stroked[1]), [x1, z1] = world.tileAt(stroked[2], stroked[3]);
+  stroked[0] = stroked[1] = Infinity; stroked[2] = stroked[3] = -Infinity;
+  const r = grow([x0, z0, x1, z1], 1);
+  if (waterIn(grow(r, 2))) { worldDirty = true; return; }
+  drawn.hill.set(world.hill);
+  features.build(false); grass.rebuild(r); ambient.placeFlies();
+};
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
 let thumbs: Thumbs | null = null;
@@ -145,7 +210,7 @@ function saveNow() {
   writeSave(world, objects.records, { hour: clock.hour, day: clock.day, speed: clock.speed, playing: clock.playing, season, letChange, weather: weather.kind, autoWeather: weather.auto });
 }
 /** Save shortly after a change (edits come in bursts: a stroke, then undo, …). */
-function scheduleSave() { clearTimeout(saveTimer); saveTimer = window.setTimeout(saveNow, 800); }
+function scheduleSave() { clearTimeout(saveTimer); saveTimer = window.setTimeout(() => ('requestIdleCallback' in window ? requestIdleCallback(() => saveNow(), { timeout: 2000 }) : saveNow()), 800); } // in idle time, between frames
 addEventListener('pagehide', saveNow);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
 setInterval(saveNow, 30000); // keeps the time of day roughly where it was
@@ -287,7 +352,9 @@ function frame(now: number) {
   thumbs?.tick();
   updateSky(dt);
   tools.update();
-  if (worldDirty) refreshWorld();
+  // mid-stroke the land refreshes a few times a second (the diff gathers every tile painted in between), so
+  // a drag never rebuilds on every frame; it catches up the moment the stroke ends
+  if (worldDirty && (!tools.stroking || now - refreshedAt > 90)) { refreshedAt = now; refreshEdits(); }
   if (grassDirty) { grassDirty = false; grass.build(); }
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt);
@@ -305,4 +372,4 @@ function frame(now: number) {
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, snowMap, U, weather, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

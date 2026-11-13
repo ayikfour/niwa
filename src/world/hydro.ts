@@ -1,0 +1,264 @@
+import { DIRS, GN, HALF, K2, N, Surface, vnoise, type World } from './world';
+
+/**
+ * Water, worked out from the land (never saved: it re-settles whenever the land or the painted water changes).
+ *
+ * 1. Wet tiles: the painted ones, plus derived streams. Where painted water has lower ground beside it (a
+ *    hilltop, a pond at a plateau edge), it runs on downhill: a stream follows the steepest way down, tile by
+ *    tile, until it joins other water, pours off the island, or settles in a dip.
+ * 2. A soft wet mask over the fine grid: the wet tiles looked up through a gentle warp and softened, so the
+ *    shore wanders instead of following tile edges.
+ * 3. The surface, by priority flood from the dry land around the water: every point of a body sits at the
+ *    lowest level its water could leave by, so dips fill into flat ponds, slopes carry streams down, and a
+ *    steep stretch of surface (over a cliff) is a waterfall. Each point also learns which way it drains.
+ * 4. A shallow bed carved into the ground under the water, fading out toward the shore.
+ */
+
+/** Water surface below the surrounding land, and how deep the bed is carved (world units). */
+export const WATER_DROP = 0.12, CARVE = 0.42;
+/** Longest derived stream (tiles); how much lower a neighbour must be for water to run on to it. */
+const STREAM_MAX = 48, RUN_ON = 0.06;
+/** Shore outline: warp amplitude / frequency (tiles) and softening radius. */
+const WARP = 0.42, WARP_F = 0.85, SOFT_R = 0.38;
+
+const clamp01 = (v: number) => v < 0 ? 0 : v > 1 ? 1 : v;
+
+/** A binary min-heap of sample indices keyed by level (typed arrays, no allocation per push). */
+class Heap {
+  private k = new Float64Array(1024); private v = new Int32Array(1024); size = 0;
+  push(key: number, val: number) {
+    if (this.size === this.v.length) {
+      const k = new Float64Array(this.size * 2), v = new Int32Array(this.size * 2); k.set(this.k); v.set(this.v); this.k = k; this.v = v;
+    }
+    const k = this.k, v = this.v; let i = this.size++;
+    while (i > 0) { const p = (i - 1) >> 1; if (k[p] <= key) break; k[i] = k[p]; v[i] = v[p]; i = p; }
+    k[i] = key; v[i] = val;
+  }
+  /** Remove the smallest; its key and value are left in `key` / `val`. */
+  key = 0; val = 0;
+  pop() {
+    const k = this.k, v = this.v; this.key = k[0]; this.val = v[0];
+    const n = --this.size; if (!n) return;
+    const lk = k[n], lv = v[n]; let i = 0;
+    for (;;) {
+      const l = 2 * i + 1, r = l + 1; let m = -1, mk = lk;
+      if (l < n && k[l] < mk) { m = l; mk = k[l]; }
+      if (r < n && k[r] < mk) { m = r; mk = k[r]; }
+      if (m < 0) break;
+      k[i] = k[m]; v[i] = v[m]; i = m;
+    }
+    k[i] = lk; v[i] = lv;
+  }
+}
+
+/** Shore outline warp per sample (fixed), filled on first use. */
+let warpX: Float32Array | null = null, warpZ: Float32Array | null = null;
+function warps() {
+  if (!warpX) {
+    warpX = new Float32Array(GN * GN); warpZ = new Float32Array(GN * GN);
+    for (let gz = 0; gz < GN; gz++) for (let gx = 0; gx < GN; gx++) {
+      const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx;
+      warpX[i] = x + WARP * (vnoise(x * WARP_F, z * WARP_F, 81) * 2 - 1); warpZ[i] = z + WARP * (vnoise(x * WARP_F, z * WARP_F, 82) * 2 - 1);
+    }
+  }
+  return [warpX, warpZ!] as const;
+}
+
+/** Lowest uncarved ground in a tile (from a 3 × 3 spread of its samples). */
+function tileFloor(W: World, tx: number, tz: number) {
+  let lo = Infinity;
+  for (const j of [1, K2 / 2, K2 - 1]) for (const i of [1, K2 / 2, K2 - 1]) lo = Math.min(lo, W.G0[(tz * K2 + j) * GN + tx * K2 + i]);
+  return lo;
+}
+
+/** Scratch buffers, reused by every settle (it runs on each edit near water; no garbage per call). Made on first use (world.ts imports this module). */
+let scratch: ReturnType<typeof makeScratch> | null = null;
+const makeScratch = () => ({
+  floor: new Float32Array(N * N), body: new Int32Array(N * N), near: new Uint8Array(N * N),
+  lvl: new Float32Array(GN * GN), parent: new Int32Array(GN * GN), fx2: new Float32Array(GN * GN), fz2: new Float32Array(GN * GN),
+  qa: new Int32Array(GN * GN), qb: new Int32Array(GN * GN), heap: new Heap(),
+});
+
+export function settle(W: World) {
+  const SCR = scratch ??= makeScratch();
+  const wet = W.wet;
+  // ---------- 1. wet tiles: painted, plus streams running on downhill ----------
+  wet.fill(0);
+  const floor = SCR.floor;
+  for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    floor[tz * N + tx] = tileFloor(W, tx, tz);
+    if (W.surf[tz * N + tx] === Surface.Water) wet[tz * N + tx] = 1;
+  }
+  const free = (x: number, z: number) => W.inBounds(x, z) && !wet[z * N + x] && !W.pinned[z * N + x];
+  // each painted body runs on from one place only: the steepest way off its lowest tile that has a way down
+  const body = SCR.body.fill(-1), outlets: [number, number, number][] = [];
+  for (let i = 0; i < N * N; i++) {
+    if (wet[i] !== 1 || body[i] >= 0) continue;
+    const queue = [i]; body[i] = i;
+    let best: [number, number, number] | null = null; // [tile, neighbour x, neighbour z]
+    let bestKey = Infinity, drains = false;
+    for (let q = 0; q < queue.length; q++) {
+      const t = queue[q], tx = t % N, tz = (t / N) | 0;
+      for (const [dx, dz] of DIRS) {
+        const x = tx + dx, z = tz + dz;
+        if (!W.inBounds(x, z)) { drains = true; continue; } // reaches the rim: it pours off the island
+        const j = z * N + x;
+        if (wet[j] === 1 && body[j] < 0) { body[j] = i; queue.push(j); continue; }
+        if (free(x, z) && floor[j] <= floor[t] - RUN_ON) {
+          // lowest tile first, then the steepest drop from it
+          const key = floor[t] * 100 + (floor[j] - floor[t]);
+          if (key < bestKey) { bestKey = key; best = [t, x, z]; }
+        }
+      }
+    }
+    if (best && !drains) outlets.push(best);
+  }
+  for (const [i, x0, z0] of outlets) {
+    const tx = i % N, tz = (i / N) | 0;
+    {
+      let x = x0, z = z0;
+      // follow the steepest way down until the stream joins water, pours off the island or settles in a dip
+      let px = tx, pz = tz;
+      for (let step = 0; step < STREAM_MAX; step++) {
+        wet[z * N + x] = 2;
+        let joined = false, edge = false, bx = -1, bz = -1, best = floor[z * N + x] - 0.01;
+        for (const [ex, ez] of DIRS) {
+          const nx = x + ex, nz = z + ez;
+          if (!W.inBounds(nx, nz)) { edge = true; continue; }
+          if ((nx !== px || nz !== pz) && wet[nz * N + nx] && floor[nz * N + nx] <= floor[z * N + x] + 0.02) joined = true;
+          if (free(nx, nz) && floor[nz * N + nx] < best) { best = floor[nz * N + nx]; bx = nx; bz = nz; }
+        }
+        if (joined || edge || bx < 0) break;
+        px = x; pz = z; x = bx; z = bz;
+      }
+    }
+  }
+
+  // ---------- 2. soft wet mask ----------
+  const M = W.wmask, ring = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * SOFT_R, Math.sin(k * Math.PI / 4) * SOFT_R]);
+  const wetAt = (px: number, pz: number) => {
+    const tx = Math.floor(px + HALF), tz = Math.floor(pz + HALF);
+    return W.inBounds(tx, tz) ? (wet[tz * N + tx] ? 1 : 0) : (wet[Math.max(0, Math.min(N - 1, tz)) * N + Math.max(0, Math.min(N - 1, tx))] ? 1 : 0);
+  };
+  // tiles within reach of the warp + softening of a wet tile (under a tile and a half): only there can the mask be non-zero
+  const near = SCR.near.fill(0), [WX, WZ] = warps();
+  for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    if (!wet[tz * N + tx]) continue;
+    for (let z = Math.max(0, tz - 1); z <= Math.min(N - 1, tz + 2); z++) for (let x = Math.max(0, tx - 1); x <= Math.min(N - 1, tx + 2); x++) near[z * N + x] = 1;
+  }
+  for (let gz = 0; gz < GN; gz++) for (let gx = 0; gx < GN; gx++) {
+    const i = gz * GN + gx;
+    if (!near[Math.min(N - 1, (gz / K2) | 0) * N + Math.min(N - 1, (gx / K2) | 0)]) { M[i] = 0; continue; }
+    const wx = WX[i], wz = WZ[i];
+    let sum = wetAt(wx, wz);
+    for (const [ox, oz] of ring) sum += wetAt(wx + ox, wz + oz);
+    M[i] = sum / 9;
+  }
+  // bridge abutments: where a bridge meets its bank, the bank stays dry right up to the tile edge (and pokes a
+  // little under the deck end), so the wandering shore never opens a gap between the deck and the land
+  for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    const t = tz * N + tx;
+    if (!W.bridge[t] || !wet[t]) continue;
+    for (const [dx, dz] of DIRS) {
+      const nx = tx + dx, nz = tz + dz;
+      if (!W.inBounds(nx, nz) || wet[nz * N + nx] || W.level(nx, nz) !== W.level(tx, tz)) continue;
+      // the shared edge's midpoint, in samples
+      const ex = (tx + 0.5 + dx * 0.5) * K2, ez = (tz + 0.5 + dz * 0.5) * K2, R = 1.4 * K2;
+      for (let gz = Math.max(0, Math.floor(ez - R)); gz <= Math.min(GN - 1, Math.ceil(ez + R)); gz++)
+        for (let gx = Math.max(0, Math.floor(ex - R)); gx <= Math.min(GN - 1, Math.ceil(ex + R)); gx++) {
+          const ox = (gx - ex) / K2, oz = (gz - ez) / K2;
+          const along = ox * dx + oz * dz, across = Math.abs(ox * dz + oz * dx); // into the bank / sideways
+          const s = clamp01((along + 0.22) / 0.2) * clamp01((0.78 - across) / 0.3) * clamp01((1.35 - along) / 0.3);
+          if (s > 0) M[gz * GN + gx] *= 1 - s;
+        }
+    }
+  }
+
+  // ---------- 3. surface by priority flood ----------
+  const G0 = W.G0, S = W.ws, FX = W.wfx, FZ = W.wfz, core = (i: number) => M[i] >= 0.5;
+  S.fill(NaN); FX.fill(0); FZ.fill(0);
+  const lvl = SCR.lvl.fill(NaN), parent = SCR.parent.fill(-1), heap = SCR.heap;
+  const nb = (i: number, out: number[]) => {
+    out.length = 0; const gx = i % GN, gz = (i / GN) | 0;
+    if (gx > 0) out.push(i - 1); if (gx < GN - 1) out.push(i + 1); if (gz > 0) out.push(i - GN); if (gz < GN - 1) out.push(i + GN);
+    return out;
+  };
+  const tmp: number[] = [];
+  for (let i = 0; i < GN * GN; i++) {
+    if (!core(i)) continue;
+    const gx = i % GN, gz = (i / GN) | 0;
+    // water at the island's edge pours off: it can drain to nothing
+    if (gx === 0 || gz === 0 || gx === GN - 1 || gz === GN - 1) { lvl[i] = G0[i]; heap.push(-Infinity, i); continue; }
+    for (const j of nb(i, tmp)) if (!core(j) && Number.isNaN(lvl[j])) { lvl[j] = G0[j]; heap.push(G0[j], j); }
+  }
+  while (heap.size) {
+    heap.pop();
+    const l = heap.key, i = heap.val;
+    for (const j of nb(i, tmp)) {
+      if (!core(j) || !Number.isNaN(lvl[j])) continue;
+      lvl[j] = Math.max(G0[j], Number.isFinite(l) ? l : G0[j]);
+      parent[j] = i;
+      heap.push(lvl[j], j);
+    }
+  }
+  for (let i = 0; i < GN * GN; i++) {
+    if (!core(i)) continue;
+    if (Number.isNaN(lvl[i])) lvl[i] = G0[i];
+    S[i] = lvl[i] - WATER_DROP;
+    const p = parent[i];
+    if (p >= 0) {
+      // drains toward its parent; faster where the surface falls
+      const dx = (p % GN) - (i % GN), dz = ((p / GN) | 0) - ((i / GN) | 0), fall = Math.max(0, lvl[i] - lvl[p]) * K2;
+      const s = Math.min(1, 0.15 + fall * 3);
+      FX[i] = dx * s; FZ[i] = dz * s;
+    }
+  }
+  // smooth the flow a little (the flood's parents are axis-aligned)
+  const fx2 = SCR.fx2, fz2 = SCR.fz2; fx2.set(FX); fz2.set(FZ);
+  for (let i = 0; i < GN * GN; i++) {
+    if (!core(i)) continue;
+    let sx = fx2[i], sz = fz2[i], n = 1;
+    for (const j of nb(i, tmp)) if (core(j)) { sx += fx2[j]; sz += fz2[j]; n++; }
+    FX[i] = sx / n; FZ[i] = sz / n;
+  }
+  // the surface reaches a little past the core (the ground hides what's above it): nearest core level
+  let front = SCR.qa, next = SCR.qb, nf = 0;
+  for (let i = 0; i < GN * GN; i++) if (core(i)) front[nf++] = i;
+  for (let step = 0; step < 6 && nf; step++) {
+    let nn = 0;
+    for (let q = 0; q < nf; q++) {
+      const i = front[q];
+      for (const j of nb(i, tmp)) {
+        if (!Number.isNaN(S[j]) || M[j] <= 0.02) continue;
+        S[j] = S[i]; FX[j] = FX[i]; FZ[j] = FZ[i]; next[nn++] = j;
+      }
+    }
+    [front, next] = [next, front]; nf = nn;
+  }
+
+  // ---------- 4. carve the bed ----------
+  const C = W.carve;
+  for (let i = 0; i < GN * GN; i++) {
+    const t = Math.min(1, Math.max(0, (M[i] - 0.22) / 0.56)); // a gentle bank, not a cut
+    C[i] = CARVE * t * t * (3 - 2 * t);
+  }
+
+  // ---------- tile summaries: flow direction and springs (the top end of a stream) ----------
+  W.flow.fill(-1); W.spring.fill(0);
+  for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    const t = tz * N + tx;
+    if (!wet[t]) continue;
+    const c = (tz * K2 + K2 / 2) * GN + tx * K2 + K2 / 2, fx = FX[c], fz = FZ[c];
+    if (Math.hypot(fx, fz) > 0.2) W.flow[t] = Math.abs(fx) > Math.abs(fz) ? (fx > 0 ? 0 : 1) : (fz > 0 ? 2 : 3);
+    // a spring: a painted tile with a single wet neighbour, which lies lower (the water leaves, nothing feeds it)
+    if (wet[t] !== 1) continue;
+    let mates = 0, higher = false;
+    for (const [dx, dz] of DIRS) {
+      const nx = tx + dx, nz = tz + dz;
+      if (!W.inBounds(nx, nz) || !wet[nz * N + nx]) continue;
+      mates++;
+      if (floor[nz * N + nx] >= floor[t] - 0.02) higher = true;
+    }
+    if (mates === 1 && !higher) W.spring[t] = 1;
+  }
+}

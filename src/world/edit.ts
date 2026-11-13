@@ -1,6 +1,6 @@
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
-import { HALF, HILL_MAX, HILL_MIN, HN, K, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
+import { HALF, HILL_MAX, HILL_MIN, HN, K, MAX_LEVEL, MIN_LEVEL, Surface, World } from './world';
 
 /** Plants that may share a tile with a fence (small enough to grow between the rails). */
 export const UNDER_FENCE: ItemId[] = ['flowers', 'tallGrass'];
@@ -49,8 +49,7 @@ export class Editor {
     const W = this.world;
     if (!W.inBounds(x, z) || this.building(x, z)) return null;
     const i = W.idx(x, z);
-    if (W.isWater(x, z)) { if (hint >= 0) W.hint[i] = hint; return null; }
-    if (W.hilly(x, z)) return null; // for now water only lies on flat plateaus (slopes come with the water rework)
+    if (W.isPainted(x, z)) { if (hint >= 0) W.hint[i] = hint; return null; }
     W.surf[i] = Surface.Water; W.hint[i] = hint; W.bridge[i] = 0; W.fence[i] = 0;
     return this.sweep(x, z);
   }
@@ -96,16 +95,11 @@ export class Editor {
   }
 
   // ---------- hills ----------
-  /**
-   * Hill samples the brushes must leave alone: under buildings (they need flat ground) and, until water
-   * learns to sit on slopes, anywhere touching water.
-   */
+  /** Hill samples the brushes must leave alone: under buildings (they need flat ground). Water re-settles. */
   private hillLocked(gx: number, gz: number) {
     const W = this.world;
-    for (let tz = Math.ceil(gz / K) - 1; tz <= Math.floor(gz / K); tz++) for (let tx = Math.ceil(gx / K) - 1; tx <= Math.floor(gx / K); tx++) {
-      if (!W.inBounds(tx, tz)) continue;
-      if (W.isWater(tx, tz) || this.building(tx, tz)) return true;
-    }
+    for (let tz = Math.ceil(gz / K) - 1; tz <= Math.floor(gz / K); tz++) for (let tx = Math.ceil(gx / K) - 1; tx <= Math.floor(gx / K); tx++)
+      if (W.inBounds(tx, tz) && this.building(tx, tz)) return true;
     return false;
   }
   /**
@@ -147,16 +141,13 @@ export class Editor {
     });
     return changed;
   }
-  /** Ease the ground under the brush toward height `y` (world units) by `rate` (0..1) at the centre. */
-  flatten(wx: number, wz: number, radius: number, y: number, rate: number) {
-    const W = this.world, H = W.hill;
+  /** Ease the hills and valleys under the brush back to the plateau's own flat ground by `rate` (0..1) at the centre. */
+  flatten(wx: number, wz: number, radius: number, rate: number) {
+    const H = this.world.hill;
     let changed = false;
-    this.brushSamples(wx, wz, radius, (i, w, gx, gz) => {
-      // the sample's own plateau: the tile it opens (its lower-right tile), clamped to the island
-      const tx = Math.min(N - 1, Math.floor(gx / K)), tz = Math.min(N - 1, Math.floor(gz / K));
-      const target = Math.max(HILL_MIN, Math.min(HILL_MAX, y - W.level(tx, tz) * LH));
-      const v = H[i] + (target - H[i]) * Math.min(1, rate * w);
-      if (Math.abs(v - H[i]) > 1e-5) { H[i] = v; changed = true; }
+    this.brushSamples(wx, wz, radius, (i, w) => {
+      const v = Math.abs(H[i]) < 1e-3 ? 0 : H[i] * (1 - Math.min(1, rate * w));
+      if (v !== H[i]) { H[i] = v; changed = true; }
     });
     return changed;
   }
@@ -170,8 +161,8 @@ export class Editor {
     if (W.fence[i]) { if (!onlyPeek) W.fence[i] = 0; return 'fence'; }
     if (W.bridge[i]) { if (!onlyPeek) W.bridge[i] = 0; return 'bridge'; }
     if (W.isPath(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'path'; }
-    if (W.isWater(x, z)) {
-      if (!onlyPeek) { W.surf[i] = Surface.Grass; W.flow[i] = -1; W.spring[i] = 0; W.hint[i] = -1; }
+    if (W.isPainted(x, z)) {
+      if (!onlyPeek) { W.surf[i] = Surface.Grass; W.hint[i] = -1; }
       return 'water';
     }
     return null;
