@@ -121,14 +121,16 @@ export function oak(rng: Rng): Model {
   const outer = new THREE.Group(), root = put(new THREE.Group(), outer);
   const T = TUNE.trees;
   root.scale.setScalar(T.scale);
-  const s = 0.6 + rng() * 0.25, th = (1.5 * s + 0.45) * T.trunk;
-  // canopy sits lower and spreads wider than the current oak: a short, sturdy trunk under a big crown
-  const c = new THREE.Vector3((rng() - 0.5) * 0.2, th * 0.72 + 0.95 * s, (rng() - 0.5) * 0.2);
-  const R = new THREE.Vector3(1.45 * s * (0.9 + rng() * 0.2), 1.1 * s * (0.9 + rng() * 0.2), 1.45 * s * (0.9 + rng() * 0.2)).multiplyScalar(1.15 * T.crown);
-  trunk(root, 0.3 * s, 0.17 * s, th * 0.72 + 0.7);
-  // two short limbs reaching into the canopy
+  // a tall, slim trunk with a flared foot under a crown held up above the rooftops (th: ground to crown base)
+  const s = 0.6 + rng() * 0.25, th = (1.1 + 0.8 * s) * T.trunk;
+  const cx = (rng() - 0.5) * 0.2, cz = (rng() - 0.5) * 0.2;
+  const R = new THREE.Vector3(1.42 * s * (0.9 + rng() * 0.2), 1.2 * s * (0.9 + rng() * 0.2), 1.42 * s * (0.9 + rng() * 0.2)).multiplyScalar(1.12 * T.crown);
+  const c = new THREE.Vector3(cx, th + R.y * 0.75, cz);
+  trunk(root, 0.24 * s, 0.14 * s, th + 0.6 * s);
+  put(new THREE.Mesh(new THREE.CylinderGeometry(0.2 * s, 0.36 * s, 0.32, 8), texMat('bark')), root, 0, 0.06, 0); // root flare
+  // two limbs fork from the top of the trunk into the crown
   for (const sgn of [1, -1]) {
-    const limb = put(new THREE.Mesh(new THREE.CylinderGeometry(0.07 * s, 0.11 * s, 0.9 * s, 6), texMat('bark')), root, sgn * 0.2 * s, th * 0.72 + 0.15, 0.05 * sgn);
+    const limb = put(new THREE.Mesh(new THREE.CylinderGeometry(0.06 * s, 0.1 * s, 0.9 * s, 6), texMat('bark')), root, sgn * 0.2 * s, th + 0.05, 0.05 * sgn);
     limb.rotation.z = -sgn * 0.6; limb.rotation.y = rng() * Math.PI;
   }
   const { geo, paint } = canopy(rng, c, R, Math.max(4, Math.round(11 * T.puffs)), 0.72 * s * T.crown);
@@ -148,8 +150,9 @@ export function bush(rng: Rng): Model {
 export function pine(rng: Rng): Model {
   const outer = new THREE.Group(), root = put(new THREE.Group(), outer);
   root.scale.setScalar(TUNE.trees.scale);
-  const s = 0.7 + rng() * 0.3, h = 3.3 * s, base = (1.05 + 0.25 * s) * TUNE.trees.trunk, cw = TUNE.trees.crown;
-  trunk(root, 0.22 * s, 0.13 * s, base + 0.5);
+  const s = 0.7 + rng() * 0.3, h = 3.3 * s, base = (1.45 + 0.35 * s) * TUNE.trees.trunk, cw = TUNE.trees.crown * 0.92;
+  trunk(root, 0.19 * s, 0.11 * s, base + 0.5);
+  put(new THREE.Mesh(new THREE.CylinderGeometry(0.17 * s, 0.3 * s, 0.28, 8), texMat('bark')), root, 0, 0.05, 0); // root flare
   const T = 4, parts: THREE.BufferGeometry[] = [], aos: number[] = [];
   for (let k = 0; k < T; k++) {
     const f = k / T, r = (1.2 - f * 0.85) * s * cw, th = (h / T) * 1.55, y0 = base - 0.1 + f * h * 0.82;
