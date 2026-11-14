@@ -79,10 +79,15 @@ let scratch: ReturnType<typeof makeScratch> | null = null;
 const makeScratch = () => ({
   floor: new Float32Array(N * N), body: new Int32Array(N * N), near: new Uint8Array(N * N),
   lvl: new Float32Array(GN * GN), parent: new Int32Array(GN * GN), fx2: new Float32Array(GN * GN), fz2: new Float32Array(GN * GN),
-  qa: new Int32Array(GN * GN), qb: new Int32Array(GN * GN), heap: new Heap(),
+  qa: new Int32Array(GN * GN), qb: new Int32Array(GN * GN), box: new Int32Array(GN * GN), heap: new Heap(),
 });
 
-export function settle(W: World) {
+/**
+ * Work out the water over the land. The sample passes only run over the block around wet tiles (and clear the
+ * block the last settle used), so their cost follows the water, not the island. Returns the block of samples
+ * that may have changed (old block ∪ new block), or null when there was and is no water.
+ */
+export function settle(W: World): [number, number, number, number] | null {
   const SCR = scratch ??= makeScratch();
   const wet = W.wet;
   // ---------- 1. wet tiles: painted, plus streams running on downhill ----------
@@ -149,9 +154,28 @@ export function settle(W: World) {
     if (!wet[tz * N + tx]) continue;
     for (let z = Math.max(0, tz - 1); z <= Math.min(N - 1, tz + 2); z++) for (let x = Math.max(0, tx - 1); x <= Math.min(N - 1, tx + 2); x++) near[z * N + x] = 1;
   }
-  for (let gz = 0; gz < GN; gz++) for (let gx = 0; gx < GN; gx++) {
-    const i = gz * GN + gx;
-    if (!near[Math.min(N - 1, (gz / K2) | 0) * N + Math.min(N - 1, (gx / K2) | 0)]) { M[i] = 0; continue; }
+  // the block of samples the water can touch, and the one the last settle used: clear that, work in this
+  let nx0 = N, nz0 = N, nx1 = -1, nz1 = -1;
+  for (let t = 0; t < N * N; t++) if (near[t]) { const x = t % N, z = (t / N) | 0; nx0 = Math.min(nx0, x); nx1 = Math.max(nx1, x); nz0 = Math.min(nz0, z); nz1 = Math.max(nz1, z); }
+  const B: [number, number, number, number] = nx1 < 0 ? [0, 0, -1, -1] : [nx0 * K2, nz0 * K2, Math.min(GN - 1, (nx1 + 1) * K2), Math.min(GN - 1, (nz1 + 1) * K2)];
+  const L = W.waterBox ?? [0, 0, GN - 1, GN - 1], S = W.ws, FX = W.wfx, FZ = W.wfz, C = W.carve, lvl = SCR.lvl, parent = SCR.parent;
+  for (let gz = L[1]; gz <= L[3]; gz++) {
+    const a = gz * GN + L[0], b = gz * GN + L[2] + 1;
+    M.fill(0, a, b); S.fill(NaN, a, b); FX.fill(0, a, b); FZ.fill(0, a, b); C.fill(0, a, b);
+  }
+  for (let gz = B[1]; gz <= B[3]; gz++) {
+    const a = gz * GN + B[0], b = gz * GN + B[2] + 1;
+    M.fill(0, a, b); S.fill(NaN, a, b); FX.fill(0, a, b); FZ.fill(0, a, b); C.fill(0, a, b); lvl.fill(NaN, a, b); parent.fill(-1, a, b);
+  }
+  const changed: [number, number, number, number] | null = L[2] < 0 && B[2] < 0 ? null
+    : L[2] < 0 ? [...B] : B[2] < 0 ? [...L] : [Math.min(L[0], B[0]), Math.min(L[1], B[1]), Math.max(L[2], B[2]), Math.max(L[3], B[3])];
+  W.waterBox = B;
+  /** Every sample index in the water's block, row by row. */
+  const box = SCR.box; let nbox = 0;
+  for (let gz = B[1]; gz <= B[3]; gz++) for (let gx = B[0]; gx <= B[2]; gx++) box[nbox++] = gz * GN + gx;
+  for (let q = 0; q < nbox; q++) {
+    const i = box[q], gx = i % GN, gz = (i / GN) | 0;
+    if (!near[Math.min(N - 1, (gz / K2) | 0) * N + Math.min(N - 1, (gx / K2) | 0)]) continue;
     const wx = WX[i], wz = WZ[i];
     let sum = wetAt(wx, wz);
     for (const [ox, oz] of ring) sum += wetAt(wx + ox, wz + oz);
@@ -178,16 +202,15 @@ export function settle(W: World) {
   }
 
   // ---------- 3. surface by priority flood ----------
-  const G0 = W.G0, S = W.ws, FX = W.wfx, FZ = W.wfz, core = (i: number) => M[i] >= 0.5;
-  S.fill(NaN); FX.fill(0); FZ.fill(0);
-  const lvl = SCR.lvl.fill(NaN), parent = SCR.parent.fill(-1), heap = SCR.heap;
+  const G0 = W.G0, core = (i: number) => M[i] >= 0.5, heap = SCR.heap;
   const nb = (i: number, out: number[]) => {
     out.length = 0; const gx = i % GN, gz = (i / GN) | 0;
     if (gx > 0) out.push(i - 1); if (gx < GN - 1) out.push(i + 1); if (gz > 0) out.push(i - GN); if (gz < GN - 1) out.push(i + GN);
     return out;
   };
   const tmp: number[] = [];
-  for (let i = 0; i < GN * GN; i++) {
+  for (let q = 0; q < nbox; q++) {
+    const i = box[q];
     if (!core(i)) continue;
     const gx = i % GN, gz = (i / GN) | 0;
     // water at the island's edge pours off: it can drain to nothing
@@ -204,7 +227,8 @@ export function settle(W: World) {
       heap.push(lvl[j], j);
     }
   }
-  for (let i = 0; i < GN * GN; i++) {
+  for (let q = 0; q < nbox; q++) {
+    const i = box[q];
     if (!core(i)) continue;
     if (Number.isNaN(lvl[i])) lvl[i] = G0[i];
     S[i] = lvl[i] - WATER_DROP;
@@ -217,8 +241,10 @@ export function settle(W: World) {
     }
   }
   // smooth the flow a little (the flood's parents are axis-aligned)
-  const fx2 = SCR.fx2, fz2 = SCR.fz2; fx2.set(FX); fz2.set(FZ);
-  for (let i = 0; i < GN * GN; i++) {
+  const fx2 = SCR.fx2, fz2 = SCR.fz2;
+  for (let q = 0; q < nbox; q++) { const i = box[q]; fx2[i] = FX[i]; fz2[i] = FZ[i]; }
+  for (let q = 0; q < nbox; q++) {
+    const i = box[q];
     if (!core(i)) continue;
     let sx = fx2[i], sz = fz2[i], n = 1;
     for (const j of nb(i, tmp)) if (core(j)) { sx += fx2[j]; sz += fz2[j]; n++; }
@@ -226,7 +252,7 @@ export function settle(W: World) {
   }
   // the surface reaches a little past the core (the ground hides what's above it): nearest core level
   let front = SCR.qa, next = SCR.qb, nf = 0;
-  for (let i = 0; i < GN * GN; i++) if (core(i)) front[nf++] = i;
+  for (let q = 0; q < nbox; q++) if (core(box[q])) front[nf++] = box[q];
   for (let step = 0; step < 6 && nf; step++) {
     let nn = 0;
     for (let q = 0; q < nf; q++) {
@@ -240,9 +266,8 @@ export function settle(W: World) {
   }
 
   // ---------- 4. carve the bed ----------
-  const C = W.carve;
-  for (let i = 0; i < GN * GN; i++) {
-    const t = Math.min(1, Math.max(0, (M[i] - 0.22) / 0.56)); // a gentle bank, not a cut
+  for (let q = 0; q < nbox; q++) {
+    const i = box[q], t = Math.min(1, Math.max(0, (M[i] - 0.22) / 0.56)); // a gentle bank, not a cut
     C[i] = CARVE * t * t * (3 - 2 * t);
   }
 
@@ -264,4 +289,5 @@ export function settle(W: World) {
     }
     if (mates === 1 && !higher) W.spring[t] = 1;
   }
+  return changed;
 }

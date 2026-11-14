@@ -51,7 +51,9 @@ const hemi = new THREE.HemisphereLight('#ffffff', '#8a8f7a', 1);
 const sun = new THREE.DirectionalLight('#ffffff', 1);
 sun.castShadow = true;
 sun.shadow.mapSize.set(4096, 4096);
-Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 26, bottom: -26, near: 0.5, far: 100 });
+// the shadow map covers the whole island (plus room for tall trees and the sun's slant)
+const SH = HALF + 10;
+Object.assign(sun.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 0.5, far: 100 + N });
 sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
 scene.add(hemi, sun, sun.target);
 
@@ -231,7 +233,7 @@ const panel = createLookPanel((t: Tuning) => {
   // thumbnails only depend on the light, colours and tilt (not zoom or drawing settings)
   const key = JSON.stringify([t.tilt, ...Object.keys(DEFAULT_LOOK).map((k) => t[k as keyof Tuning])]);
   if (key !== thumbLook) { thumbLook = key; invalidateThumbs(); }
-});
+}, () => { for (const kit of Object.values(worldPanels)) kit.resetValues(); });
 rig.onZoom = (z) => { panel.setZoom(z); };
 
 // ---------- time & seasons ----------

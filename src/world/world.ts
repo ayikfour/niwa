@@ -3,8 +3,10 @@ import { hash3 } from '../render/shared';
 import { CARVE, settle } from './hydro';
 
 /** Island size in tiles. Tile (x, z) covers world [x - HALF, x - HALF + 1] × [z - HALF, z - HALF + 1]. */
-export const N = 32;
+export const N = 48;
 export const HALF = N / 2;
+/** The starter scene was laid out on a 32-tile island; it sits centred, this many tiles in from the edge. */
+export const STARTER_AT = (N - 32) / 2;
 /** Height of one terrain step, in world units (= 12 art pixels). */
 export const LH = 0.75;
 export const MAX_LEVEL = 4;
@@ -85,6 +87,8 @@ export class World {
   readonly wfz = new Float32Array(GN * GN);
   /** How deep the bed is carved at each sample. */
   readonly carve = new Float32Array(GN * GN);
+  /** Sample block [x0, z0, x1, z1] (inclusive) the last settle wrote water into (everything outside is dry); null before the first. */
+  waterBox: [number, number, number, number] | null = null;
 
   inBounds(x: number, z: number) { return x >= 0 && z >= 0 && x < N && z < N; }
   idx(x: number, z: number) { return z * N + x; }
@@ -317,12 +321,11 @@ export class World {
   resettle(): [number, number, number, number] | null {
     const P = World.prev, oc = P.carve, om = P.wmask, os = P.ws, ow = P.wet;
     oc.set(this.carve); om.set(this.wmask); os.set(this.ws); ow.set(this.wet);
-    settle(this);
+    const sb = settle(this); // only samples in this block can have changed
     let x0 = GN, z0 = GN, x1 = -1, z1 = -1;
-    for (let i = 0; i < GN * GN; i++) {
-      const a = os[i], b = this.ws[i];
+    if (sb) for (let gz = sb[1]; gz <= sb[3]; gz++) for (let gx = sb[0]; gx <= sb[2]; gx++) {
+      const i = gz * GN + gx, a = os[i], b = this.ws[i];
       if (oc[i] === this.carve[i] && om[i] === this.wmask[i] && (a === b || (a !== a && b !== b))) continue;
-      const gx = i % GN, gz = (i / GN) | 0;
       x0 = Math.min(x0, gx); x1 = Math.max(x1, gx); z0 = Math.min(z0, gz); z1 = Math.max(z1, gz);
     }
     for (let t = 0; t < N * N; t++) {
@@ -342,9 +345,9 @@ export class World {
   static starter() {
     const w = new World();
     for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
-      const wobble = (hash3(x, z, 0, 11) - 0.5) * 1.4;
-      const dHill = Math.hypot(x - 6, z - 6) + wobble;
-      const dPlat = Math.hypot((x - 25) * 0.8, z - 5) + wobble;
+      const wobble = (hash3(x, z, 0, 11) - 0.5) * 1.4, o = STARTER_AT;
+      const dHill = Math.hypot(x - 6 - o, z - 6 - o) + wobble;
+      const dPlat = Math.hypot((x - 25 - o) * 0.8, z - 5 - o) + wobble;
       let lv = 0;
       if (dHill < 4.2) lv = 2; else if (dHill < 7.6) lv = 1;
       if (dPlat < 4.6) lv = Math.max(lv, 1);

@@ -2,7 +2,7 @@ import { ITEMS, type ItemId } from '../objects/catalog';
 import type { Rec } from './objects';
 import { SEASON_ORDER, type SeasonName } from './seasons';
 import { WEATHER_ORDER, type WeatherKind } from './weather';
-import { HN, N, World, type Snap } from './world';
+import { HN, K, N, World, type Snap } from './world';
 
 const HILL_Q = 1024;
 
@@ -13,7 +13,7 @@ const KEY = 'niwa:save', VERSION = 1;
 export interface SaveMeta { hour: number; day: number; speed: 1 | 4; playing: boolean; season: SeasonName; letChange: boolean; weather: WeatherKind; autoWeather: boolean }
 export interface Save { land: Snap; objects: Rec[]; meta: SaveMeta }
 
-// the land arrays are small (32×32 bytes each): base64 keeps the save compact
+// the land arrays are small (N×N bytes each): base64 keeps the save compact
 const LAND = ['h', 'surf', 'hint', 'bridge', 'fence'] as const;
 const b64 = (a: Int8Array | Uint8Array | Int16Array) => {
   const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
@@ -41,15 +41,24 @@ export function readSave(): Save | null {
     const d = JSON.parse(raw);
     if (d?.v !== VERSION) return null;
     const land = { flow: new Int8Array(N * N).fill(-1), spring: new Uint8Array(N * N) } as Snap;
+    // a save from a smaller island (32 tiles) is set in the middle of this one: tile arrays shift by `o`,
+    // world positions (objects) stay as they were, and the new rim around it is flat meadow
+    const hLen = unb64(d.land.h).length, sz = Math.round(Math.sqrt(hLen)), o = (N - sz) / 2;
+    if (sz * sz !== hLen || sz > N || !Number.isInteger(o)) return null;
     for (const k of LAND) {
       const bytes = unb64(d.land[k]);
-      if (bytes.length !== N * N) return null;
-      land[k] = (k === 'h' || k === 'hint' ? new Int8Array(bytes.buffer) : bytes) as never;
+      if (bytes.length !== sz * sz) return null;
+      const out = k === 'h' || k === 'hint' ? new Int8Array(N * N).fill(k === 'hint' ? -1 : 0) : new Uint8Array(N * N), src = k === 'h' || k === 'hint' ? new Int8Array(bytes.buffer) : bytes;
+      for (let z = 0; z < sz; z++) out.set(src.subarray(z * sz, (z + 1) * sz), (z + o) * N + o);
+      land[k] = out as never;
     }
     land.hill = new Float32Array(HN * HN);
     if (typeof d.land.hill === 'string') {
-      const bytes = unb64(d.land.hill);
-      if (bytes.length === HN * HN * 2) { const q = new Int16Array(bytes.buffer); for (let i = 0; i < q.length; i++) land.hill[i] = q[i] / HILL_Q; }
+      const bytes = unb64(d.land.hill), mh = sz * K + 1, oh = o * K;
+      if (bytes.length === mh * mh * 2) {
+        const q = new Int16Array(bytes.buffer);
+        for (let z = 0; z < mh; z++) for (let x = 0; x < mh; x++) land.hill[(z + oh) * HN + x + oh] = q[z * mh + x] / HILL_Q;
+      }
     } // older saves have no hills: flat
     const objects: Rec[] = [];
     (d.objects as [ItemId, number, number, number, number][]).forEach(([item, x, z, rot, seed], i) => {

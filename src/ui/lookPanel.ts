@@ -12,6 +12,7 @@ const col = (v: string) => ({ type: 'color' as const, default: v });
 
 // Folder layout mirrors the Pixzels shading lab panel. Grass, trees, wind, land and buildings: worldPanel.ts.
 const CONFIG = {
+  resetAll: act('Reset all panels to defaults'),
   presets: {
     default: act('Default light'), morning: act('Morning'), noon: act('Noon'), goldenHour: act('Golden hour'), overcast: act('Overcast'),
     calm: act('Calm palette'), warm: act('Warm palette'), vivid: act('Vivid palette'),
@@ -88,7 +89,8 @@ function nest(flat: Record<string, unknown>) {
   return out;
 }
 
-export function createLookPanel(onChange: (t: Tuning) => void) {
+/** `onResetAll` resets the other panels too (Nature, World, Buildings) when the reset button is pressed. */
+export function createLookPanel(onChange: (t: Tuning) => void, onResetAll: () => void = () => {}) {
   // a developer tool: hidden until T is pressed (the visibility is remembered)
   const host = document.createElement('div');
   host.className = 'tuning';
@@ -106,7 +108,9 @@ export function createLookPanel(onChange: (t: Tuning) => void) {
     persist: true,
     onAction: (path: string) => {
       const key = path.split('.').pop()!;
-      if (LIGHT[key]) {
+      if (key === 'resetAll') {
+        if (confirm('Reset every tuning panel (Look, Nature, World, Buildings) to its defaults? Saved versions are kept.')) { kit.resetValues(); onResetAll(); }
+      } else if (LIGHT[key]) {
         const keep = flatten(kit.getValues() as Record<string, unknown>);
         // a light preset starts from the defaults, but keeps grading and camera as they are
         const patch: Record<string, unknown> = { ...DEFAULT_LOOK, ...LIGHT[key] };
