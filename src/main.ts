@@ -1,5 +1,5 @@
 import { TUNE } from './tune';
-import { createWorldPanels } from './ui/worldPanel';
+import type { createWorldPanels as CreateWorldPanels } from './ui/worldPanel';
 import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
@@ -7,7 +7,7 @@ import { applyLook, createPost } from './render/post';
 import { U } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
-import { createLookPanel, type Tuning } from './ui/lookPanel';
+import type { Tuning } from './ui/lookPanel';
 import { createBuildMenu } from './ui/buildMenu';
 import { Thumbs } from './render/thumbs';
 import { readSave, writeSave } from './world/save';
@@ -186,7 +186,8 @@ tools.onSculptEnd = () => {
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
 let thumbs: Thumbs | null = null;
-const stats = new Stats(renderer);
+/** Performance stats: development builds only (production leaves the timing queries out too). */
+const stats = import.meta.env.DEV ? new Stats(renderer) : null;
 
 // ---------- build menu ----------
 const buildMenu = createBuildMenu({
@@ -224,7 +225,8 @@ setInterval(saveNow, 30000); // keeps the time of day roughly where it was
 let thumbTimer = 0, thumbLook = '';
 function invalidateThumbs() { clearTimeout(thumbTimer); thumbTimer = window.setTimeout(() => buildMenu.invalidate(), 300); }
 let base: Tuning = { ...DEFAULT_LOOK } as Tuning;
-const panel = createLookPanel((t: Tuning) => {
+/** Applies the Look panel's values (development builds; production keeps the defaults). */
+function applyTuning(t: Tuning) {
   base = t;
   rig.elev = THREE.MathUtils.degToRad(t.tilt);
   if (t.zoom !== rig.zoom) rig.setZoom(t.zoom);
@@ -233,8 +235,10 @@ const panel = createLookPanel((t: Tuning) => {
   // thumbnails only depend on the light, colours and tilt (not zoom or drawing settings)
   const key = JSON.stringify([t.tilt, ...Object.keys(DEFAULT_LOOK).map((k) => t[k as keyof Tuning])]);
   if (key !== thumbLook) { thumbLook = key; invalidateThumbs(); }
-}, () => { for (const kit of Object.values(worldPanels)) kit.resetValues(); });
-rig.onZoom = (z) => { panel.setZoom(z); };
+}
+/** The tuning panels (T) and DialKit: loaded only in development, so production builds leave them out entirely. */
+let panel: { toggle(): void; setZoom(z: number): void } | null = null;
+let worldPanels: ReturnType<typeof CreateWorldPanels> | null = null;
 
 // ---------- time & seasons ----------
 // ---------- weather ----------
@@ -283,7 +287,7 @@ const DAY_GLASS = new THREE.Color('#9fb4ba'), NIGHT_GLASS = new THREE.Color(TUNE
 
 // ---------- nature, world & building tuning ----------
 const TREES = new Set(['oak', 'pine', 'bush']), BUILDINGS = new Set(['cottage', 'barn', 'well']);
-const worldPanels = createWorldPanels((groups, gp) => {
+function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWorldPanels>[0]>) {
   if (groups.has('wind')) { U.uTreeSway.value = TUNE.wind.treeSway; U.uGrassSway.value = TUNE.wind.grassSway; }
   const g = grass.params;
   if (gp.perTile !== g.perTile || gp.tallShare !== g.tallShare) { Object.assign(g, gp); grass.build(); }
@@ -292,7 +296,16 @@ const worldPanels = createWorldPanels((groups, gp) => {
   else if (groups.has('paths')) features.build(true);
   if (groups.has('trees')) { objects.rebuild((i) => TREES.has(i)); invalidateThumbs(); }
   if (groups.has('buildings')) { objects.rebuild((i) => BUILDINGS.has(i)); NIGHT_GLASS.set(TUNE.buildings.windowGlow); invalidateThumbs(); }
-});
+}
+if (import.meta.env.DEV) {
+  // loaded after the rest of the game is set up (everything the callbacks touch exists by then)
+  Promise.all([import('./ui/lookPanel'), import('./ui/worldPanel')]).then(([{ createLookPanel }, { createWorldPanels }]) => {
+    panel = createLookPanel(applyTuning, () => { for (const kit of Object.values(worldPanels ?? {})) kit.resetValues(); });
+    rig.onZoom = (z) => { panel?.setZoom(z); };
+    worldPanels = createWorldPanels(applyWorldTuning);
+    Object.assign((window as unknown as { niwa: object }).niwa, { worldPanels });
+  });
+}
 /** Light the scene for the current time of day. */
 function updateSky(dt: number) {
   skyAt(base, clock.hour, sky);
@@ -326,11 +339,11 @@ addEventListener('keydown', (e) => {
     if (!tools.tool && !tools.selected && buildMenu.open) { buildMenu.setOpen(false); return; }
   }
   if (tools.key(e)) return;
-  if (e.key === '`') { hud.toggleStats(); return; }
+  if (e.key === '`' && import.meta.env.DEV) { hud.toggleStats(); return; }
   if (e.key === '?') { hud.toggleHelp(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (k === 'b') { buildMenu.setOpen(!buildMenu.open); return; }
-  if (k === 't') { panel.toggle(); return; }
+  if (k === 't' && panel) { panel.toggle(); return; }
   if (/^[1-9]$/.test(k) && buildMenu.pick(+k)) return;
   keys.add(k);
   if (k === 'p') clockPanel.togglePlay();
@@ -373,17 +386,17 @@ function frame(now: number) {
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt);
   const t1 = performance.now();
-  stats.beginRender();
+  stats?.beginRender();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   post.render(renderer);
-  stats.endRender();
+  stats?.endRender();
   const t2 = performance.now();
   if (waterTiles < 0) waterTiles = world.surf.reduce((n, s) => n + (s === Surface.Water ? 1 : 0), 0);
   const res = post.mat.uniforms.uRes.value;
-  const sum = stats.frame(now, frameMs, t1 - t0, t2 - t1, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y });
+  const sum = stats?.frame(now, frameMs, t1 - t0, t2 - t1, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y });
   if (sum) hud.setStats(sum.fps, sum.lines);
 }
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, worldPanels, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

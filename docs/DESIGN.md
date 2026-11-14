@@ -83,7 +83,7 @@ Bridges are automatic (path stroke across a river). Where a bridge meets its ban
 - **Tool hint** at the bottom centre (above the dock on narrow windows).
 - **Sky & season card** (top right): time with a sun / moon, day number, 1× / 4×, play / pause, a scrubber coloured like the day, the four seasons, "let the seasons change", the weather (clear / rain / snow) and "let the weather change".
 - **Controls card** behind a "?" button (bottom right), also on the ? key.
-- Developer extras: the tuning panel (T) and performance stats (`) are hidden by default; their visibility is remembered.
+- Developer extras, development builds only (`npm run dev`): the tuning panels (T) and performance stats (`) are hidden by default and their visibility is remembered. Production builds leave DialKit, the panels and the stats timing out entirely (the game runs on the defaults in `src/tune.ts` and `DEFAULT_LOOK`), and the controls card doesn't list their keys.
 - Tuning panels (T, DialKit), each persisted in localStorage, not in the island save:
   - **Look:** light presets, sun and shadows, light bands, edges, atmosphere, water colours, colour grading, camera, drawing.
   - **Nature:** wind (strength, gusts, tree and grass sway), trees (scale, trunk height, crown size, puffs, lumpiness; placed trees rebuild), grass (density, tall share, tone).

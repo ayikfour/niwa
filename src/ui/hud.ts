@@ -11,8 +11,8 @@ const CONTROLS: [string, string][] = [
   ['⌘Z / ⇧⌘Z', 'Undo / redo'],
   ['Esc', 'Done / deselect'],
   ['P', 'Pause or play time'],
-  ['`', 'Performance stats'],
-  ['T', 'Tuning panels (look, nature, world, buildings)'],
+  // developer tools: only in development builds
+  ...(import.meta.env.DEV ? [['`', 'Performance stats'], ['T', 'Tuning panels (look, nature, world, buildings)']] as [string, string][] : []),
 ];
 
 /**
@@ -44,7 +44,7 @@ export function createHud() {
   addEventListener('pointerdown', (e) => { if (!help.contains(e.target as Node)) setHelp(false); });
 
   let showStats = false;
-  try { showStats = localStorage.getItem('niwa:stats') === '1'; } catch { /* storage unavailable */ }
+  try { showStats = import.meta.env.DEV && localStorage.getItem('niwa:stats') === '1'; } catch { /* storage unavailable */ }
   perf.hidden = !showStats;
 
   return {
@@ -55,6 +55,7 @@ export function createHud() {
       stats.textContent = lines.join('\n');
     },
     toggleStats() {
+      if (!import.meta.env.DEV) return;
       showStats = !showStats; perf.hidden = !showStats;
       try { localStorage.setItem('niwa:stats', showStats ? '1' : '0'); } catch { /* ignore */ }
     },

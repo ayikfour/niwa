@@ -21,6 +21,18 @@
         "poc"
       ],
       "port": 5178
+    },
+    {
+      "name": "niwa-prod",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "preview",
+        "--port",
+        "5181",
+        "--strictPort"
+      ],
+      "port": 5181
     }
   ]
 }
