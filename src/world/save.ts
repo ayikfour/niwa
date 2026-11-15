@@ -14,7 +14,7 @@ export interface SaveMeta { hour: number; day: number; speed: 1 | 4; playing: bo
 export interface Save { land: Snap; objects: Rec[]; meta: SaveMeta }
 
 // the land arrays are small (N×N bytes each): base64 keeps the save compact
-const LAND = ['h', 'surf', 'hint', 'bridge', 'fence'] as const;
+const LAND = ['h', 'land', 'surf', 'hint', 'bridge', 'fence'] as const;
 const b64 = (a: Int8Array | Uint8Array | Int16Array) => {
   const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
   let out = '';
@@ -40,15 +40,16 @@ export function readSave(): Save | null {
     if (!raw) return null;
     const d = JSON.parse(raw);
     if (d?.v !== VERSION) return null;
-    const land = { flow: new Int8Array(N * N).fill(-1), spring: new Uint8Array(N * N) } as Snap;
+    const land = { flow: new Int8Array(N * N).fill(-1) } as Snap;
     // a save from a smaller island (32 tiles) is set in the middle of this one: tile arrays shift by `o`,
     // world positions (objects) stay as they were, and the new rim around it is flat meadow
     const hLen = unb64(d.land.h).length, sz = Math.round(Math.sqrt(hLen)), o = (N - sz) / 2;
     if (sz * sz !== hLen || sz > N || !Number.isInteger(o)) return null;
     for (const k of LAND) {
+      if (k === 'land' && typeof d.land.land !== 'string') { land.land = new Uint8Array(N * N).fill(1); continue; }
       const bytes = unb64(d.land[k]);
       if (bytes.length !== sz * sz) return null;
-      const out = k === 'h' || k === 'hint' ? new Int8Array(N * N).fill(k === 'hint' ? -1 : 0) : new Uint8Array(N * N), src = k === 'h' || k === 'hint' ? new Int8Array(bytes.buffer) : bytes;
+      const out = k === 'h' || k === 'hint' ? new Int8Array(N * N).fill(k === 'hint' ? -1 : 0) : new Uint8Array(N * N).fill(k === 'land' ? 1 : 0), src = k === 'h' || k === 'hint' ? new Int8Array(bytes.buffer) : bytes;
       for (let z = 0; z < sz; z++) out.set(src.subarray(z * sz, (z + 1) * sz), (z + o) * N + o);
       land[k] = out as never;
     }

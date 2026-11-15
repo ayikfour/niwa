@@ -77,13 +77,14 @@ export class Water {
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       let any = false;
       for (let j = 0; j <= K2 && !any; j += 2) for (let i = 0; i <= K2; i += 2) if (M[(tz * K2 + j) * GN + tx * K2 + i] > 0.02 && !Number.isNaN(S[(tz * K2 + j) * GN + tx * K2 + i])) { any = true; break; }
-      if (!any) continue;
+      if (!any || !W.hasLand(tx, tz)) continue;
       const map: number[] = [];
       for (let j = 0; j <= K2; j++) for (let i = 0; i <= K2; i++) {
         const gx = tx * K2 + i, gz = tz * K2 + j, si = gz * GN + gx, y = S[si];
         if (Number.isNaN(y)) { map.push(-1); continue; }
         map.push(pos.length / 3);
-        pos.push(gx / K2 - HALF, y, gz / K2 - HALF);
+        const [x, z] = W.edgePoint(gx / K2 - HALF, gz / K2 - HALF);
+        pos.push(x, y, z);
         shore.push(1 - Math.min(1, Math.max(0, (y - G[si]) / 0.3)));
         flow.push(W.wfx[si], W.wfz[si]);
         const st = steepAt(gx, gz);
@@ -120,17 +121,18 @@ export class Water {
   private buildFalls() {
     const W = this.world;
     this.falls = [];
-    // every face water pours over, grouped by the line it hangs on and its height
+    // Every face water pours over, grouped by the line it hangs on. The water level is sampled
+    // along the whole lip below; splitting on a tile's centre height opens seams between falls.
     const groups = new Map<string, Fall[]>();
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) for (let d = 0; d < 4; d++) {
       if (!W.spills(tx, tz, d)) continue;
       // only falls off the island's rim hang as sheets; falls inside the island are steep stretches of surface
-      const [dx, dz] = DIRS[d], nx = tx + dx, nz = tz + dz, rim = !W.inBounds(nx, nz);
+      const [dx, dz] = DIRS[d], nx = tx + dx, nz = tz + dz, rim = !W.hasLand(nx, nz);
       const ex = tx - HALF + 0.5 + dx * 0.5, ez = tz - HALF + 0.5 + dz * 0.5, wy = W.waterAt(ex - dx * 0.02, ez - dz * 0.02);
       const top = Math.round((Number.isNaN(wy) ? W.heightAt(ex - dx * 0.05, ez - dz * 0.05) : wy) * 64) / 64; // rounded: neighbours share a sheet
       const bottom = -DEPTH - 2.6;
       const f: Fall = { x: tx, z: tz, d, dx, dz, top, bottom, rim, a0: 0, a1: 1 };
-      const key = `${d}:${dx ? tx : tz}:${top}`;
+      const key = `${d}:${dx ? tx : tz}`;
       (groups.get(key) ?? groups.set(key, []).get(key)!).push(f);
     }
     const pos: number[] = [], along: number[] = [], tops: number[] = [], edge: number[] = [], rim: number[] = [], idx: number[] = [];
@@ -150,14 +152,28 @@ export class Water {
           fl.a0 = t0; fl.a1 = t1;
           this.falls.push(fl);
           // the sheet hangs just past the tile edge the water pours over
-          const line = (fl.dx ? fl.x : fl.z) - HALF + 0.5 + (fl.dx || fl.dz) * (0.5 + OUT);
+          const line = (fl.dx ? fl.x : fl.z) - HALF + 0.5 + (fl.dx || fl.dz) * 0.5;
           const b = pos.length / 3;
-          for (const [t, y] of [[t0, fl.top], [t1, fl.top], [t0, fl.bottom], [t1, fl.bottom]]) {
-            if (fl.dx) pos.push(line, y, t); else pos.push(t, y, line);
-            along.push(t); tops.push(fl.top); rim.push(fl.rim ? 1 : 0);
-            edge.push(c0 ? 99 : t - lo, c1 ? 99 : hi - t);
+          for (let j = 0; j <= K2; j++) {
+            const t = t0 + (t1 - t0) * j / K2;
+            const [ex, ez] = W.edgePoint(fl.dx ? line : t, fl.dx ? t : line);
+            const waterY = W.waterAt((fl.dx ? line : t) - fl.dx * 0.02, (fl.dx ? t : line) - fl.dz * 0.02);
+            const topAt = (Number.isFinite(waterY) ? waterY : fl.top) + 0.025;
+            // Bring the falling curtain in front of the rock face as it descends. Its first
+            // row still meets the water surface at the actual, varying lip height.
+            for (const [y, out] of [[topAt, OUT], [topAt - 0.38, 0.27], [fl.bottom, 0.55]]) {
+              pos.push(ex + fl.dx * out, y, ez + fl.dz * out);
+              along.push(t); tops.push(topAt); rim.push(fl.rim ? 1 : 0);
+              edge.push(c0 ? 99 : t - lo, c1 ? 99 : hi - t);
+            }
           }
-          idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
+          for (let j = 0; j < K2; j++) {
+            const a = b + j * 3;
+            for (let band = 0; band < 2; band++) {
+              const q = a + band;
+              idx.push(q, q + 1, q + 3, q + 3, q + 1, q + 4);
+            }
+          }
         }
         s = e + 1;
       }

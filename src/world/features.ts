@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, PPU, toonMat } from '../render/shared';
 import { boxGeo, colMat, texMat } from '../render/textures';
-import { DIRS, HALF, K, N, Surface, World } from './world';
+import { DIRS, HALF, K, LH, N, Surface, World } from './world';
 
 // ---------- path painting ----------
 // One texel per art pixel; noise scales and edge widths are in 16-px units times S, so paths keep the same
@@ -48,7 +48,7 @@ function ribbonOf(W: World, tx: number, tz: number): Ribbon {
   const cx = (tx + 0.5) * P, cz = (tz + 0.5) * P, h = P / 2;
   const isBridge = (x: number, z: number) => W.inBounds(x, z) && W.bridge[W.idx(x, z)] > 0;
   // a neighbour counts as path if it's path (or a bridge) on the same level
-  // (or straight across a one-level step: the two tiles form a ramp)
+  // (or across a level change where the two tiles form stairs)
   const joinsFrom = (fx: number, fz: number, x: number, z: number) =>
     W.inBounds(x, z) && (W.isPath(x, z) || isBridge(x, z)) &&
     (W.level(x, z) === W.level(fx, fz) || (Math.abs(x - fx) + Math.abs(z - fz) === 1 && W.ramp(fx, fz, x, z)));
@@ -190,7 +190,7 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
   layer.tex.needsUpdate = true;
 }
 
-/** Collects boxes per material and merges them into one mesh each (fences, bridges, spring stones). */
+/** Collects boxes per material and merges them into one mesh each. */
 class Batch {
   private parts = new Map<THREE.Material, THREE.BufferGeometry[]>();
   box(mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, rotY = 0, rotX = 0) {
@@ -210,7 +210,7 @@ class Batch {
   }
 }
 
-/** Paths, bridges, fences and river springs — everything drawn from the world grid itself. */
+/** Paths, bridges and fences drawn from the world grid. */
 export class Features {
   readonly group = new THREE.Group();
 
@@ -230,9 +230,9 @@ export class Features {
     const paths = this.buildPaths();
     if (paths) this.group.add(paths);
     const b = new Batch();
+    this.buildStairs(b);
     this.buildBridges(b);
     this.buildFences(b);
-    this.buildSprings(b);
     b.into(this.group);
   }
 
@@ -245,7 +245,7 @@ export class Features {
     const W = this.world, pos: number[] = [], uv: number[] = [], idx: number[] = [];
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.isPath(tx, tz)) continue;
-      // a K × K grid per tile, draped over the hills (heights from this tile's own plateau, so a path
+      // a K × K grid per tile, draped over the ground (heights from this tile's own plateau, so a path
       // at a cliff edge never borrows the neighbour's level)
       const x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;
       for (let j = 0; j <= K; j++) for (let i = 0; i <= K; i++) {
@@ -267,6 +267,45 @@ export class Features {
     const m = new THREE.Mesh(g, this.paths.mat);
     m.receiveShadow = true;
     return m;
+  }
+
+  /** Exposed treads and risers over each connected level change. */
+  private buildStairs(b: Batch) {
+    const W = this.world, stone = texMat('stone', '#a8a89d'), earth = colMat('#70563e');
+    type Edge = { tx: number; tz: number; dx: number; dz: number; hi: number; lo: number; type: number; lane: number };
+    const groups = new Map<string, Edge[]>();
+    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+      if (!W.isPath(tx, tz)) continue;
+      for (const [dx, dz] of DIRS) {
+        const nx = tx + dx, nz = tz + dz;
+        if (!W.isPath(nx, nz) || W.level(nx, nz) >= W.level(tx, tz)) continue;
+        const hi = W.level(tx, tz), lo = W.level(nx, nz);
+        const type = W.surface(tx, tz) * 4 + W.surface(nx, nz);
+        const key = `${dx}:${dz}:${dx ? tx : tz}:${hi}:${lo}:${type}`;
+        (groups.get(key) ?? groups.set(key, []).get(key)!).push({ tx, tz, dx, dz, hi, lo, type, lane: dx ? tz : tx });
+      }
+    }
+    for (const edges of groups.values()) {
+      edges.sort((a, b) => a.lane - b.lane);
+      for (let start = 0; start < edges.length;) {
+        let end = start;
+        while (end + 1 < edges.length && edges[end + 1].lane === edges[end].lane + 1) end++;
+        const e = edges[start], drop = e.hi - e.lo, steps = 4 * drop;
+        const run = Math.min(2, Math.max(1, drop * 0.75 + 0.25));
+        const width = end - start + 1 - 0.12;
+        const laneCenter = (edges[start].lane + edges[end].lane) / 2 + 0.5 - HALF;
+        const boundary = (e.dx ? e.tx : e.tz) + 0.5 - HALF + (e.dx || e.dz) * 0.5;
+        const mat = Math.floor(e.type / 4) === Surface.Stone || e.type % 4 === Surface.Stone ? stone : earth;
+        for (let i = 0; i < steps; i++) {
+          const t = (i + 0.5) / steps, rise = LH / 4;
+          const y = e.hi * LH - i * rise + 0.025, len = run / steps + 0.012;
+          const along = boundary + (t - 0.5) * run * (e.dx || e.dz);
+          b.box(mat, e.dx ? len : width, rise + 0.045, e.dz ? len : width,
+            e.dx ? along : laneCenter, y - (rise + 0.045) / 2, e.dz ? along : laneCenter);
+        }
+        start = end + 1;
+      }
+    }
   }
 
   /** A low arched span across one straight run, with a planked deck and two curved rails. */
@@ -389,20 +428,4 @@ export class Features {
     }
   }
 
-  /** A ring of mossy stones where a river rises. */
-  private buildSprings(b: Batch) {
-    const W = this.world, mats = [colMat('#8f8a80'), colMat('#7d8a6a')];
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!W.spring[W.idx(tx, tz)] || !W.isWater(tx, tz)) continue;
-      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5, y = W.landAt(cx, cz) - 0.12, f = W.flowOf(tx, tz);
-      for (let k = 0; k < 6; k++) {
-        const a = (k / 6) * Math.PI * 2 + hash3(tx, tz, k, 3);
-        const dx = Math.cos(a), dz = Math.sin(a);
-        if (f >= 0 && dx * DIRS[f][0] + dz * DIRS[f][1] > 0.6) continue; // leave the outflow open
-        const r = 0.1 + hash3(tx, tz, k, 4) * 0.08;
-        const g = new THREE.DodecahedronGeometry(1, 0).scale(r * 1.3, r, r * 1.3).translate(cx + dx * 0.4, y - 0.03, cz + dz * 0.4);
-        b.add(mats[k % 2], g);
-      }
-    }
-  }
 }

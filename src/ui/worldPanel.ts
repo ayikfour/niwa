@@ -30,6 +30,22 @@ const WORLD = {
     edgeWander: [T.terrain.edgeWander, 0, 0.55, 0.01], edgeSoftness: [T.terrain.edgeSoftness, 0.1, 0.45, 0.01],
     faceSlope: [T.terrain.faceSlope, 0.05, 0.5, 0.01], faceRoughness: [T.terrain.faceRoughness, 0, 0.25, 0.01],
   },
+  islandEdge: {
+    _collapsed: true,
+    outlineWander: [T.islandEdge.outlineWander, 0, 0.48, 0.01], outlineDetail: [T.islandEdge.outlineDetail, 0, 0.12, 0.01],
+    shoulderWidth: [T.islandEdge.shoulderWidth, 0, 0.6, 0.01], shoulderDrop: [T.islandEdge.shoulderDrop, 0, 0.25, 0.005],
+    exposedWidth: [T.islandEdge.exposedWidth, 0, 0.85, 0.01], exposedAmount: [T.islandEdge.exposedAmount, 0, 1, 0.01],
+    patchThreshold: [T.islandEdge.patchThreshold, 0.25, 0.7, 0.01], faceInset: [T.islandEdge.faceInset, 0.1, 1.25, 0.01],
+  },
+  debris: {
+    _collapsed: true,
+    density: [T.debris.density, 0, 0.1, 0.001], length: [T.debris.length, 1.4, 5, 0.05],
+    lengthVariation: [T.debris.lengthVariation, 0, 0.7, 0.01],
+    depth: [T.debris.depth, 0.8, 2.5, 0.05], height: [T.debris.height, 1, 6, 0.05],
+    gap: [T.debris.gap, 0.3, 2, 0.05], drop: [T.debris.drop, 0, 1.5, 0.05],
+    gapVariation: [T.debris.gapVariation, 0, 0.8, 0.01], dropVariation: [T.debris.dropVariation, 0, 0.85, 0.01],
+    baseTaper: [T.debris.baseTaper, 0.3, 1, 0.01], irregularity: [T.debris.irregularity, 0, 0.22, 0.01],
+  },
   water: {
     _collapsed: true,
     shoreWander: [T.water.shoreWander, 0, 0.55, 0.01], shoreSoftness: [T.water.shoreSoftness, 0.1, 0.45, 0.01],

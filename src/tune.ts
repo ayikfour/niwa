@@ -33,6 +33,37 @@ export const TUNE = {
     /** Bumps on cliff faces (world units). */
     faceRoughness: 0.08,
   },
+  islandEdge: {
+    /** Wander of the exposed island outline (tiles), distinct from plateau level transitions. */
+    outlineWander: 0.36,
+    outlineDetail: 0.08,
+    /** How far the dry grass rounds down toward the cliff face. */
+    shoulderWidth: 0.38,
+    shoulderDrop: 0.085,
+    /** Width and colour strength of exposed rock patches in the grassy rim. */
+    exposedWidth: 0.54,
+    exposedAmount: 0.7,
+    patchThreshold: 0.48,
+    /** How much the rock shell recedes as it descends into the clouds. */
+    faceInset: 0.78,
+  },
+  debris: {
+    /** Chance per dry exposed edge; pieces are stable for a given island shape. */
+    density: 0.082,
+    /** Typical top slab dimensions, rock depth, and distance from the parent island (world units). */
+    length: 3.5,
+    depth: 1.35,
+    height: 4.5,
+    gap: 0.9,
+    drop: 1,
+    /** Per-piece variation around the typical length, gap, and drop (0 = uniform). */
+    lengthVariation: 0.35,
+    gapVariation: 0.5,
+    dropVariation: 0.6,
+    /** Width of the underside relative to the top, and outline variation. */
+    baseTaper: 0.72,
+    irregularity: 0.22,
+  },
   water: {
     /** How far shorelines wander from the tile edges (tiles), and their softening radius. */
     shoreWander: 0.42,

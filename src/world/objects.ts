@@ -74,7 +74,7 @@ function blobGeo(rec: Rec, world: World) {
     const g = new THREE.PlaneGeometry(ex * 2, ez * 2, Math.ceil(ex * 2 / BLOB_STEP), Math.ceil(ez * 2 / BLOB_STEP)).rotateX(-Math.PI / 2);
     const p = g.attributes.position, off: number[] = [], st: number[] = [];
     for (let i = 0; i < p.count; i++) {
-      const ox = p.getX(i), oz = p.getZ(i), [tx, tz] = world.tileAt(rec.x + ox, rec.z + oz), inside = world.inBounds(tx, tz);
+      const ox = p.getX(i), oz = p.getZ(i), [tx, tz] = world.tileAt(rec.x + ox, rec.z + oz), inside = world.hasLand(tx, tz);
       p.setY(i, inside ? world.heightAt(rec.x + ox, rec.z + oz) + 0.012 : 0);
       off.push(ox / rx, oz / rz); st.push(inside ? str : 0);
     }
@@ -164,7 +164,7 @@ export class Objects {
       if (!W.inBounds(t0x, t0z)) return no;
       const lv = W.level(t0x, t0z);
       for (const [tx, tz] of tiles) {
-        if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
+        if (!W.hasLand(tx, tz) || W.level(tx, tz) !== lv || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
       if (def.shore) {
         const front = Objects.frontWaterTiles(item, x, z, rot);
@@ -191,7 +191,7 @@ export class Objects {
     }
     // scatter
     const [tx, tz] = W.tileAt(x, z);
-    if (!W.inBounds(tx, tz)) return no;
+    if (!W.hasLand(tx, tz)) return no;
     const s = W.surface(tx, tz);
     const wet = W.wetAt(x, z);
     if (def.habitat === 'water') {
@@ -210,12 +210,25 @@ export class Objects {
     // stay inside the island and off step edges for the trunk
     if (Math.abs(x) > HALF - 0.12 || Math.abs(z) > HALF - 0.12) return no;
     if (def.habitat !== 'water' && W.slopeAt(x, z) > 0.9) return no; // nothing grows out of a cliff face
+    if (def.canopy && !this.treeSupported(item, x, z)) return no;
     for (const { rec } of this.live.values()) {
       const o = ITEMS[rec.item];
       if (o.grid || rec.id === ignore) continue;
       if (Math.hypot(rec.x - x, rec.z - z) < (o.radius + def.radius) * 0.6) return no;
     }
     return { ok: true, clears: [] };
+  }
+
+  /** Trees need ground beneath the trunk's spread, not just at its centre. */
+  treeSupported(item: ItemId, x: number, z: number) {
+    const def = ITEMS[item];
+    if (!def.canopy) return true;
+    const y = this.world.surfaceY(x, z), r = Math.min(0.42, def.radius * 0.6);
+    if (!Number.isFinite(y)) return false;
+    for (const [dx, dz] of [[r, 0], [-r, 0], [0, r], [0, -r], [r * 0.7, r * 0.7], [-r * 0.7, r * 0.7], [r * 0.7, -r * 0.7], [-r * 0.7, -r * 0.7]]) {
+      if (this.world.surfaceY(x + dx, z + dz) < y - 0.18) return false;
+    }
+    return true;
   }
 
   // ---------- models ----------

@@ -108,7 +108,7 @@ export class Grass {
   /** One tile's tufts (its own random stream, so neighbours never shift when it changes). */
   private grow(tx: number, tz: number) {
     const out: Tuft[] = [], W = this.world;
-    if (W.surface(tx, tz) !== Surface.Grass || this.blocked?.(tx, tz)) return out;
+    if (!W.hasLand(tx, tz) || W.surface(tx, tz) !== Surface.Grass || this.blocked?.(tx, tz)) return out;
     const rand = makeRng(99 + (tz * N + tx) * 977);
     const n = Math.min(MAX_PER_TILE, Math.round(this.params.perTile * SPRITE_COUNT * this.weight(tx, tz) + hash3(tx, tz, 0, 7)));
     for (let k = 0; k < n; k++) {

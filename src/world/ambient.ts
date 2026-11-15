@@ -61,7 +61,7 @@ export class Ambient {
   placeFlies() {
     const W = this.world, spots: [number, number, number][] = [];
     for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
-      if (W.surface(x, z) !== Surface.Grass) continue;
+      if (!W.hasLand(x, z) || W.surface(x, z) !== Surface.Grass) continue;
       let wet = 0;
       for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) if (W.isWater(x + dx, z + dz)) wet = 1;
       spots.push([x, z, wet ? 4 : 1]);

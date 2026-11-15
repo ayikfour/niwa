@@ -130,72 +130,17 @@ function tnoise(x: number, y: number, cells: number, salt: number) {
 }
 const add = (c: number[], d: number) => c.map((v) => v + d);
 
-// ---------- soil profile (island rim and terrain steps) ----------
-// 2 × 4 world units, tiles horizontally. Top to bottom:
-// grass lip → dark humus with roots → warm clay subsoil with pebbles → cool stony soil with embedded rocks.
-function drawSoil(p: Put) {
-  const W = T, H = 2 * T, TAU = Math.PI * 2;
-  // wavy horizon boundaries (periodic in x so the texture tiles)
-  const wave = (x: number, a: number, b: number, ph: number) => (a * Math.sin(TAU * x / W + ph) + b * Math.sin(TAU * 3 * x / W + ph * 2.1)) * S;
-  const humusEnd = (x: number) => 15 * S + wave(x, 1.6, 0.8, 0.4);
-  const clayEnd = (x: number) => 35 * S + wave(x, 2.2, 1.0, 2.0);
-  const drip = Array.from({ length: W }, (_, x) => Math.round((2 + tnoise(x, 0, 16, 40) * 3 + (rand() < 0.15 ? 1.5 : 0)) * S));
-
-  const base = new Array<number[]>(W * H);
-  const set = (x: number, y: number, c: number[]) => { if (y >= 0 && y < H) base[y * W + (((x % W) + W) % W)] = c; };
-  const mix = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
-  const HUMUS = [74, 52, 36], CLAY = [128, 90, 58], DEEP = [96, 78, 64];
-
-  for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) {
-    const r = rand(), n = tnoise(x, y, 8, 41);
-    let c: number[];
-    if (y < drip[x]) c = y === 0 ? [104, 150, 66] : y >= drip[x] - 1 ? [58, 92, 44] : (n > 0.55 ? [92, 136, 60] : [80, 122, 54]);
-    else if (y < humusEnd(x)) {
-      c = mix(HUMUS, [86, 62, 42], (y - drip[x]) / (14 * S));
-      if (n > 0.66) c = add(c, 6);
-      if (r < 0.06) c = [52, 36, 26]; else if (r < 0.09) c = [104, 78, 54];
-    } else if (y < clayEnd(x)) {
-      c = mix(CLAY, [116, 84, 58], (y - humusEnd(x)) / (20 * S));
-      // faint horizontal layering in the clay, with a lighter line under each dark one
-      const band = ((y + wave(x, 0.8, 0.4, 1.3)) % (6 * S) + 6 * S) % (6 * S);
-      if (band < 1) c = add(c, -10); else if (band < 2) c = add(c, 5);
-      if (r < 0.05) c = add(c, 14); else if (r < 0.1) c = add(c, -14);
-    } else {
-      c = mix(DEEP, [74, 62, 54], (y - clayEnd(x)) / (H - 35 * S));
-      if (n < 0.3) c = add(c, -6);
-      if (r < 0.07) c = add(c, -12); else if (r < 0.11) c = add(c, 10);
-    }
-    set(x, y, c);
-  }
-
-  // roots: thin wandering strands hanging down from the grass into the humus and clay
-  for (let k = 0; k < Math.round(9 * S); k++) {
-    let x = Math.floor(rand() * W), y = q(3) + Math.floor(rand() * q(3));
-    const len = Math.round((6 + rand() * 16) * S), col = rand() < 0.5 ? [140, 108, 72] : [58, 40, 28];
-    for (let i = 0; i < len; i++) {
-      set(x, y, col);
-      y++; if (rand() < 0.35) x += rand() < 0.5 ? -1 : 1;
-      if (i > 4 && rand() < 0.12) set(x + (rand() < 0.5 ? -1 : 1), y, col); // a little fork
-    }
-  }
-
-  // rounded stones: highlight on top-left, shadow on bottom-right, dark rim, wrapping across the seam
-  const stone = (cx: number, cy: number, rx: number, ry: number, tone: number) => {
-    for (let y = Math.floor(cy - ry) - 1; y <= cy + ry + 1; y++) for (let dx = -Math.ceil(rx) - 1; dx <= rx + 1; dx++) {
-      const nx = dx / rx, ny = (y - cy) / ry, d = nx * nx + ny * ny;
-      if (d > 1) continue;
-      const light = -nx * 0.5 - ny * 0.8;
-      let s = tone + (light > 0.55 ? 34 : light > 0.25 ? 16 : light < -0.35 ? -26 : 0) + (rand() < 0.1 ? -8 : 0);
-      if (d > 0.72 && light < 0) s -= 18; // dark rim reads as the stone's outline
-      set(Math.round(cx + dx), y, [s, s + 2, s + 4]);
-    }
-  };
-  for (let k = 0; k < Math.round(10 * S); k++) stone(rand() * W, (20 + rand() * 13) * S, (1 + rand() * 0.8) * S, (0.8 + rand() * 0.5) * S, 128 + rand() * 18); // pebbles in the clay
-  for (let k = 0; k < Math.round(9 * S); k++) stone(rand() * W, (40 + rand() * 22) * S, (2 + rand() * 2.5) * S, (1.5 + rand() * 1.6) * S, 104 + rand() * 20); // rocks in the deep soil
-
+// ---------- faceted stone for the floating plateau ----------
+// A repeating stone field; height and colour come from the wall mesh, so no horizontal soil bands appear.
+function drawPlateau(p: Put) {
+  const W = T, H = T;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const c = base[y * W + x];
-    p(x, y, clamp8(c[0]), clamp8(c[1]), clamp8(c[2]));
+    const broad = tnoise(x, y, 5, 41), small = tnoise(x, y, 12, 43);
+    const cellX = Math.floor(x / (5 * S)), cellY = Math.floor(y / (5 * S));
+    const facet = hash3(cellX, cellY, 0, 44);
+    const edge = x % (5 * S) < S || y % (5 * S) < S;
+    const v = Math.round((broad - 0.5) * 35 + (small - 0.5) * 22 + (facet - 0.5) * 26 - (edge ? 6 : 0));
+    p(x, y, clamp8(218 + v), clamp8(216 + v), clamp8(200 + v));
   }
 }
 
@@ -324,10 +269,9 @@ export const TEX = {
       p(x, y, clamp8(112 + v), clamp8(76 + v * 0.7), clamp8(50 + v * 0.5));
     }
   }),
-  // island cliff: grass lip → soil with pebbles & roots → layered rock. 2 × 4 units.
-  cliff: pixelCanvas(T, 2 * T, (p) => drawSoil(p)),
+  // Repeating, faceted plateau rock. The wall mesh supplies the warm-to-cool depth gradient.
+  cliff: pixelCanvas(T, T, (p) => drawPlateau(p)),
 };
-TEX.cliff.wrapT = THREE.ClampToEdgeWrapping;
 export type TexName = keyof typeof TEX;
 
 /** Box whose UVs tile the texture at 2 world units per repeat (one texture = 2 × PPU art px). */

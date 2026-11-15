@@ -6,7 +6,7 @@ import { SEASONS, type Season } from '../world/seasons';
 import { Terrain } from '../world/terrain';
 import { Water } from '../world/water';
 import { Features } from '../world/features';
-import { HALF, HN, K, LH, N, Surface, World } from '../world/world';
+import { HALF, LH, N, Surface, World } from '../world/world';
 import { applyLook, createPost, type Look } from './post';
 import { makeRng, U } from './shared';
 
@@ -143,7 +143,7 @@ export class Thumbs {
     // the diorama: an rw × rd patch of tiles in the island's far corner (its +x / +z cliffs face the camera)
     const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.habitat ? [3, 3] : item.canopy ? [2, 2] : [1, 1]) : id === 'water' ? [4, 4] : [3, 3];
     const x0 = N - rw, z0 = N - rd;
-    W.h.fill(0); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.hint.fill(-1); W.hill.fill(0);
+    W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.hint.fill(-1); W.hill.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));
     if (id === 'dirtPath' || id === 'stonePath') {
       const s = id === 'dirtPath' ? Surface.Dirt : Surface.Stone;
@@ -162,13 +162,10 @@ export class Thumbs {
       for (const [lx, lz, lv] of [[1, 1, 1], [2, 1, 1], [1, 2, 1], [2, 2, 2]]) set(lx, lz, (i) => { W.h[i] = lv; });
     }
     else if (id === 'lower') set(1, 1, (i) => { W.h[i] = -1; });
-    else if (id === 'hill' || id === 'valley' || id === 'flatten') {
-      // a soft mound, a dip, or a mound with its top levelled off, in the middle of the patch
-      const cx = (x0 + rw / 2) * K, cz = (z0 + rd / 2) * K, r = 1.45 * K;
-      for (let gz = z0 * K; gz <= (z0 + rd) * K; gz++) for (let gx = x0 * K; gx <= (x0 + rw) * K; gx++) {
-        const d = Math.hypot(gx - cx, gz - cz) / r, b = d < 1 ? (1 - d * d) ** 2 : 0;
-        W.hill[gz * HN + gx] = id === 'hill' ? b * 0.95 : id === 'valley' ? -b * 0.6 : Math.min(b * 1.1, 0.45);
-      }
+    else if (id === 'flatten') {
+      for (const [lx, lz, lv] of [[0, 1, 1], [1, 1, 1], [2, 1, -1], [2, 2, -1]]) set(lx, lz, (i) => { W.h[i] = lv; });
+    } else if (id === 'removeLand') {
+      set(1, 1, (i) => { W.land[i] = 0; });
     }
     // items share the same plain patch: only rebuild the scratch land when it differs from the last one
     // Plain item dioramas share one flat island; their visible footprint is set by clipping and camera.

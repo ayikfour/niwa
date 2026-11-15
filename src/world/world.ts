@@ -13,7 +13,7 @@ export const MAX_LEVEL = 4;
 /** Lowest level the ground can be dug to (still above the island's underside). */
 export const MIN_LEVEL = -2;
 /** How far the island's earth reaches below level 0. */
-export const DEPTH = 3;
+export const DEPTH = 4.5;
 /**
  * Hills: a smooth height offset sampled K times per tile edge on a (HN × HN) grid of tile corners and
  * sub-corners, added to each tile's plateau level. Plateau levels make cliffs; hills make slopes.
@@ -45,15 +45,15 @@ export const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 export const dirIndex = (dx: number, dz: number) => DIRS.findIndex(([x, z]) => x === dx && z === dz);
 
 /** Everything about the land itself (not the placed objects): what undo snapshots. */
-export interface Snap { h: Int8Array; surf: Uint8Array; flow: Int8Array; spring: Uint8Array; bridge: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array }
+export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array }
 
 export class World {
   readonly h = new Int8Array(N * N);
+  /** 1 where ground exists. Empty tiles expose the mist and can split the island. */
+  readonly land = new Uint8Array(N * N).fill(1);
   readonly surf = new Uint8Array(N * N);
   /** Water flow direction per tile (index into DIRS), -1 for still water. Derived: see hydro.settle(). */
   readonly flow = new Int8Array(N * N).fill(-1);
-  /** 1 where a stream rises (derived). */
-  readonly spring = new Uint8Array(N * N);
   /** The drag direction water was painted in (index into DIRS, -1 none): breaks ties on flat ground. */
   readonly hint = new Int8Array(N * N).fill(-1);
   /** Bridge over a water tile: 0 none, 1 runs along x, 2 runs along z. */
@@ -91,18 +91,39 @@ export class World {
   waterBox: [number, number, number, number] | null = null;
 
   inBounds(x: number, z: number) { return x >= 0 && z >= 0 && x < N && z < N; }
+  hasLand(x: number, z: number) { return this.inBounds(x, z) && this.land[this.idx(x, z)] === 1; }
+  /** Shared, gently wandering outline of a land/void boundary, in world coordinates. */
+  edgePoint(x: number, z: number): [number, number] {
+    const ix = Math.round(x + HALF), iz = Math.round(z + HALF);
+    let px = x, pz = z;
+    const E = TUNE.islandEdge;
+    const wobble = (along: number, salt: number) =>
+      E.outlineWander * (vnoise(along * 0.54, salt, 91) - 0.5) * 2 +
+      E.outlineDetail * (vnoise(along * 1.35, salt, 92) - 0.5) * 2;
+    if (Math.abs(x + HALF - ix) < 1e-5) {
+      const row = Math.max(0, Math.min(N - 1, Math.floor(z + HALF - 1e-5)));
+      if (this.hasLand(ix - 1, row) !== this.hasLand(ix, row) ||
+          this.hasLand(ix - 1, row + 1) !== this.hasLand(ix, row + 1)) px += wobble(z, 4);
+    }
+    if (Math.abs(z + HALF - iz) < 1e-5) {
+      const col = Math.max(0, Math.min(N - 1, Math.floor(x + HALF - 1e-5)));
+      if (this.hasLand(col, iz - 1) !== this.hasLand(col, iz) ||
+          this.hasLand(col + 1, iz - 1) !== this.hasLand(col + 1, iz)) pz += wobble(x, 8);
+    }
+    return [px, pz];
+  }
   idx(x: number, z: number) { return z * N + x; }
   level(x: number, z: number) { return this.inBounds(x, z) ? this.h[this.idx(x, z)] : -99; }
   surface(x: number, z: number) { return this.surf[this.idx(x, z)] as Surface; }
   /** Water on the tile: painted, or a stream running on from it. */
-  isWater(x: number, z: number) { return this.inBounds(x, z) && this.wet[this.idx(x, z)] > 0; }
+  isWater(x: number, z: number) { return this.hasLand(x, z) && this.wet[this.idx(x, z)] > 0; }
   /** Water the player painted on the tile (what erase and the water brush work on). */
-  isPainted(x: number, z: number) { return this.inBounds(x, z) && this.surf[this.idx(x, z)] === Surface.Water; }
-  isPath(x: number, z: number) { if (!this.inBounds(x, z)) return false; const s = this.surf[this.idx(x, z)]; return s === Surface.Dirt || s === Surface.Stone; }
+  isPainted(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Water; }
+  isPath(x: number, z: number) { if (!this.hasLand(x, z)) return false; const s = this.surf[this.idx(x, z)]; return s === Surface.Dirt || s === Surface.Stone; }
   flowOf(x: number, z: number) { return this.flow[this.idx(x, z)]; }
   /** Water on (x, z) pours off the island over its side `d` (falls inside the island are part of the surface). */
   spills(x: number, z: number, d: number) {
-    return this.isWater(x, z) && !this.inBounds(x + DIRS[d][0], z + DIRS[d][1]);
+    return this.isWater(x, z) && !this.hasLand(x + DIRS[d][0], z + DIRS[d][1]);
   }
   hasFence(x: number, z: number) { return this.inBounds(x, z) && this.fence[this.idx(x, z)] === 1; }
   /** Plateau height of the tile (its level, without hills; the bank height for water tiles). */
@@ -119,12 +140,12 @@ export class World {
   /** Ground height under a world position: plateau plus hills, less any carved river bed (from the ground samples). */
   heightAt(wx: number, wz: number) {
     const [x, z] = this.tileAt(wx, wz);
-    return this.inBounds(x, z) ? this.field(this.G, wx, wz) : 0;
+    return this.hasLand(x, z) ? this.field(this.G, wx, wz) : 0;
   }
   /** The land at a point before any bed is carved (bridge decks rest on it). */
   landAt(wx: number, wz: number) {
     const [x, z] = this.tileAt(wx, wz);
-    return this.inBounds(x, z) ? this.landY(x, z, wx, wz) + this.hillAt(wx, wz) : 0;
+    return this.hasLand(x, z) ? this.landY(x, z, wx, wz) + this.hillAt(wx, wz) : 0;
   }
   /** Water surface at a point, or NaN where there's none (bilinear; any dry corner makes it dry). */
   waterAt(wx: number, wz: number) { return this.field(this.ws, wx, wz); }
@@ -156,7 +177,18 @@ export class World {
   }
   /** Recompute the plateau field and ground samples over a block of tiles (default: the whole island). */
   updatePlateau(tx0 = 0, tz0 = 0, tx1 = N - 1, tz1 = N - 1) {
-    const h = this.h, lv = (px: number, pz: number) => h[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
+    // An absent tile borrows a nearby level so its surviving neighbours keep their cliff shape.
+    const levels = this.h.slice();
+    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+      if (this.hasLand(tx, tz)) continue;
+      let found = false;
+      for (let radius = 1; radius <= 2 && !found; radius++) for (let dz = -radius; dz <= radius && !found; dz++) for (let dx = -radius; dx <= radius; dx++) {
+        if (!this.hasLand(tx + dx, tz + dz)) continue;
+        levels[this.idx(tx, tz)] = this.h[this.idx(tx + dx, tz + dz)]; found = true; break;
+      }
+      if (!found) levels[this.idx(tx, tz)] = 0;
+    }
+    const lv = (px: number, pz: number) => levels[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
     const [WX, WZ] = World.warps(), T = TUNE.terrain, R = T.edgeSoftness;
     const RING = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * R, Math.sin(k * Math.PI / 4) * R]);
     const gx0 = Math.max(0, (tx0 - 1) * K2), gx1 = Math.min(GN - 1, (tx1 + 2) * K2), gz0 = Math.max(0, (tz0 - 1) * K2), gz1 = Math.min(GN - 1, (tz1 + 2) * K2);
@@ -168,11 +200,20 @@ export class World {
         let sum = lv(wx, wz), lo = sum, hi = sum;
         for (const [ox, oz] of RING) { const l = lv(wx + ox, wz + oz); sum += l; lo = Math.min(lo, l); hi = Math.max(hi, l); }
         if (hi === lo) { this.plat[i] = lo * LH; this.lip[i] = lo * LH; continue; }
+        // Spread multi-level rises over a broader shoulder, instead of stretching one narrow face vertically.
+        if (hi - lo > 1 && !this.underWater(gx, gz)) {
+          const wide = R * Math.min(1.8, 1 + 0.22 * (hi - lo - 1));
+          sum = lv(wx, wz); lo = sum; hi = sum;
+          for (let k = 0; k < 8; k++) {
+            const a = k * Math.PI / 4, l = lv(wx + Math.cos(a) * wide, wz + Math.sin(a) * wide);
+            sum += l; lo = Math.min(lo, l); hi = Math.max(hi, l);
+          }
+        }
         // a steep S-curve: rounded lip and soft foot on land; under painted water nearly a sheer drop, so a
         // river holds its level to the brink and falls (the brink still follows the same wandering outline)
-        const t = (sum / 9 - lo) / (hi - lo), half = this.underWater(gx, gz) ? Math.min(0.07, T.faceSlope) : T.faceSlope;
+        const t = (sum / 9 - lo) / (hi - lo), half = this.underWater(gx, gz) ? Math.min(0.07, T.faceSlope) : Math.min(0.42, T.faceSlope + 0.06 * (hi - lo - 1));
         const u = Math.min(1, Math.max(0, (t - 0.5 + half) / (2 * half))), c = u * u * (3 - 2 * u);
-        const bump = T.faceRoughness * (vnoise(x * 5, z * 5, 73) * 2 - 1) * 4 * c * (1 - c) * (hi - lo);
+        const bump = T.faceRoughness * (vnoise(x * 5, z * 5, 73) * 2 - 1) * 4 * c * (1 - c) * Math.min(1.5, hi - lo);
         this.plat[i] = (lo + (hi - lo) * c) * LH + bump;
         this.lip[i] = hi * LH;
       }
@@ -194,8 +235,7 @@ export class World {
     return false;
   }
   /**
-   * Where a path steps between neighbouring tiles one level apart, the two tiles become a ramp: the ground
-   * eases from the upper tile's centre down to the lower one's (rock faces stay at the ramp's sides).
+   * Where a path crosses a level change, form four treads per level across the two path tiles.
    */
   private applyRamps(gx0: number, gz0: number, gx1: number, gz1: number) {
     // a tile can top several ramps (a ridge with paths down both sides): each point takes the lowest candidate
@@ -204,12 +244,19 @@ export class World {
       if (!this.rampTile(tx, tz)) continue;
       for (const [dx, dz] of DIRS) {
         const ux = tx + dx, uz = tz + dz;
-        if (!this.isPath(ux, uz) || this.level(ux, uz) !== this.level(tx, tz) - 1) continue;
-        const hi = this.level(tx, tz), cx = tx + 0.5 - HALF, cz = tz + 0.5 - HALF;
-        const ax = Math.min(tx, ux) * K2, bx = (Math.max(tx, ux) + 1) * K2, az = Math.min(tz, uz) * K2, bz = (Math.max(tz, uz) + 1) * K2;
+        if (!this.isPath(ux, uz) || this.level(ux, uz) >= this.level(tx, tz)) continue;
+        const hi = this.level(tx, tz), drop = hi - this.level(ux, uz), cx = tx + 0.5 - HALF, cz = tz + 0.5 - HALF;
+        const run = Math.min(2, Math.max(1, drop * 0.75 + 0.25));
+        const ax = Math.max(0, (tx - 2) * K2), bx = Math.min(GN - 1, (tx + 3) * K2);
+        const az = Math.max(0, (tz - 2) * K2), bz = Math.min(GN - 1, (tz + 3) * K2);
         for (let gz = Math.max(az, gz0); gz <= Math.min(bz, gz1); gz++) for (let gx = Math.max(ax, gx0); gx <= Math.min(bx, gx1); gx++) {
           const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx;
-          const t = Math.min(1, Math.max(0, (x - cx) * dx + (z - cz) * dz)), e = t * t * (3 - 2 * t);
+          const forward = (x - cx) * dx + (z - cz) * dz;
+          const across = Math.abs((x - cx) * dz - (z - cz) * dx);
+          if (across > 0.48 || forward < 0.5 - run / 2 || forward > 0.5 + run / 2) continue;
+          const t = Math.min(1, Math.max(0, (forward - 0.5 + run / 2) / run));
+          // Four treads per level across the two path tiles.
+          const e = Math.min(drop, Math.floor(t * 4 * drop + 1e-6) / 4);
           const y = (hi - e) * LH, was = ramp.get(i);
           if (was === undefined || y < was) ramp.set(i, y);
           this.lip[i] = Math.max(this.lip[i], hi * LH);
@@ -218,14 +265,14 @@ export class World {
     }
     for (const [i, y] of ramp) { this.plat[i] = y; this.soft[i] = 1; }
   }
-  /** A path tile with a path on a neighbouring tile one level down (the top of a ramp), away from water. */
+  /** A path tile with a path on a lower neighbouring tile. */
   private rampTile(tx: number, tz: number) {
     if (!this.isPath(tx, tz)) return false;
-    return DIRS.some(([dx, dz]) => this.isPath(tx + dx, tz + dz) && this.level(tx + dx, tz + dz) === this.level(tx, tz) - 1);
+    return DIRS.some(([dx, dz]) => this.isPath(tx + dx, tz + dz) && this.level(tx + dx, tz + dz) < this.level(tx, tz));
   }
-  /** Do two neighbouring tiles join by a ramp (both path, one level apart)? */
+  /** Do two neighbouring path tiles join across a level change? */
   ramp(ax: number, az: number, bx: number, bz: number) {
-    return this.isPath(ax, az) && this.isPath(bx, bz) && Math.abs(this.level(ax, az) - this.level(bx, bz)) === 1;
+    return this.isPath(ax, az) && this.isPath(bx, bz) && this.level(ax, az) !== this.level(bx, bz);
   }
   /** Refresh the ground samples G0 and G over a block of samples (after hills, plateaus or water changed). */
   updateGround(gx0 = 0, gz0 = 0, gx1 = GN - 1, gz1 = GN - 1) {
@@ -235,7 +282,8 @@ export class World {
       // building's pad) the brink belongs to the upper side, so water holds its level right to the edge
       let top = -Infinity;
       for (let tz = Math.max(0, Math.ceil(gz / K2) - 1); tz <= Math.min(N - 1, Math.floor(gz / K2)); tz++)
-        for (let tx = Math.max(0, Math.ceil(gx / K2) - 1); tx <= Math.min(N - 1, Math.floor(gx / K2)); tx++) top = Math.max(top, this.landY(tx, tz, x, z));
+        for (let tx = Math.max(0, Math.ceil(gx / K2) - 1); tx <= Math.min(N - 1, Math.floor(gx / K2)); tx++) if (this.hasLand(tx, tz)) top = Math.max(top, this.landY(tx, tz, x, z));
+      if (top === -Infinity) top = 0;
       this.G0[i] = top + this.hillAt(x, z);
       this.G[i] = this.G0[i] - this.carve[i];
     }
@@ -260,7 +308,7 @@ export class World {
   /** The visible ground surface at a world position; -Infinity off the island. */
   surfaceY(wx: number, wz: number) {
     const [x, z] = this.tileAt(wx, wz);
-    return this.inBounds(x, z) ? this.tileSurface(x, z, wx, wz) : -Infinity;
+    return this.hasLand(x, z) ? this.tileSurface(x, z, wx, wz) : -Infinity;
   }
   /**
    * Where a ray first meets the ground: march along it through the band the land can occupy, then bisect
@@ -294,10 +342,10 @@ export class World {
   }
 
   snapshot(): Snap {
-    return { h: this.h.slice(), surf: this.surf.slice(), flow: this.flow.slice(), spring: this.spring.slice(), bridge: this.bridge.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice() };
+    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice() };
   }
   restore(s: Snap) {
-    this.h.set(s.h); this.surf.set(s.surf); this.flow.set(s.flow); this.spring.set(s.spring);
+    this.h.set(s.h); this.land.set(s.land); this.surf.set(s.surf); this.flow.set(s.flow);
     this.bridge.set(s.bridge); this.fence.set(s.fence); this.hint.set(s.hint);
     if (s.hill) this.hill.set(s.hill); else this.hill.fill(0);
   }

@@ -51,7 +51,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
       uExposure: { value: 1 }, uSat: { value: 1 }, uContrast: { value: 1 }, uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
       uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() }, uBgAlpha: { value: 1 },
-      uFogOn: { value: 0 }, uFogY: { value: -1.4 }, uFogInvVP: { value: new THREE.Matrix4() }, uFogColor: { value: new THREE.Vector3() },
+      uFogOn: { value: 0 }, uFogY: { value: -2.6 }, uFogInvVP: { value: new THREE.Matrix4() }, uFogColor: { value: new THREE.Vector3() },
       uTone: { value: 0 }, uToneShadow: { value: new THREE.Vector3(1, 1, 1) }, uToneHigh: { value: new THREE.Vector3(1, 1, 1) },
       tPalLut: { value: PALETTE_LUT }, uPalRgb: { value: PALETTE_RGB }, uPalOn: { value: 0 }, uPalDither: { value: 0.6 },
     },
@@ -131,7 +131,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
           vec2 xz = mix(nearP.xz, farP.xz, along);
           float y = worldAt(ndc, D(px) * 2.0 - 1.0).y;
           // Fully converge with the sky's mist color before the cliff geometry ends.
-          float below = 1.0 - smoothstep(-2.4, -0.8, y);
+          float below = 1.0 - smoothstep(-3.8, -2.0, y);
           c = mix(c, mix(uBg, uFogColor, mist(xz)), below);
         }
         gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);

@@ -73,7 +73,7 @@ objects.onGridChange = () => { worldDirty = true; }; // buildings pin the ground
 starterLand(new Editor(world, objects));
 world.updatePlateau(); // objects are placed (and checked against slopes) on the land as it now is
 loadStarter(objects);
-if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) objects.add(r); }
+if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
 const water = new Water(world), features = new Features(world), ambient = new Ambient(world);
 scene.add(water.group, features.group, ambient.group);
 const grass = new Grass(world, scene, cur.ground);
@@ -105,7 +105,7 @@ function refreshWorld() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), surf: world.surf.slice(), fence: world.fence.slice(), spring: world.spring.slice(), bridge: world.bridge.slice(), pinned: world.pinned.slice(), hill: world.hill.slice(), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), pinned: world.pinned.slice(), hill: world.hill.slice(), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 type Rect = [number, number, number, number];
 const grow = (r: Rect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
@@ -117,14 +117,16 @@ const waterIn = (r: Rect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r
 function refreshEdits() {
   worldDirty = false;
   const was = drawn, now = landState();
+  // Adding or removing terrain changes the mesh index buffer and creates new island walls.
+  if (was.land.some((v, i) => v !== now.land[i])) { refreshWorld(); return; }
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null, fenceChanged = false, onlyPinned = true;
   const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone;
   const mark = (r: Rect | null, x: number, z: number): Rect => r ? [Math.min(r[0], x), Math.min(r[1], z), Math.max(r[2], x), Math.max(r[3], z)] : [x, z, x, z];
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
-    if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.pinned[t] !== now.pinned[t] || was.bridge[t] !== now.bridge[t] || was.spring[t] !== now.spring[t]) { // a bridge or spring shapes its banks
+    if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.pinned[t] !== now.pinned[t] || was.bridge[t] !== now.bridge[t]) {
       land = mark(land, x, z);
-      if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.bridge[t] !== now.bridge[t] || was.spring[t] !== now.spring[t]) onlyPinned = false;
+      if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.bridge[t] !== now.bridge[t]) onlyPinned = false;
       if (pathy(was.surf[t]) || pathy(now.surf[t]) || was.bridge[t] !== now.bridge[t]) paths = mark(paths, x, z); // paths join bridges
     }
     if (was.fence[t] !== now.fence[t]) fenceChanged = true;
@@ -155,7 +157,7 @@ function refreshEdits() {
   let nearFeature = fenceChanged || !!paths;
   for (let z = featureArea[1]; z <= featureArea[3] && !nearFeature; z++) for (let x = featureArea[0]; x <= featureArea[2]; x++) {
     const t = z * N + x;
-    if (world.isPath(x, z) || was.fence[t] || now.fence[t] || was.spring[t] || now.spring[t] || was.bridge[t] || now.bridge[t]) { nearFeature = true; break; }
+    if (world.isPath(x, z) || was.fence[t] || now.fence[t] || was.bridge[t] || now.bridge[t]) { nearFeature = true; break; }
   }
   if (nearFeature) features.build(paths ? grow(paths, 3) : false); // a ribbon bends by its neighbours' links
   grass.rebuild(grow(all, 1));
@@ -168,32 +170,6 @@ const rig = new CameraRig(renderer, rt, post.mat, HALF);
 const history = new History(objects, world, () => { worldDirty = true; });
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur);
 tools.onWorld = () => { worldDirty = true; };
-// Mid-stroke with a hill brush, only what's under the brush moves: ground vertices, nearby objects and
-// grass tufts are re-seated in place every frame; paths and fences are re-laid (without repainting the path
-// image) a few times a second. The full rebuild runs when the stroke ends.
-let heightsAt = 0;
-/** Everything a sculpt stroke touched so far (world box), to tell whether water has to re-settle at the end. */
-const stroked = [Infinity, Infinity, -Infinity, -Infinity];
-tools.onHeights = (area) => {
-  stroked[0] = Math.min(stroked[0], area[0]); stroked[1] = Math.min(stroked[1], area[1]);
-  stroked[2] = Math.max(stroked[2], area[2]); stroked[3] = Math.max(stroked[3], area[3]);
-  terrain.updateHeights(area);
-  objects.reposition(area);
-  grass.reseat(area);
-  const now = performance.now();
-  if (now - heightsAt > 120) { heightsAt = now; features.build(false); }
-};
-// and when the stroke ends: the last re-lay of paths and fences, and fireflies back over the new ground
-tools.onSculptEnd = () => {
-  // land moved under or beside water: it re-settles (the local refresh picks the stroke up from the hills);
-  // elsewhere the ground is already in place: re-lay paths and fences, and regrow the grass on the stroke
-  const [x0, z0] = world.tileAt(stroked[0], stroked[1]), [x1, z1] = world.tileAt(stroked[2], stroked[3]);
-  stroked[0] = stroked[1] = Infinity; stroked[2] = stroked[3] = -Infinity;
-  const r = grow([x0, z0, x1, z1], 1);
-  if (waterIn(grow(r, 2))) { worldDirty = true; return; }
-  drawn.hill.set(world.hill);
-  features.build(false); grass.rebuild(r); ambient.placeFlies();
-};
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
 let thumbs: ThumbClient | null = null;
@@ -305,7 +281,8 @@ function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWo
   const g = grass.params;
   if (gp.perTile !== g.perTile || gp.tallShare !== g.tallShare) { Object.assign(g, gp); grass.build(); }
   else if (gp.bladeTone !== g.bladeTone) { g.bladeTone = gp.bladeTone; grass.recolor(cur.ground); }
-  if (groups.has('terrain') || groups.has('water')) refreshWorld(); // plateaus, shores, water and everything on them
+  if (groups.has('terrain') || groups.has('water') || groups.has('islandEdge')) refreshWorld(); // plateaus, shores, water and everything on them
+  else if (groups.has('debris')) terrain.rebuildFragments();
   else if (groups.has('paths')) features.build(true);
   if (groups.has('trees')) { objects.rebuild((i) => TREES.has(i)); invalidateThumbs(); }
   if (groups.has('buildings')) { objects.rebuild((i) => BUILDINGS.has(i)); NIGHT_GLASS.set(TUNE.buildings.windowGlow); invalidateThumbs(); }

@@ -94,10 +94,10 @@ export function settle(W: World): [number, number, number, number] | null {
   wet.fill(0);
   const floor = SCR.floor;
   for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-    floor[tz * N + tx] = tileFloor(W, tx, tz);
-    if (W.surf[tz * N + tx] === Surface.Water) wet[tz * N + tx] = 1;
+    floor[tz * N + tx] = W.hasLand(tx, tz) ? tileFloor(W, tx, tz) : Infinity;
+    if (W.hasLand(tx, tz) && W.surf[tz * N + tx] === Surface.Water) wet[tz * N + tx] = 1;
   }
-  const free = (x: number, z: number) => W.inBounds(x, z) && !wet[z * N + x] && !W.pinned[z * N + x];
+  const free = (x: number, z: number) => W.hasLand(x, z) && !wet[z * N + x] && !W.pinned[z * N + x];
   // each painted body runs on from one place only: the steepest way off its lowest tile that has a way down
   const body = SCR.body.fill(-1), outlets: [number, number, number][] = [];
   for (let i = 0; i < N * N; i++) {
@@ -109,7 +109,7 @@ export function settle(W: World): [number, number, number, number] | null {
       const t = queue[q], tx = t % N, tz = (t / N) | 0;
       for (const [dx, dz] of DIRS) {
         const x = tx + dx, z = tz + dz;
-        if (!W.inBounds(x, z)) { drains = true; continue; } // reaches the rim: it pours off the island
+        if (!W.hasLand(x, z)) { drains = true; continue; } // reaches any exposed edge
         const j = z * N + x;
         if (wet[j] === 1 && body[j] < 0) { body[j] = i; queue.push(j); continue; }
         if (free(x, z) && floor[j] <= floor[t] - RUN_ON) {
@@ -132,7 +132,7 @@ export function settle(W: World): [number, number, number, number] | null {
         let joined = false, edge = false, bx = -1, bz = -1, best = floor[z * N + x] - 0.01;
         for (const [ex, ez] of DIRS) {
           const nx = x + ex, nz = z + ez;
-          if (!W.inBounds(nx, nz)) { edge = true; continue; }
+          if (!W.hasLand(nx, nz)) { edge = true; continue; }
           if ((nx !== px || nz !== pz) && wet[nz * N + nx] && floor[nz * N + nx] <= floor[z * N + x] + 0.02) joined = true;
           if (free(nx, nz) && floor[nz * N + nx] < best) { best = floor[nz * N + nx]; bx = nx; bz = nz; }
         }
@@ -180,6 +180,19 @@ export function settle(W: World): [number, number, number, number] | null {
     let sum = wetAt(wx, wz);
     for (const [ox, oz] of ring) sum += wetAt(wx + ox, wz + oz);
     M[i] = sum / 9;
+  }
+  // A painted pond that pours into the void reaches the full brink. The normal shore warp must not leave
+  // isolated flecks of grass between its surface and the waterfall sheet.
+  for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    if (!W.isPainted(tx, tz)) continue;
+    for (const [dx, dz] of DIRS) {
+      if (W.hasLand(tx + dx, tz + dz)) continue;
+      for (let a = 0; a <= K2; a++) for (let inward = 0; inward <= 2; inward++) {
+        const gx = tx * K2 + (dx === 1 ? K2 - inward : dx === -1 ? inward : a);
+        const gz = tz * K2 + (dz === 1 ? K2 - inward : dz === -1 ? inward : a);
+        M[gz * GN + gx] = Math.max(M[gz * GN + gx], 0.98);
+      }
+    }
   }
   // bridge abutments: where a bridge meets its bank, the bank stays dry right up to the tile edge (and pokes a
   // little under the deck end), so the wandering shore never opens a gap between the deck and the land
@@ -271,23 +284,13 @@ export function settle(W: World): [number, number, number, number] | null {
     C[i] = CARVE * t * t * (3 - 2 * t);
   }
 
-  // ---------- tile summaries: flow direction and springs (the top end of a stream) ----------
-  W.flow.fill(-1); W.spring.fill(0);
+  // ---------- tile summaries: flow direction ----------
+  W.flow.fill(-1);
   for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
     const t = tz * N + tx;
     if (!wet[t]) continue;
     const c = (tz * K2 + K2 / 2) * GN + tx * K2 + K2 / 2, fx = FX[c], fz = FZ[c];
     if (Math.hypot(fx, fz) > 0.2) W.flow[t] = Math.abs(fx) > Math.abs(fz) ? (fx > 0 ? 0 : 1) : (fz > 0 ? 2 : 3);
-    // a spring: a painted tile with a single wet neighbour, which lies lower (the water leaves, nothing feeds it)
-    if (wet[t] !== 1) continue;
-    let mates = 0, higher = false;
-    for (const [dx, dz] of DIRS) {
-      const nx = tx + dx, nz = tz + dz;
-      if (!W.inBounds(nx, nz) || !wet[nz * N + nx]) continue;
-      mates++;
-      if (floor[nz * N + nx] >= floor[t] - 0.02) higher = true;
-    }
-    if (mates === 1 && !higher) W.spring[t] = 1;
   }
   return changed;
 }
