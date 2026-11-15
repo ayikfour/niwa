@@ -9,9 +9,10 @@ export interface BuildHandlers {
   reset(): void;
   /** The menu opened and its thumbnails are missing or stale: render them into these canvases. */
   thumbs(canvases: Map<ThumbId, HTMLCanvasElement>): void;
+  cancelThumbs(): void;
 }
 
-const CATEGORIES = ['Nature', 'Buildings', 'Paths', 'Water & land', 'Decor'] as const;
+const CATEGORIES = ['Nature', 'Buildings', 'House', 'Shrine', 'Paths', 'Water & land', 'Decor'] as const;
 type Cat = typeof CATEGORIES[number];
 
 const svg = (d: string) => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -68,7 +69,8 @@ export function createBuildMenu(h: BuildHandlers) {
     ...ITEM_IDS.map((id) => ({ id, label: ITEMS[id].label, cat: ITEMS[id].category as Cat })),
     ...WORLD_TOOLS.map((w) => ({ id: w.id, label: w.label, cat: w.category as Cat })),
   ];
-  const canvases = new Map<ThumbId, HTMLCanvasElement>(), tiles = new Map<ToolId, HTMLButtonElement>();
+  const canvases = new Map<Cat, Map<ThumbId, HTMLCanvasElement>>(CATEGORIES.map(c => [c, new Map()]));
+  const tiles = new Map<ToolId, HTMLButtonElement>();
   const catBtns = new Map<Cat, HTMLButtonElement>(), catGrids = new Map<Cat, HTMLElement>();
   for (const cat of CATEGORIES) {
     const b = btn(cat, cat, () => showCat(cat));
@@ -78,7 +80,7 @@ export function createBuildMenu(h: BuildHandlers) {
   }
   for (const e of entries) {
     const c = document.createElement('canvas'); c.width = c.height = THUMB;
-    canvases.set(e.id, c);
+    canvases.get(e.cat)!.set(e.id, c);
     const n = catGrids.get(e.cat)!.children.length + 1;
     const t = btn('', `${e.label} (${n})`, () => h.select(e.id), 'tile');
     const l = document.createElement('span'); l.textContent = e.label;
@@ -86,23 +88,34 @@ export function createBuildMenu(h: BuildHandlers) {
     tiles.set(e.id, t); catGrids.get(e.cat)!.append(t);
   }
 
-  let cat: Cat = 'Nature', stale = true;
+  let cat: Cat = 'Nature';
+  const stale = new Set<Cat>(CATEGORIES);
+  const drawCurrent = () => {
+    if (panel.hidden) return;
+    const all = canvases.get(cat)!;
+    if (stale.delete(cat)) all.forEach(c => { c.dataset.ready = ''; });
+    const missing = new Map([...all].filter(([, c]) => c.dataset.ready !== '1'));
+    if (missing.size) h.thumbs(missing);
+  };
   const showCat = (c: Cat) => {
+    if (c !== cat) h.cancelThumbs();
     cat = c;
     catBtns.forEach((b, k) => b.classList.toggle('on', k === c));
     catGrids.forEach((g, k) => { g.hidden = k !== c; });
+    drawCurrent();
   };
   showCat(cat);
   const setOpen = (open: boolean) => {
     panel.hidden = !open; build.classList.toggle('on', open);
-    if (open && stale) { stale = false; h.thumbs(canvases); }
+    if (open) drawCurrent();
+    else h.cancelThumbs();
   };
 
   return {
     get open() { return !panel.hidden; },
     setOpen,
     /** Thumbnails need redrawing (the season changed): now if the menu is open, else when it next opens. */
-    invalidate() { stale = true; if (!panel.hidden) { stale = false; h.thumbs(canvases); } },
+    invalidate() { CATEGORIES.forEach(c => stale.add(c)); drawCurrent(); },
     /** Number keys pick the n-th item of the open category. */
     pick(n: number) {
       if (panel.hidden) return false;

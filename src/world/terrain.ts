@@ -40,12 +40,16 @@ export class Terrain {
   private factor: number[] = [];
   /** Per vertex: its ground sample (index into World.G). */
   private sampleOf: number[] = [];
+  /** Slope and curvature shade is shared by vertices that use the same ground sample. */
+  private shade = new Float32Array(0);
   private ground = '#7aa648';
 
-  constructor(private world: World, ground: string) { this.build(ground); }
+  constructor(private world: World, ground: string, private region?: readonly [number, number, number, number]) { this.build(ground); }
 
   build(ground: string) {
-    this.world.updatePlateau();
+    if (this.region) this.world.updatePlateau(...this.region);
+    else this.world.updatePlateau();
+    this.top?.geometry.dispose(); this.walls?.geometry.dispose();
     this.group.clear();
     this.top = this.buildTop();
     this.walls = this.buildWalls();
@@ -61,7 +65,7 @@ export class Terrain {
     SAND.set(TUNE.water.sand); BED.set(TUNE.water.bed);
     for (let i = from; i < (to < 0 ? col.count : to); i++) {
       const si = this.sampleOf[i], m = W.wmask[si];
-      c.copy(g).multiplyScalar(this.factor[i] * this.shape(si));
+      c.copy(g).multiplyScalar(this.factor[i] * this.shade[si]);
       if (m > 0.12) {
         // sand rises out of the water along the shore; under the water the bed goes dark and muddy
         const sand = Math.min(1, (m - 0.12) / 0.16), bed = Math.min(1, Math.max(0, (m - 0.5) / 0.25));
@@ -87,18 +91,27 @@ export class Terrain {
     return 1 - CURVE * Math.max(-1, Math.min(1, lap / 1.5)) - STEEP * t * t * (3 - 2 * t);
   }
 
+  private updateShade(gx0: number, gz0: number, gx1: number, gz1: number) {
+    for (let gz = gz0; gz <= gz1; gz++) for (let gx = gx0; gx <= gx1; gx++) {
+      const si = gz * GN + gx;
+      this.shade[si] = this.shape(si);
+    }
+  }
+
   /**
    * The land changed inside `area` ([x0, z0, x1, z1], world units; all of the island if omitted): move those
    * ground vertices in place, refresh their normals and colour, and rebuild the walls if the area reaches one
    * (or `walls` says a building's pad came or went). Only the touched vertex range is sent to the GPU.
    */
   updateHeights(area?: readonly [number, number, number, number], walls = !area) {
+    if (this.region) { this.build(this.ground); return; }
     const W = this.world, g = this.top.geometry, p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute;
     // tiles touched, one tile wider so normals and shading at the rim (which read neighbours) update too
     const tx0 = area ? Math.max(0, Math.floor(area[0] + HALF) - 1) : 0, tx1 = area ? Math.min(N - 1, Math.floor(area[2] + HALF) + 1) : N - 1;
     const tz0 = area ? Math.max(0, Math.floor(area[1] + HALF) - 1) : 0, tz1 = area ? Math.min(N - 1, Math.floor(area[3] + HALF) + 1) : N - 1;
     const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array;
     W.updateGround(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
+    this.updateShade(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       const v0 = (tz * N + tx) * per;
       for (let v = v0; v < v0 + per; v++) {
@@ -156,7 +169,8 @@ export class Terrain {
   private buildTop() {
     const W = this.world, pos: number[] = [], lip: number[] = [], idx: number[] = [];
     this.factor = []; this.sampleOf = [];
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
+    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       const base = pos.length / 3, x0 = tx - HALF, z0 = tz - HALF;
       for (let j = 0; j <= SUB; j++) for (let i = 0; i <= SUB; i++) {
         const x = x0 + i / SUB, z = z0 + j / SUB, si = (tz * K2 + j) * GN + tx * K2 + i;
@@ -176,8 +190,10 @@ export class Terrain {
     g.setAttribute('aLip', new THREE.Float32BufferAttribute(lip, 1));
     g.setIndex(idx);
     this.writeNormals(g);
+    this.shade = new Float32Array(W.G.length);
+    this.updateShade(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
     // bounds fixed to everything the land can reach, so edits never have to recompute them over every vertex
-    g.boundingBox = new THREE.Box3(new THREE.Vector3(-HALF, MIN_LEVEL * LH - CARVE + HILL_MIN, -HALF), new THREE.Vector3(HALF, MAX_LEVEL * LH + HILL_MAX, HALF));
+    g.boundingBox = new THREE.Box3(new THREE.Vector3(tx0 - HALF, MIN_LEVEL * LH - CARVE + HILL_MIN, tz0 - HALF), new THREE.Vector3(tx1 + 1 - HALF, MAX_LEVEL * LH + HILL_MAX, tz1 + 1 - HALF));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
     const m = new THREE.Mesh(g, toonMat({ vertexColors: true, ground: true, form: FORM, rock: TEX.cliff }));
     m.receiveShadow = true; m.castShadow = true;
@@ -191,7 +207,8 @@ export class Terrain {
    */
   private buildWalls() {
     const W = this.world, pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = [];
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
+    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       if (!this.hasWall(tx, tz)) continue;
       DIRS.forEach(([dx, dz]) => {
         const nx = tx + dx, nz = tz + dz, rim = !W.inBounds(nx, nz);

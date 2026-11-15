@@ -5,7 +5,7 @@ export const SEASON_ORDER: SeasonName[] = ['spring', 'summer', 'autumn', 'winter
 
 export interface Season {
   label: string;
-  oak: string; pine: string; bush: string; ground: string; bank: string;
+  oak: string; pine: string; maple: string; bush: string; ground: string; bank: string;
   /** Accent leaf colour and the share of leaves that use it (blossom, autumn reds, snow). */
   accent: [string, number];
   flowers: boolean;
@@ -18,10 +18,10 @@ export interface Season {
 
 // Colours carried over from the Pixzels shading lab.
 export const SEASONS: Record<SeasonName, Season> = {
-  spring: { label: 'Spring', oak: '#89b34d', accent: ['#e3b4bf', 0.045], pine: '#4e8a58', bush: '#7aa747', ground: '#7aa648', bank: '#a8986c', flowers: true, ice: 0, snow: 0, fireflies: 0.6 },
-  summer: { label: 'Summer', oak: '#5e9a3c', accent: ['#79ad4c', 0.25], pine: '#3e7a4b', bush: '#5a9140', ground: '#6c9a3e', bank: '#a39566', flowers: true, ice: 0, snow: 0, fireflies: 1 },
-  autumn: { label: 'Autumn', oak: '#d48d3c', accent: ['#c0532f', 0.4], pine: '#4b7651', bush: '#b9693a', ground: '#a79f50', bank: '#9c8a5e', flowers: false, ice: 0, snow: 0, fireflies: 0.3 },
-  winter: { label: 'Winter', oak: '#5e9a3c', accent: ['#79ad4c', 0.25], pine: '#3e7a4b', bush: '#5a9140', ground: '#6c9a3e', bank: '#d5dade', flowers: false, ice: 1, snow: 1, fireflies: 0 },
+  spring: { label: 'Spring', oak: '#d9adb8', accent: ['#f1d9d8', 0.32], pine: '#416b53', maple: '#8ca65c', bush: '#6f8d53', ground: '#72925b', bank: '#96927b', flowers: true, ice: 0, snow: 0, fireflies: 0.6 },
+  summer: { label: 'Summer', oak: '#638d58', accent: ['#a2b96b', 0.14], pine: '#355e4d', maple: '#638b4c', bush: '#5e8351', ground: '#688b55', bank: '#8d8c75', flowers: true, ice: 0, snow: 0, fireflies: 1 },
+  autumn: { label: 'Autumn', oak: '#b7844d', accent: ['#d19b59', 0.18], pine: '#3c654f', maple: '#c45d35', bush: '#8d8350', ground: '#8f9159', bank: '#8b8571', flowers: false, ice: 0, snow: 0, fireflies: 0.3 },
+  winter: { label: 'Winter', oak: '#8b857a', accent: ['#b6a99d', 0], pine: '#355e4d', maple: '#8b857a', bush: '#526b51', ground: '#688b55', bank: '#cdd5d9', flowers: false, ice: 1, snow: 1, fireflies: 0 },
 };
 
 const ca = new THREE.Color(), cb = new THREE.Color();
@@ -33,7 +33,7 @@ export function blendSeason(a: Season, b: Season, t: number): Season {
   if (t >= 1) return b;
   return {
     label: b.label,
-    oak: mix(a.oak, b.oak, t), pine: mix(a.pine, b.pine, t), bush: mix(a.bush, b.bush, t),
+    oak: mix(a.oak, b.oak, t), pine: mix(a.pine, b.pine, t), maple: mix(a.maple, b.maple, t), bush: mix(a.bush, b.bush, t),
     ground: mix(a.ground, b.ground, t), bank: mix(a.bank, b.bank, t),
     accent: [mix(a.accent[0], b.accent[0], t), a.accent[1] + (b.accent[1] - a.accent[1]) * t],
     flowers: t < 0.5 ? a.flowers : b.flowers,

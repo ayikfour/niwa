@@ -58,6 +58,7 @@ export class SnowMap {
     }
     // sheltered ground: under tree crowns (bare near the trunk) and along building walls
     for (const r of records) {
+      if (r.item === 'oak' || r.item === 'maple' || r.item === 'torii') continue; // no canopy or eaves over these footprints
       const def = ITEMS[r.item];
       if (def.canopy || r.item === 'bush') {
         const reach = r.item === 'bush' ? 0.55 : def.canopy! * 0.95, x0 = r.x + N / 2, z0 = r.z + N / 2;

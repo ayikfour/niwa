@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import { glassMat } from '../objects/build';
 import type { WorldTool } from '../tools/tools';
-import type { Season } from '../world/seasons';
+import { SEASONS, type Season } from '../world/seasons';
 import { Terrain } from '../world/terrain';
 import { Water } from '../world/water';
 import { Features } from '../world/features';
@@ -16,6 +16,9 @@ export type ThumbId = ItemId | WorldTool;
 export const THUMB = 40;
 /** How much of the cliff shows below the diorama's ground. */
 const SKIRT = 0.28;
+const PATCH: readonly [number, number, number, number] = [N - 9, N - 9, N - 1, N - 1];
+type ThumbCanvas = HTMLCanvasElement | OffscreenCanvas;
+interface PendingRead { id: ThumbId; canvas: ThumbCanvas; buffer: WebGLBuffer; sync: WebGLSync; generation: number }
 
 /**
  * Build-menu thumbnails, rendered by the game's own pipeline (toon light, outlines, grading, palette lock):
@@ -34,50 +37,111 @@ export class Thumbs {
   private water: Water;
   private features: Features;
   private buf = new Uint8Array(THUMB * THUMB * 4);
+  private gl: WebGL2RenderingContext | null = null;
+  private pending: PendingRead[] = [];
+  private generation = 0;
   private planes = [new THREE.Plane(new THREE.Vector3(1, 0, 0), 0), new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Plane(new THREE.Vector3(0, 1, 0), 1)];
 
-  constructor(private renderer: THREE.WebGLRenderer) {
+  constructor(private renderer: THREE.WebGLRenderer, private onPaint?: (id: ThumbId, bitmap: ImageBitmap) => void) {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (typeof gl.fenceSync === 'function' && typeof gl.getBufferSubData === 'function') this.gl = gl;
     this.rt.depthTexture = new THREE.DepthTexture(THUMB, THUMB);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(512, 512);
     Object.assign(this.sun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 0.5, far: 100 });
     this.sun.shadow.bias = -0.0005; this.sun.shadow.normalBias = 0.02;
-    this.terrain = new Terrain(this.world, '#7aa648');
+    // Only the far corner can appear in a preview (the widest shrine needs seven tiles).
+    this.terrain = new Terrain(this.world, '#7aa648', PATCH);
     this.water = new Water(this.world);
     this.features = new Features(this.world);
     this.scene.add(this.sun, this.sun.target, this.hemi, this.terrain.group, this.water.group, this.features.group);
   }
 
-  private jobs: [ThumbId, HTMLCanvasElement][] = [];
+  private jobs: [ThumbId, ThumbCanvas][] = [];
   private look!: Look; private season!: Season; private elev = 0;
   private landKey = '';
+  private hadWater = false;
+  private hadFeatures = false;
 
   /** Queue every thumbnail for redrawing (in the daytime look and the given season); tick() draws them. */
-  render(look: Look, season: Season, elev: number, out: Map<ThumbId, HTMLCanvasElement>) {
+  render(look: Look, season: Season, elev: number, out: ReadonlyMap<ThumbId, ThumbCanvas>) {
     this.look = { ...look }; this.season = season; this.elev = elev;
+    this.generation++;
     this.jobs = [...out];
   }
 
+  /** Stop hidden or obsolete category work; completed canvases remain available in the menu. */
+  cancel() { this.generation++; this.jobs = []; }
+  get busy() { return this.jobs.length > 0 || this.pending.length > 0; }
+
   /** Draw a few queued thumbnails (call once per frame, before the sky update, so the menu never stalls a frame). */
-  tick(n = 2) {
-    if (!this.jobs.length) return;
+  tick() {
+    this.collectReadbacks();
+    if (!this.jobs.length || this.pending.length >= 2) return;
     const r = this.renderer, prev = r.getRenderTarget();
     // daytime, no lamps: the night state is restored by this frame's sky update
-    const tint = U.uTint.value.clone(), night = U.uNight.value, lamps = U.uLampCount.value, glass = glassMat.color.clone(), bg = document.body.style.background;
+    const tint = U.uTint.value.clone(), night = U.uNight.value, lamps = U.uLampCount.value, glass = glassMat.color.clone();
+    const bg = typeof document === 'undefined' ? '' : document.body.style.background;
     U.uTint.value.set(1, 1, 1); U.uNight.value = 0; U.uLampCount.value = 0; glassMat.color.set('#9fb4ba');
     const snowMapOn = U.uSnowMapOn.value; U.uSnowMapOn.value = 0; // the map belongs to the real island
     r.clippingPlanes = this.planes;
-    for (const [id, canvas] of this.jobs.splice(0, n)) this.one(id, this.look, this.season, this.elev, canvas);
+    const [id, canvas] = this.jobs.shift()!;
+    this.one(id, this.look, this.season, this.elev, canvas);
     r.clippingPlanes = [];
     U.uSnowMapOn.value = snowMapOn; U.uTint.value.copy(tint); U.uNight.value = night; U.uLampCount.value = lamps; glassMat.color.copy(glass);
-    document.body.style.background = bg;
+    if (typeof document !== 'undefined') document.body.style.background = bg;
     r.setRenderTarget(prev);
   }
 
-  private one(id: ThumbId, look: Look, season: Season, elev: number, canvas: HTMLCanvasElement) {
+  private paint(id: ThumbId, canvas: ThumbCanvas) {
+    const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+    const img = ctx.createImageData(THUMB, THUMB);
+    for (let y = 0; y < THUMB; y++) img.data.set(this.buf.subarray((THUMB - 1 - y) * THUMB * 4, (THUMB - y) * THUMB * 4), y * THUMB * 4);
+    ctx.putImageData(img, 0, 0);
+    if ('dataset' in canvas) canvas.dataset.ready = '1';
+    else this.onPaint?.(id, canvas.transferToImageBitmap());
+  }
+
+  /** WebGL2 pixel-pack buffers let the main frame continue while the thumbnail transfers. */
+  private queueReadback(id: ThumbId, canvas: ThumbCanvas, art: THREE.WebGLRenderTarget) {
+    const gl = this.gl;
+    if (gl && this.pending.length < 2) {
+      const buffer = gl.createBuffer();
+      if (buffer) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, this.buf.byteLength, gl.STREAM_READ);
+        gl.readPixels(0, 0, THUMB, THUMB, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        if (sync) { gl.flush(); this.pending.push({ id, canvas, buffer, sync, generation: this.generation }); return; }
+        gl.deleteBuffer(buffer);
+      }
+    }
+    this.renderer.readRenderTargetPixels(art, 0, 0, THUMB, THUMB, this.buf);
+    this.paint(id, canvas);
+  }
+
+  private collectReadbacks() {
+    const gl = this.gl;
+    if (!gl) return;
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      const job = this.pending[i], state = gl.clientWaitSync(job.sync, 0, 0);
+      if (state === gl.TIMEOUT_EXPIRED) continue;
+      if (state !== gl.WAIT_FAILED && job.generation === this.generation) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.buffer);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.buf);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        this.paint(job.id, job.canvas);
+      }
+      gl.deleteSync(job.sync); gl.deleteBuffer(job.buffer);
+      this.pending.splice(i, 1);
+    }
+  }
+
+  private one(id: ThumbId, look: Look, season: Season, elev: number, canvas: ThumbCanvas) {
     const W = this.world, item = id in ITEMS ? ITEMS[id as ItemId] : null;
     // the diorama: an rw × rd patch of tiles in the island's far corner (its +x / +z cliffs face the camera)
-    const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.canopy ? [2, 2] : [1, 1]) : id === 'water' ? [4, 4] : [3, 3];
+    const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.habitat ? [3, 3] : item.canopy ? [2, 2] : [1, 1]) : id === 'water' ? [4, 4] : [3, 3];
     const x0 = N - rw, z0 = N - rd;
     W.h.fill(0); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.hint.fill(-1); W.hill.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));
@@ -88,6 +152,12 @@ export class Thumbs {
       for (const [lx, lz] of [[0, 1], [1, 1], [2, 1]]) set(lx, lz, (i) => { W.fence[i] = 1; });
     } else if (id === 'water') {
       for (const [lx, lz] of [[1, 1], [2, 1], [1, 2], [2, 2]]) set(lx, lz, (i) => { W.surf[i] = Surface.Water; });
+    } else if (item?.shore) {
+      for (let lx = 0; lx < rw; lx++) set(lx, rd - 1, i => { W.surf[i] = Surface.Water; });
+    } else if (item?.habitat === 'water') {
+      for (const [lx, lz] of [[1, 1], [2, 1], [1, 2], [2, 2]]) set(lx, lz, i => { W.surf[i] = Surface.Water; });
+    } else if (item?.habitat === 'shore') {
+      for (let lx = 0; lx < rw; lx++) set(lx, rd - 1, i => { W.surf[i] = Surface.Water; });
     } else if (id === 'raise') { // a little two-step hill
       for (const [lx, lz, lv] of [[1, 1, 1], [2, 1, 1], [1, 2, 1], [2, 2, 2]]) set(lx, lz, (i) => { W.h[i] = lv; });
     }
@@ -101,13 +171,20 @@ export class Thumbs {
       }
     }
     // items share the same plain patch: only rebuild the scratch land when it differs from the last one
-    const key = `${item ? 'item' : id}:${rw}x${rd}:${season.ground}`;
+    // Plain item dioramas share one flat island; their visible footprint is set by clipping and camera.
+    const kind = item ? item.shore || item.habitat || 'item' : id;
+    const key = `${kind === 'item' ? kind : `${kind}:${rw}x${rd}`}:${season.ground}`;
     if (key !== this.landKey) {
+      const wantsWater = id === 'water' || !!item?.shore || item?.habitat === 'water' || item?.habitat === 'shore';
+      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'fence';
+      const wasFirstPlain = !this.landKey && kind === 'item';
       this.landKey = key;
-      W.solveWater();
-      this.terrain.build(season.ground);
-      this.water.build();
-      this.features.build();
+      if (wantsWater || this.hadWater) W.solveWater(PATCH);
+      if (wasFirstPlain) this.terrain.recolor(season.ground);
+      else this.terrain.build(season.ground);
+      if (wantsWater || this.hadWater) this.water.build();
+      if (wantsFeatures || this.hadFeatures) this.features.build();
+      this.hadWater = wantsWater; this.hadFeatures = wantsFeatures;
     }
 
     // the item, standing in the middle of the patch
@@ -115,8 +192,12 @@ export class Thumbs {
     let model: THREE.Object3D | null = null;
     if (item) {
       const m = item.build(makeRng(7));
-      m.recolor(id === 'flowers' ? { ...season, flowers: true } : season);
-      m.root.position.set(cx, 0, cz);
+      const exemplar = id === 'ginkgo' || id === 'chrysanthemum' ? SEASONS.autumn
+        : id === 'camellia' ? SEASONS.winter : id === 'lotus' ? SEASONS.summer
+        : id === 'plum' || id === 'hydrangea' ? SEASONS.spring : season;
+      m.recolor(id === 'flowers' ? { ...season, flowers: true } : exemplar);
+      const waterY = item.habitat === 'water' ? W.waterAt(cx, cz) : NaN;
+      m.root.position.set(cx, Number.isFinite(waterY) ? waterY + 0.025 : 0, cz);
       model = m.root;
       this.scene.add(model);
     }
@@ -151,11 +232,10 @@ export class Thumbs {
     const r = this.renderer;
     r.setRenderTarget(this.rt); r.setClearColor('#000000', 0); r.clear(); r.render(this.scene, this.cam);
     const art = this.post.renderArt(r);
-    r.readRenderTargetPixels(art, 0, 0, THUMB, THUMB, this.buf);
-    if (model) this.scene.remove(model);
-
-    const ctx = canvas.getContext('2d')!, img = ctx.createImageData(THUMB, THUMB);
-    for (let y = 0; y < THUMB; y++) img.data.set(this.buf.subarray((THUMB - 1 - y) * THUMB * 4, (THUMB - y) * THUMB * 4), y * THUMB * 4);
-    ctx.putImageData(img, 0, 0);
+    this.queueReadback(id, canvas, art);
+    if (model) {
+      this.scene.remove(model);
+      model.traverse(o => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
+    }
   }
 }

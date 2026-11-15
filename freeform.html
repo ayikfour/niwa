@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Niwa — Freeform study</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div id="app"></div>
+  <main class="study-ui">
+    <div class="heading">
+      <div class="eyebrow">NIWA · LANDSCAPE STUDY</div>
+      <h1>Beyond the grid</h1>
+      <p>One island, a drawn path, and a house that belongs anywhere.</p>
+      <div class="links"><a href="/stamps.html">Organic stamps study ↗</a><a href="/">Tile world ↗</a></div>
+    </div>
+    <div class="controls" aria-label="Freeform prototype controls">
+      <div class="modes" role="group" aria-label="Edit mode">
+        <button type="button" data-mode="house" class="active">Move house</button>
+        <button type="button" data-mode="path">Shape path</button>
+      </div>
+      <label class="angle">House angle <input id="angle" type="range" min="-180" max="180" step="1" value="16"><output id="angle-value">16°</output></label>
+      <button type="button" id="reset">Reset study</button>
+    </div>
+    <div class="hint" id="hint">Drag the house to try a new site · rotate it with the slider</div>
+    <div class="navigation">Drag empty ground to pan · wheel to zoom · Q / E to turn the view</div>
+  </main>
+  <script type="module" src="/src/prototype/freeform.ts"></script>
+</body>
+</html>

@@ -6,7 +6,8 @@ const rand = makeRng(7);
 type Put = (x: number, y: number, r: number, g: number, b: number, a?: number) => void;
 
 export function pixelCanvas(w: number, h: number, draw: (put: Put) => void) {
-  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const c = typeof document === 'undefined' ? new OffscreenCanvas(w, h) : document.createElement('canvas');
+  c.width = w; c.height = h;
   const ctx = c.getContext('2d')!, img = ctx.createImageData(w, h);
   const put: Put = (x, y, r, g, b, a = 255) => {
     if (x < 0 || y < 0 || x >= w || y >= h) return;
@@ -88,6 +89,18 @@ export const atlas = pixelCanvas(ATW, ATH, (put) => {
     }
     put(ox + 2, 41, 120, 160, 80); put(ox + 4, 40, 120, 160, 80);
   }
+  // Japanese iris: long blade leaves and three falling violet petals around a pale centre.
+  for (let v = 0; v < 2; v++) {
+    const ox = 64 + v * 8, petal = v ? [128, 112, 178] : [87, 107, 178];
+    for (let y = 39; y <= 47; y++) {
+      put(ox + 3, y, 78, 119, 74);
+      if (y > 42) { put(ox + Math.max(0, 3 - Math.floor((y - 42) / 2)), y, 92, 133, 78); put(ox + Math.min(7, 4 + Math.floor((y - 42) / 2)), y, 73, 111, 69); }
+    }
+    for (const [x, y] of [[1, 36], [2, 35], [2, 34], [3, 35], [4, 34], [5, 35], [6, 36], [1, 37], [2, 38], [5, 38], [6, 37]]) {
+      put(ox + x, y, petal[0], petal[1], petal[2]);
+    }
+    put(ox + 3, 36, 224, 199, 110); put(ox + 4, 36, 232, 220, 169);
+  }
 });
 /** UV rect [u0, v0, u1, v1] of an atlas cell given in pixels. */
 export const cell = (x: number, y: number, w: number, h: number): [number, number, number, number] => [x / ATW, 1 - (y + h) / ATH, (x + w) / ATW, 1 - y / ATH];
@@ -95,6 +108,7 @@ export const CELLS = {
   tufts: [0, 1, 2, 3].map(v => cell(v * 8, 16, 8, 8)),
   tall: [0, 1, 2, 3, 4, 5].map(v => cell(v * 8, 32, 8, 16)),
   flowers: [0, 1, 2, 3, 4, 5].map(i => cell(32 + i * 8, 16, 8, 8)),
+  irises: [cell(64, 32, 8, 16), cell(72, 32, 8, 16)],
   sprout: cell(80, 16, 8, 8),
   reeds: [cell(48, 32, 8, 16), cell(56, 32, 8, 16)],
 };
@@ -233,6 +247,20 @@ function roofTiles(p: Put, tileW: number, stagger: number, body: number[], wood:
   }
 }
 
+/** Rounded grey kawara ridges: highlight on each crest, dark trough and staggered tile ends. */
+function kawara(p: Put) {
+  const CW = q(4), RH = q(8), base = [112, 123, 126];
+  for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) {
+    const row = Math.floor(y / RH), shift = row % 2 ? Math.round(CW / 2) : 0;
+    const u = (x + shift) % CW, v = y % RH, crest = Math.cos((u / CW) * Math.PI * 2);
+    const tone = crest > 0.65 ? 22 : crest < -0.5 ? -20 : 0;
+    const joint = v === RH - 1 ? -36 : v === 0 ? 12 : 0;
+    const grain = hash3(x, y, 0, 63) > 0.94 ? -10 : 0;
+    const c = add(base, tone + joint + grain);
+    p(x, y, clamp8(c[0]), clamp8(c[1]), clamp8(c[2]));
+  }
+}
+
 // ---------- surface textures ----------
 export const TEX = {
   // lime plaster: soft mottling, fine speckle, a few hairline cracks
@@ -253,6 +281,8 @@ export const TEX = {
   boards: pixelCanvas(T, T, (p) => planks(p, (v) => [v, v * 0.97, v * 0.93], 214)),
   roof: pixelCanvas(T, T, (p) => roofTiles(p, 4, 2, [178, 94, 60], false)),
   shingle: pixelCanvas(T, T, (p) => roofTiles(p, 6, 3, [186, 122, 66], true)),
+  tile: pixelCanvas(T, T, kawara),
+  thatch: pixelCanvas(T, T, (p) => roofTiles(p, 6, 3, [160, 143, 103], true)),
   // coursed stone: each block lit on its top-left edge, shadowed on its bottom-right, speckled, in grey mortar
   stone: pixelCanvas(T, T, (p) => {
     const BH = q(5), BW = q(6), SG = q(3);

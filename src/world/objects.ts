@@ -29,14 +29,33 @@ const BLOB_MAT = new THREE.ShaderMaterial({
 });
 /** Blobs per item: [radius x, radius z, strength]. A tight contact shadow plus, for trees, a wide soft canopy one. */
 function blobsFor(item: ItemId): [number, number, number][] {
+  if (item.startsWith('shrine')) return [[2.35, 2.15, 0.32]];
+  if (item.startsWith('house')) return [[2.0, 1.8, 0.32]];
   switch (item) {
     case 'oak': return [[0.75, 0.75, 0.55], [2.0, 2.0, 0.3]];
     case 'pine': return [[0.68, 0.68, 0.5], [1.55, 1.55, 0.28]];
+    case 'maple': return [[0.68, 0.68, 0.5], [1.65, 1.65, 0.26]];
+    case 'bamboo': return [[0.52, 0.52, 0.34]];
     case 'bush': return [[0.65, 0.65, 0.45]];
     case 'rock': return [[0.5, 0.5, 0.4]];
+    case 'plum': return [[0.58, 0.58, 0.4], [1.45, 1.45, 0.24]];
+    case 'ginkgo': return [[0.6, 0.6, 0.43], [1.6, 1.6, 0.26]];
+    case 'cedar': return [[0.55, 0.55, 0.43], [1.1, 1.1, 0.22]];
+    case 'camellia': case 'hydrangea': return [[0.62, 0.62, 0.36]];
+    case 'chrysanthemum': return [[0.4, 0.4, 0.25]];
+    case 'reeds': return [[0.38, 0.38, 0.18]];
+    case 'sasa': return [[0.48, 0.48, 0.2]];
     case 'cottage': return [[1.9, 1.7, 0.32]];
     case 'barn': return [[1.6, 2.2, 0.32]];
     case 'well': return [[0.6, 0.6, 0.38]];
+    case 'torii': return [[1.1, 0.5, 0.24]];
+    case 'gardenGate': return [[1.55, 0.55, 0.23]];
+    case 'wisteriaArbor': return [[1.55, 1.05, 0.24]];
+    case 'teaStall': return [[1.4, 1.05, 0.28]];
+    case 'fieldShelter': return [[1.35, 1.05, 0.27]];
+    case 'riceRack': return [[1.5, 0.55, 0.2]];
+    case 'waterwheelShed': return [[1.5, 1.1, 0.28]];
+    case 'pondLanding': return [[1.1, 1.15, 0.23]];
     case 'lantern': return [[0.28, 0.28, 0.35]];
     default: return [];
   }
@@ -94,6 +113,11 @@ export class Objects {
   has(id: number) { return this.live.has(id); }
   get(id: number) { return this.live.get(id)?.rec; }
   occupied(tx: number, tz: number) { return this.occ[this.world.idx(tx, tz)] !== 0; }
+  /** A torii occupies its footprint but lets paths and water pass underneath. */
+  blocksLand(tx: number, tz: number) {
+    const id = this.occ[this.world.idx(tx, tz)];
+    return id !== 0 && this.live.get(id)?.rec.item !== 'torii';
+  }
   private blockedBy(tx: number, tz: number, ignore: number) { const o = this.occ[this.world.idx(tx, tz)]; return o !== 0 && o !== ignore; }
 
   rec(item: ItemId, x: number, z: number, rot = 0, seed = newSeed()): Rec { return { id: this.nextId++, item, x, z, rot, seed }; }
@@ -122,6 +146,15 @@ export class Objects {
     return [ax - HALF + w / 2, az - HALF + d / 2];
   }
 
+  /** The tile just past each cell on the model's front edge after rotation. */
+  static frontWaterTiles(item: ItemId, x: number, z: number, rot: number): [number, number][] {
+    const fp = Objects.footprint(item, x, z, rot);
+    const fx = rot % 4 === 1 ? 1 : rot % 4 === 3 ? -1 : 0;
+    const fz = rot % 4 === 0 ? 1 : rot % 4 === 2 ? -1 : 0;
+    const edge = Math.max(...fp.map(([tx, tz]) => tx * fx + tz * fz));
+    return fp.filter(([tx, tz]) => tx * fx + tz * fz === edge).map(([tx, tz]) => [tx + fx, tz + fz]);
+  }
+
   // ---------- rules ----------
   /** Can `item` go at (x, z)? `ignore` is an object being moved (it doesn't block itself). */
   check(item: ItemId, x: number, z: number, rot: number, ignore = 0): Check {
@@ -131,7 +164,18 @@ export class Objects {
       if (!W.inBounds(t0x, t0z)) return no;
       const lv = W.level(t0x, t0z);
       for (const [tx, tz] of tiles) {
-        if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || W.isWater(tx, tz) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
+        if (!W.inBounds(tx, tz) || W.level(tx, tz) !== lv || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
+      }
+      if (def.shore) {
+        const front = Objects.frontWaterTiles(item, x, z, rot);
+        if (def.shore === 'landing' && !front.every(([tx, tz]) => W.isWater(tx, tz))) return no;
+        if (def.shore === 'wheel') {
+          // Local +X is the wheel side. After turning, it is (fz, -fx).
+          const fx = rot % 4 === 1 ? 1 : rot % 4 === 3 ? -1 : 0;
+          const fz = rot % 4 === 0 ? 1 : rot % 4 === 2 ? -1 : 0;
+          const wheelTile = front.reduce((best, tile) => tile[0] * fz - tile[1] * fx > best[0] * fz - best[1] * fx ? tile : best);
+          if (!W.isWater(wheelTile[0], wheelTile[1])) return no;
+        }
       }
       // buildings need (nearly) flat ground: the Flatten brush makes room for them on a hill
       const [ex, ez] = tiles[tiles.length - 1], [lo, hi] = W.hillRange(t0x, t0z, ex, ez);
@@ -149,7 +193,13 @@ export class Objects {
     const [tx, tz] = W.tileAt(x, z);
     if (!W.inBounds(tx, tz)) return no;
     const s = W.surface(tx, tz);
-    if (W.isWater(tx, tz) || W.wetAt(x, z) > 0.3 || (def.grass && s !== Surface.Grass)) return no;
+    const wet = W.wetAt(x, z);
+    if (def.habitat === 'water') {
+      if (!W.isWater(tx, tz) || wet < 0.6 || !Number.isFinite(W.waterAt(x, z))) return no;
+    } else {
+      if (W.isWater(tx, tz) || wet > 0.3 || (def.grass && s !== Surface.Grass)) return no;
+      if (def.habitat === 'shore' && ![[0.7, 0], [-0.7, 0], [0, 0.7], [0, -0.7]].some(([dx, dz]) => W.wetAt(x + dx, z + dz) > 0.35)) return no;
+    }
     if (W.hasFence(tx, tz) && item !== 'flowers' && item !== 'tallGrass') return no; // only small plants grow between rails
     // keep clear of buildings, including the canopy's reach over them
     const r = def.canopy ?? def.radius * 0.55;
@@ -159,7 +209,7 @@ export class Objects {
     }
     // stay inside the island and off step edges for the trunk
     if (Math.abs(x) > HALF - 0.12 || Math.abs(z) > HALF - 0.12) return no;
-    if (W.slopeAt(x, z) > 0.9) return no; // nothing grows out of a cliff face
+    if (def.habitat !== 'water' && W.slopeAt(x, z) > 0.9) return no; // nothing grows out of a cliff face
     for (const { rec } of this.live.values()) {
       const o = ITEMS[rec.item];
       if (o.grid || rec.id === ignore) continue;
@@ -185,8 +235,15 @@ export class Objects {
       // on its plateau, at the lowest hill point of the footprint (so it never floats)
       const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot), [tx, tz] = fp[0], [ex, ez] = fp[fp.length - 1];
       y = this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) + this.world.hillRange(tx, tz, ex, ez)[0] : 0;
+      if (rec.item === 'torii' && fp.some(([x, z]) => this.world.isWater(x, z))) {
+        // The threshold follows the uncarved bank; the footings extend into the stream.
+        y = this.world.landAt(rec.x, rec.z);
+      }
     }
-    else y = this.world.heightAt(rec.x, rec.z);
+    else if (def.habitat === 'water') {
+      const wy = this.world.waterAt(rec.x, rec.z);
+      y = Number.isFinite(wy) ? wy + 0.025 : this.world.heightAt(rec.x, rec.z);
+    } else y = this.world.heightAt(rec.x, rec.z);
     root.position.set(rec.x, y, rec.z);
     root.rotation.y = def.rotates ? rec.rot * Math.PI / 2 : 0;
   }
@@ -203,7 +260,10 @@ export class Objects {
     this.live.set(rec.id, { rec, model, holder, blobs });
     this.nextId = Math.max(this.nextId, rec.id + 1);
     if (ITEMS[rec.item].grid) {
-      for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot)) { this.occ[this.world.idx(tx, tz)] = rec.id; this.world.pinned[this.world.idx(tx, tz)] = 1; }
+      for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot)) {
+        this.occ[this.world.idx(tx, tz)] = rec.id;
+        if (rec.item !== 'torii') this.world.pinned[this.world.idx(tx, tz)] = 1;
+      }
       this.onGridChange?.();
     }
   }
@@ -216,7 +276,10 @@ export class Objects {
     l.blobs?.geometry.dispose();
     this.live.delete(id);
     if (ITEMS[l.rec.item].grid) {
-      for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot)) { this.occ[this.world.idx(tx, tz)] = 0; this.world.pinned[this.world.idx(tx, tz)] = 0; }
+      for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot)) {
+        this.occ[this.world.idx(tx, tz)] = 0;
+        if (l.rec.item !== 'torii') this.world.pinned[this.world.idx(tx, tz)] = 0;
+      }
       this.onGridChange?.();
     }
   }

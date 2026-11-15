@@ -51,6 +51,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
       uExposure: { value: 1 }, uSat: { value: 1 }, uContrast: { value: 1 }, uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
       uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() }, uBgAlpha: { value: 1 },
+      uFogOn: { value: 0 }, uFogY: { value: -1.4 }, uFogInvVP: { value: new THREE.Matrix4() }, uFogColor: { value: new THREE.Vector3() },
       uTone: { value: 0 }, uToneShadow: { value: new THREE.Vector3(1, 1, 1) }, uToneHigh: { value: new THREE.Vector3(1, 1, 1) },
       tPalLut: { value: PALETTE_LUT }, uPalRgb: { value: PALETTE_RGB }, uPalOn: { value: 0 }, uPalDither: { value: 0.6 },
     },
@@ -61,13 +62,43 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uniform float uEdges; uniform float uEdge; uniform float uRim; uniform vec3 uRimColor; uniform float uOutline; uniform vec3 uOutlineColor;
       uniform float uShafts; uniform vec2 uShaftDir; uniform float uShaftWidth; uniform float uShaftSpeed;
       uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg; uniform float uBgAlpha;
+      uniform float uFogOn; uniform float uFogY; uniform mat4 uFogInvVP; uniform vec3 uFogColor;
       uniform float uTone; uniform vec3 uToneShadow; uniform vec3 uToneHigh;
       uniform sampler2D tPalLut; uniform vec3 uPalRgb[${MAX_PAL}]; uniform float uPalOn; uniform float uPalDither;
       float D(vec2 p){ return texture2D(tDepth, (p + 0.5) / uRes).r; }
+      vec3 worldAt(vec2 ndc, float depth){
+        vec4 p = uFogInvVP * vec4(ndc, depth, 1.0);
+        return p.xyz / p.w;
+      }
+      float mist(vec2 xz){
+        vec2 drift = vec2(uTime * 0.009, uTime * 0.004);
+        float n = 0.62 * vnoise(xz * 0.16 + drift) + 0.38 * vnoise(xz * 0.34 - drift * 0.6 + 17.0);
+        float reach = max(abs(xz.x), abs(xz.y)) + (n - 0.5) * 4.0;
+        return (1.0 - smoothstep(38.0, 70.0, reach)) * (0.76 + 0.22 * n);
+      }
+      vec3 paletteColor(vec3 c, vec2 px){
+        if (uPalOn < 0.5) return c;
+        vec3 gq = floor(clamp(c, 0.0, 1.0) * ${LUT_N - 1}.0 + 0.5);
+        vec4 e = texture2D(tPalLut, vec2((gq.r + gq.b * ${LUT_N}.0 + 0.5) / ${LUT_N * LUT_N}.0, (gq.g + 0.5) / ${LUT_N}.0));
+        float t = e.b;
+        float p = smoothstep(0.5 - 0.5 * uPalDither, 0.5, t) * 0.5;
+        int k = int(((bayer4(px) < p) ? e.g : e.r) * 255.0 + 0.5);
+        return uPalRgb[k];
+      }
       void main(){
         vec2 px = floor(gl_FragCoord.xy); // one fragment per art pixel
         vec4 src = texture2D(tColor, (px + 0.5) / uRes);
-        if (src.a < 0.01) { gl_FragColor = vec4(uBg, uBgAlpha); return; }
+        if (src.a < 0.01) {
+          if (uFogOn < 0.5) { gl_FragColor = vec4(uBg, uBgAlpha); return; }
+          vec2 ndc = (px + 0.5) / uRes * 2.0 - 1.0;
+          vec3 nearP = worldAt(ndc, -1.0), farP = worldAt(ndc, 1.0);
+          float along = (uFogY - nearP.y) / (farP.y - nearP.y);
+          vec2 xz = mix(nearP.xz, farP.xz, along);
+          float fog = mist(xz);
+          if (fog < 0.005) { gl_FragColor = vec4(uBg, uBgAlpha); return; }
+          gl_FragColor = vec4(mix(uBg, uFogColor, fog), 1.0);
+          return;
+        }
         vec3 c = pow(max(src.rgb * uExposure, 0.0), vec3(1.0 / 2.2));
         if (uEdges > 0.5) {
           float d = D(px);
@@ -92,15 +123,16 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
           c = mix(c, c * mix(ts, th, smoothstep(0.15, 0.75, lt)), uTone);
         }
         if (uPosterize > 1.5) c = floor(c * uPosterize + bayer4(px) * 0.999) / uPosterize;
-        if (uPalOn > 0.5) {
-          // nearest two palette colours (precomputed per colour, see ensurePaletteLut); ordered dither picks
-          // between them, only near the halfway point, so flat areas stay one clean colour
-          vec3 gq = floor(clamp(c, 0.0, 1.0) * ${LUT_N - 1}.0 + 0.5);
-          vec4 e = texture2D(tPalLut, vec2((gq.r + gq.b * ${LUT_N}.0 + 0.5) / ${LUT_N * LUT_N}.0, (gq.g + 0.5) / ${LUT_N}.0));
-          float t = e.b;
-          float p = smoothstep(0.5 - 0.5 * uPalDither, 0.5, t) * 0.5;
-          int k = int(((bayer4(px) < p) ? e.g : e.r) * 255.0 + 0.5);
-          c = uPalRgb[k];
+        c = paletteColor(c, px);
+        if (uFogOn > 0.5) {
+          vec2 ndc = (px + 0.5) / uRes * 2.0 - 1.0;
+          vec3 nearP = worldAt(ndc, -1.0), farP = worldAt(ndc, 1.0);
+          float along = (uFogY - nearP.y) / (farP.y - nearP.y);
+          vec2 xz = mix(nearP.xz, farP.xz, along);
+          float y = worldAt(ndc, D(px) * 2.0 - 1.0).y;
+          // Fully converge with the sky's mist color before the cliff geometry ends.
+          float below = 1.0 - smoothstep(-2.4, -0.8, y);
+          c = mix(c, mix(uBg, uFogColor, mist(xz)), below);
         }
         gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
       }`,
@@ -125,12 +157,12 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
     mat,
     /** Run both passes onto the screen. */
     render(renderer: THREE.WebGLRenderer) {
-      ensurePaletteLut(renderer);
       this.renderArt(renderer);
       renderer.setRenderTarget(null); renderer.render(scene, camera);
     },
     /** Only the art pass: the finished image at art resolution (used for the build menu's thumbnails). */
     renderArt(renderer: THREE.WebGLRenderer) {
+      ensurePaletteLut(renderer);
       if (art.width !== rt.width || art.height !== rt.height) art.setSize(rt.width, rt.height);
       renderer.setRenderTarget(art); renderer.render(artScene, camera);
       return art;
@@ -160,5 +192,5 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   u.uBg.value.copy(srgb(P.background));
   u.uTone.value = P.tone; u.uToneShadow.value.copy(srgb(P.toneShadow)); u.uToneHigh.value.copy(srgb(P.toneHigh));
   u.uPalOn.value = P.palette ? 1 : 0; u.uPalDither.value = P.paletteDither;
-  if (document.body.style.background !== P.background) document.body.style.background = P.background;
+  if (typeof document !== 'undefined' && document.body.style.background !== P.background) document.body.style.background = P.background;
 }

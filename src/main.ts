@@ -4,12 +4,12 @@ import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
-import { U } from './render/shared';
+import { U, srgb } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
 import type { Tuning } from './ui/lookPanel';
 import { createBuildMenu } from './ui/buildMenu';
-import { Thumbs } from './render/thumbs';
+import { ThumbClient } from './render/thumbClient';
 import { readSave, writeSave } from './world/save';
 import { ITEMS } from './objects/catalog';
 import { History } from './tools/history';
@@ -44,13 +44,14 @@ document.getElementById('app')!.appendChild(renderer.domElement);
 const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
 rt.depthTexture = new THREE.DepthTexture(1, 1);
 const post = createPost(rt);
+post.mat.uniforms.uFogOn.value = 1;
 
 // ---------- scene ----------
 const scene = new THREE.Scene();
 const hemi = new THREE.HemisphereLight('#ffffff', '#8a8f7a', 1);
 const sun = new THREE.DirectionalLight('#ffffff', 1);
 sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.mapSize.set(3072, 3072);
 // the shadow map covers the whole island (plus room for tall trees and the sun's slant)
 const SH = HALF + 10;
 Object.assign(sun.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 0.5, far: 100 + N });
@@ -104,7 +105,7 @@ function refreshWorld() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), pinned: world.pinned.slice(), hill: world.hill.slice(), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), surf: world.surf.slice(), fence: world.fence.slice(), spring: world.spring.slice(), bridge: world.bridge.slice(), pinned: world.pinned.slice(), hill: world.hill.slice(), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 type Rect = [number, number, number, number];
 const grow = (r: Rect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
@@ -116,18 +117,21 @@ const waterIn = (r: Rect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r
 function refreshEdits() {
   worldDirty = false;
   const was = drawn, now = landState();
-  let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
+  let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null, fenceChanged = false, onlyPinned = true;
   const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone;
   const mark = (r: Rect | null, x: number, z: number): Rect => r ? [Math.min(r[0], x), Math.min(r[1], z), Math.max(r[2], x), Math.max(r[3], z)] : [x, z, x, z];
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
-    if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.pinned[t] !== now.pinned[t] || was.bridge[t] !== now.bridge[t]) { // a bridge shapes its banks
+    if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.pinned[t] !== now.pinned[t] || was.bridge[t] !== now.bridge[t] || was.spring[t] !== now.spring[t]) { // a bridge or spring shapes its banks
       land = mark(land, x, z);
+      if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.bridge[t] !== now.bridge[t] || was.spring[t] !== now.spring[t]) onlyPinned = false;
       if (pathy(was.surf[t]) || pathy(now.surf[t]) || was.bridge[t] !== now.bridge[t]) paths = mark(paths, x, z); // paths join bridges
     }
-    else if (was.fence[t] !== now.fence[t] || was.occ[t] !== now.occ[t]) deco = mark(deco, x, z); // grass only grows around these
+    if (was.fence[t] !== now.fence[t]) fenceChanged = true;
+    if (was.fence[t] !== now.fence[t] || was.occ[t] !== now.occ[t]) deco = mark(deco, x, z); // grass only grows around these
   }
   for (let i = 0; i < HN * HN; i++) if (was.hill[i] !== now.hill[i]) { // hills (an undone sculpt stroke)
+    onlyPinned = false;
     const gx = i % HN, gz = (i / HN) | 0;
     land = mark(mark(land, Math.min(N - 1, Math.floor(gx / K)), Math.min(N - 1, Math.floor(gz / K))), Math.max(0, Math.ceil(gx / K) - 1), Math.max(0, Math.ceil(gz / K) - 1));
   }
@@ -135,18 +139,25 @@ function refreshEdits() {
   let pinned = false; // a building's pad came or went: its walls change
   for (let t = 0; t < N * N && !pinned; t++) pinned = was.pinned[t] !== now.pinned[t];
   if (!land) {
-    if (deco) { features.build(false); grass.rebuild(grow(deco, 1)); snowDirty = true; }
+    if (deco) { if (fenceChanged) features.build(false); grass.rebuild(grow(deco, 1)); snowDirty = true; }
     return;
   }
   waterTiles = -1;
   // ramps and path edges reach one tile out; water within reach has to re-settle
   const r = grow(land, 1);
   world.updatePlateau(r[0], r[1], r[2], r[3]);
-  const wet = waterIn(grow(land, 3)) ? world.resettle() : null;
+  const wet = waterIn(grow(land, onlyPinned ? 1 : 3)) ? world.resettle() : null;
   const all = join(r, wet)!;
-  terrain.updateHeights(worldBox(all), pinned);
+  terrain.updateHeights(worldBox(join(land, wet)!), pinned); // Terrain adds its own one-tile normal margin.
   if (wet) water.build();
-  features.build(paths ? grow(paths, 3) : false); // a ribbon bends by its neighbours' links, and pixels measure the next tile's ribbon too
+  // A building pad often changes only empty ground. Re-lay features only when one touches the edited area.
+  const featureArea = grow(all, 1);
+  let nearFeature = fenceChanged || !!paths;
+  for (let z = featureArea[1]; z <= featureArea[3] && !nearFeature; z++) for (let x = featureArea[0]; x <= featureArea[2]; x++) {
+    const t = z * N + x;
+    if (world.isPath(x, z) || was.fence[t] || now.fence[t] || was.spring[t] || now.spring[t] || was.bridge[t] || now.bridge[t]) { nearFeature = true; break; }
+  }
+  if (nearFeature) features.build(paths ? grow(paths, 3) : false); // a ribbon bends by its neighbours' links
   grass.rebuild(grow(all, 1));
   objects.reposition(worldBox(grow(all, 1)));
   ambient.placeFlies();
@@ -185,7 +196,7 @@ tools.onSculptEnd = () => {
 };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
-let thumbs: Thumbs | null = null;
+let thumbs: ThumbClient | null = null;
 /** Performance stats: development builds only (production leaves the timing queries out too). */
 const stats = import.meta.env.DEV ? new Stats(renderer) : null;
 
@@ -200,7 +211,8 @@ const buildMenu = createBuildMenu({
     history.do({ add: [], remove: objects.records, world: { before: world.snapshot(), after: new World().snapshot() } });
     saveNow();
   },
-  thumbs: (canvases) => (thumbs ??= new Thumbs(renderer)).render(base, SEASONS[season], rig.elev, canvases),
+  thumbs: (canvases) => (thumbs ??= new ThumbClient(renderer)).render(base, SEASONS[season], rig.elev, canvases),
+  cancelThumbs: () => thumbs?.cancel(),
 });
 const syncToolbar = () => {
   buildMenu.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo, tools.selected ? ITEMS[tools.selected.item].label : null);
@@ -284,9 +296,10 @@ applySeason(cur); // the starting (possibly saved) season, everywhere
 
 const sky: Sky = { look: { ...DEFAULT_LOOK }, tint: new THREE.Vector3(), night: 0 };
 const DAY_GLASS = new THREE.Color('#9fb4ba'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
+const FOG_DAY = srgb('#aab9c6'), FOG_NIGHT = srgb('#455269');
 
 // ---------- nature, world & building tuning ----------
-const TREES = new Set(['oak', 'pine', 'bush']), BUILDINGS = new Set(['cottage', 'barn', 'well']);
+const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', 'lantern', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || id.startsWith('house'))]);
 function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWorldPanels>[0]>) {
   if (groups.has('wind')) { U.uTreeSway.value = TUNE.wind.treeSway; U.uGrassSway.value = TUNE.wind.grassSway; }
   const g = grass.params;
@@ -317,6 +330,7 @@ function updateSky(dt: number) {
     sky.tint.multiply(tmpV.copy(oneV).lerp(OVERCAST_TINT, oc));
   }
   applyLook(L, sun, hemi, post.mat, center);
+  post.mat.uniforms.uFogColor.value.copy(FOG_DAY).lerp(FOG_NIGHT, sky.night);
   wet = Math.max(0, Math.min(weather.rain, wet + (weather.rain > 0.3 ? dt / 8 : 0)), wet - dt / 40);
   U.uWet.value = wet; U.uRipples.value += weather.rain * 0.22; U.uSway.value = weather.wind;
   U.uTint.value.copy(sky.tint); U.uNight.value = sky.night;
@@ -367,6 +381,7 @@ function frame(now: number) {
   if (keys.has('w')) rig.panBy(0, sp);
   if (keys.has('s')) rig.panBy(0, -sp);
   rig.update(dt);
+  post.mat.uniforms.uFogInvVP.value.multiplyMatrices(rig.renderCam.matrixWorld, rig.renderCam.projectionMatrixInverse);
   const h0 = clock.hour, d0 = clock.day;
   clock.update(dt); clockPanel.update();
   if (weather.update(dt, Math.max(0, (clock.day - d0) * 24 + clock.hour - h0), season)) { clockPanel.setWeather(weather.kind); scheduleSave(); }
@@ -376,7 +391,10 @@ function frame(now: number) {
     applySeason(cur);
     if (fadeT === 1) buildMenu.invalidate();
   }
+  const thumbStart = performance.now();
+  stats?.beginRender(); // include fallback previews; worker GPU work has its own context
   thumbs?.tick();
+  const thumbMs = performance.now() - thumbStart;
   updateSky(dt);
   tools.update();
   // mid-stroke the land refreshes a few times a second (the diff gathers every tile painted in between), so
@@ -386,14 +404,14 @@ function frame(now: number) {
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt);
   const t1 = performance.now();
-  stats?.beginRender();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
+  const tScene = performance.now();
   post.render(renderer);
   stats?.endRender();
   const t2 = performance.now();
   if (waterTiles < 0) waterTiles = world.surf.reduce((n, s) => n + (s === Surface.Water ? 1 : 0), 0);
   const res = post.mat.uniforms.uRes.value;
-  const sum = stats?.frame(now, frameMs, t1 - t0, t2 - t1, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y });
+  const sum = stats?.frame(now, frameMs, t1 - t0 - thumbMs, thumbMs, tScene - t1, t2 - tScene, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y });
   if (sum) hud.setStats(sum.fps, sum.lines);
 }
 renderer.setAnimationLoop(frame);

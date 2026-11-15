@@ -9,25 +9,28 @@ export const DEFAULT_GRASS: GrassParams = { perTile: 3, tallShare: 0.35, bladeTo
 /** Winter reeds, dried out. */
 const STRAW = new THREE.Color('#b59d68');
 const MAX_PER_TILE = 40;
+const CHUNK = 12;
+const CHUNKS = Math.ceil(N / CHUNK);
 /** Steeper than this (rise per unit) is a cliff face: bare rock, no tufts. */
 const CLIFF_SLOPE = 1.1;
 
 /** Tiny pixel grass tufts gathered at edges and in patches over the grass (never placed by the player). */
 export class Grass {
-  mesh: THREE.Mesh | null = null;
-  /** The tufts in the mesh, in quad order (for recolouring). */
-  private quads: Tuft[] = [];
+  private meshes: (THREE.Mesh | null)[] = Array(CHUNKS * CHUNKS).fill(null);
+  /** Tufts in each mesh, in quad order for recolouring. */
+  private quads: Tuft[][] = Array.from({ length: CHUNKS * CHUNKS }, () => []);
+  private tuftCount = 0;
   private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide });
 
   params: GrassParams = { ...DEFAULT_GRASS };
   private snow = 0;
   /** Snow has settled: only a sparse share of tufts stays above it. */
   private get buried() { return this.snow >= 0.5; }
-  get count() { return this.quads.length; }
+  get count() { return this.tuftCount; }
   /** Tiles where no tufts grow (under buildings). */
   blocked?: (tx: number, tz: number) => boolean;
 
-  constructor(private world: World, private parent: THREE.Object3D, private ground: string) { this.build(); }
+  constructor(private world: World, private parent: THREE.Object3D, private ground: string) {}
 
   /**
    * How many tufts a tile gets relative to perTile: they gather along edges (water, paths, steps, fences,
@@ -47,15 +50,33 @@ export class Grass {
   /** Tufts per tile (x, z, tall, atlas cell, sway, tone, reed), so an edit regenerates just the tiles it touched. */
   private tiles: Tuft[][] = Array.from({ length: N * N }, () => []);
 
-  /** Regenerate every tile's tufts and rebuild the mesh. */
+  /** Regenerate every tile's tufts and rebuild the affected meshes. */
   build() { this.rebuild([0, 0, N - 1, N - 1]); }
 
-  /** Regenerate the tufts on a block of tiles ([x0, z0, x1, z1], inclusive) and rebuild the mesh. */
+  /** Regenerate a block of tiles ([x0, z0, x1, z1], inclusive) and only its grass chunks. */
   rebuild(r: readonly [number, number, number, number]) {
-    for (let tz = Math.max(0, r[1]); tz <= Math.min(N - 1, r[3]); tz++) for (let tx = Math.max(0, r[0]); tx <= Math.min(N - 1, r[2]); tx++) this.tiles[tz * N + tx] = this.grow(tx, tz);
-    if (this.mesh) { this.parent.remove(this.mesh); this.mesh.geometry.dispose(); }
+    const touched = new Set<number>();
+    for (let tz = Math.max(0, r[1]); tz <= Math.min(N - 1, r[3]); tz++) for (let tx = Math.max(0, r[0]); tx <= Math.min(N - 1, r[2]); tx++) {
+      const i = tz * N + tx;
+      this.tuftCount -= this.tiles[i].length;
+      this.tiles[i] = this.grow(tx, tz);
+      this.tuftCount += this.tiles[i].length;
+      touched.add(Math.floor(tz / CHUNK) * CHUNKS + Math.floor(tx / CHUNK));
+    }
+    for (const i of touched) this.rebuildChunk(i);
+  }
+
+  private rebuildChunk(i: number) {
+    const old = this.meshes[i];
+    if (old) { this.parent.remove(old); old.geometry.dispose(); }
+    const cx = i % CHUNKS, cz = Math.floor(i / CHUNKS);
+    const q: Tuft[] = [];
+    for (let tz = cz * CHUNK; tz < Math.min(N, (cz + 1) * CHUNK); tz++)
+      for (let tx = cx * CHUNK; tx < Math.min(N, (cx + 1) * CHUNK); tx++) q.push(...this.tiles[tz * N + tx]);
+    this.quads[i] = q;
+    if (!q.length) { this.meshes[i] = null; return; }
     // one upright quad per tuft (the billboard layout: anchor per corner, corner offset, uv, normal, colour, sway)
-    const q = this.quads = this.tiles.flat(), n = q.length;
+    const n = q.length;
     const pos = new Float32Array(n * 12), corner = new Float32Array(n * 8), uv = new Float32Array(n * 8), nor = new Float32Array(n * 12);
     const sway = new Float32Array(n * 4), idx = new Uint32Array(n * 6);
     for (let k = 0; k < n; k++) {
@@ -77,10 +98,11 @@ export class Grass {
     g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 12), 3));
     g.setAttribute('aSway', new THREE.BufferAttribute(sway, 1));
     g.setIndex(new THREE.BufferAttribute(idx, 1));
-    this.mesh = new THREE.Mesh(g, this.mat);
-    this.mesh.frustumCulled = false; this.mesh.receiveShadow = true;
-    this.parent.add(this.mesh);
-    this.recolor(this.ground);
+    const mesh = new THREE.Mesh(g, this.mat);
+    mesh.frustumCulled = false; mesh.receiveShadow = true;
+    this.meshes[i] = mesh;
+    this.parent.add(mesh);
+    this.recolorChunk(i);
   }
 
   /** One tile's tufts (its own random stream, so neighbours never shift when it changes). */
@@ -111,15 +133,19 @@ export class Grass {
 
   /** The ground moved inside `area` ([x0, z0, x1, z1]): slide the tufts there onto it (no rebuild). */
   reseat(area: readonly [number, number, number, number]) {
-    if (!this.mesh) return;
-    const p = this.mesh.geometry.attributes.position as THREE.BufferAttribute, a = p.array as Float32Array;
-    for (let v = 0; v < p.count; v += 4) { // four corners per tuft share its anchor point
-      const x = a[v * 3], z = a[v * 3 + 2];
-      if (x < area[0] || x > area[2] || z < area[1] || z > area[3]) continue;
-      const y = this.world.heightAt(x, z) - 0.02;
-      for (let k = 0; k < 4; k++) a[(v + k) * 3 + 1] = y;
+    for (const mesh of this.meshes) {
+      if (!mesh) continue;
+      const p = mesh.geometry.attributes.position as THREE.BufferAttribute, a = p.array as Float32Array;
+      let changed = false;
+      for (let v = 0; v < p.count; v += 4) { // four corners per tuft share its anchor point
+        const x = a[v * 3], z = a[v * 3 + 2];
+        if (x < area[0] || x > area[2] || z < area[1] || z > area[3]) continue;
+        const y = this.world.heightAt(x, z) - 0.02;
+        for (let k = 0; k < 4; k++) a[(v + k) * 3 + 1] = y;
+        changed = true;
+      }
+      if (changed) p.needsUpdate = true;
     }
-    p.needsUpdate = true;
   }
 
   /**
@@ -129,11 +155,16 @@ export class Grass {
   recolor(ground: string, snow = this.snow) {
     const wasBuried = this.buried;
     this.ground = ground; this.snow = snow;
-    if (!this.mesh) return;
     if (this.buried !== wasBuried) { this.build(); return; }
-    const g = new THREE.Color(ground), reed = new THREE.Color(ground).lerp(STRAW, snow);
-    const col = this.mesh.geometry.attributes.color as THREE.BufferAttribute, a = col.array as Float32Array, c = new THREE.Color();
-    this.quads.forEach((m, k) => {
+    for (let i = 0; i < this.meshes.length; i++) this.recolorChunk(i);
+  }
+
+  private recolorChunk(i: number) {
+    const mesh = this.meshes[i];
+    if (!mesh) return;
+    const g = new THREE.Color(this.ground), reed = new THREE.Color(this.ground).lerp(STRAW, this.snow);
+    const col = mesh.geometry.attributes.color as THREE.BufferAttribute, a = col.array as Float32Array, c = new THREE.Color();
+    this.quads[i].forEach((m, k) => {
       c.copy(m.reed ? reed : g).multiplyScalar(this.params.bladeTone + m.v * 0.12 + (m.v > 0.85 ? 0.3 : 0));
       for (let v = k * 4; v < k * 4 + 4; v++) { a[v * 3] = c.r; a[v * 3 + 1] = c.g; a[v * 3 + 2] = c.b; }
     });

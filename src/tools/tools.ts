@@ -220,10 +220,10 @@ export class Tools {
     const W = this.world;
     if (t === 'water') {
       // the brush footprint: blue where water goes, red on buildings
-      this.drawTileList(this.editor.brushTiles(tx, tz, this.brush).map(([x, z]) => [x, z, this.objects.occupied(x, z) ? INVALID : WATER]));
+      this.drawTileList(this.editor.brushTiles(tx, tz, this.brush).map(([x, z]) => [x, z, this.objects.blocksLand(x, z) ? INVALID : WATER]));
       return;
     }
-    const ok = W.inBounds(tx, tz) && !this.objects.occupied(tx, tz) && !(t === 'fence' && W.isWater(tx, tz));
+    const ok = W.inBounds(tx, tz) && !this.objects.blocksLand(tx, tz) && !(t === 'fence' && W.isWater(tx, tz));
     this.drawTiles([[tx, tz]], ok ? VALID : INVALID);
   }
 

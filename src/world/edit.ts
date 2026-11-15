@@ -17,7 +17,7 @@ const BUILDING_MARGIN = 1.5;
 export class Editor {
   constructor(readonly world: World, readonly objects: Objects) {}
 
-  private building(x: number, z: number) { return this.objects.occupied(x, z); }
+  private building(x: number, z: number) { return this.objects.blocksLand(x, z); }
 
   /** Remove scatter objects standing on a tile (optionally keeping some kinds). */
   sweep(x: number, z: number, keep: ItemId[] = []): Rec[] {

@@ -14,7 +14,7 @@ const P = PPU, S = PPU / 16, PX = N * P;
  * must never paint over the real island's paths.
  */
 function makePathLayer() {
-  const canvas = document.createElement('canvas');
+  const canvas = typeof document === 'undefined' ? new OffscreenCanvas(PX, PX) : document.createElement('canvas');
   canvas.width = canvas.height = PX;
   const ctx = canvas.getContext('2d')!;
   const img = ctx.createImageData(PX, PX);
@@ -143,7 +143,7 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
       const x = tx + dx, z = tz + dz;
       if (W.inBounds(x, z) && W.isPath(x, z) && W.level(x, z) === W.level(tx, tz)) near.push(ribbon(x, z));
     }
-    // half-width (tiles): dirt wanders between narrow and wide along its length; cobbles stay wider and even
+    // half-width (tiles): earth wanders; the stone path keeps an even line of broad slabs
     const T = TUNE.paths, base = stone ? Math.max(0.4, T.width) : T.width, swing = stone ? 0.03 : T.widthVariation;
     const dark = rgb(T.dirtDark), midC = rgb(T.dirtMid), light = rgb(T.dirtLight);
     const tuftAt = 1 - (1 - 0.76) * T.grassClumps, tuftMid = 1 - (1 - 0.86) * T.grassClumps, pebAt = 1 - 0.1 * T.pebbles;
@@ -177,13 +177,12 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
         const peb = d > w * 0.65 && vnoise(px / (1.3 * S), pz / (1.3 * S), 41) > pebAt;
         put(px, pz, rim ? [104, 78, 52] : peb ? (hash3(px, pz, 0, 42) > 0.6 ? [136, 124, 106] : [116, 104, 90]) : c);
       } else {
-        const C = Math.round(4 * S), row = Math.floor(pz / C), off = (row % 2) * Math.round(2 * S), ci = (px + off) % C, cj = pz % C;
-        const id = Math.floor((px + off) / C) * 7 + row * 13, sh = Math.floor(hash3(id, 0, 0, 36) * 5) * 7 - 14;
-        const mortar = ci === C - 1 || cj === C - 1;
-        if (mortar && hash3(px, pz, 0, 37) > 0.93) continue; // a little moss in the joints
-        // cobbles: lit top-left edge, shaded bottom-right edge
-        const c = mortar ? [104, 100, 92] : (cj === 0 || ci === 0 ? [192, 188, 176] : cj === C - 2 || ci === C - 2 ? [140, 136, 128] : [160, 156, 146]).map((v) => v + sh);
-        put(px, pz, rim ? [96, 92, 86] : c);
+        const C = Math.round(10 * S), row = Math.floor(pz / C), off = (row % 2) * Math.round(5 * S), ci = (px + off) % C, cj = pz % C;
+        const id = Math.floor((px + off) / C) * 7 + row * 13, sh = Math.floor(hash3(id, 0, 0, 36) * 5) * 5 - 10;
+        const joint = ci < S || cj < S;
+        if (joint && hash3(px, pz, 0, 37) > 0.55) continue; // grass and moss between broad stones
+        const c = joint ? [84, 100, 79] : (cj < 2 * S || ci < 2 * S ? [174, 180, 167] : cj > C - 3 * S || ci > C - 3 * S ? [118, 126, 119] : [146, 153, 143]).map((v) => v + sh);
+        put(px, pz, rim ? [91, 99, 89] : c);
       }
     }
   }
@@ -270,18 +269,72 @@ export class Features {
     return m;
   }
 
+  /** A low arched span across one straight run, with a planked deck and two curved rails. */
+  private buildArchedBridge(b: Batch, tx: number, tz: number, dx: number, dz: number, n: number) {
+    const W = this.world, deck = texMat('planks', '#a88b69'), red = colMat('#a34a37'), cap = colMat('#4a332c');
+    const sx = tx - HALF + 0.5 - dx * 0.5, sz = tz - HALF + 0.5 - dz * 0.5;
+    const bankA = W.landAt(sx - dx * 0.35, sz - dz * 0.35);
+    const bankB = W.landAt(sx + dx * (n + 0.35), sz + dz * (n + 0.35));
+    const rise = Math.min(0.48, 0.15 + n * 0.07);
+    const height = (t: number) => bankA + (bankB - bankA) * t + rise * Math.sin(Math.PI * t);
+    const slope = (t: number) => (bankB - bankA + rise * Math.PI * Math.cos(Math.PI * t)) / n;
+    const alongX = dx !== 0;
+    for (let i = 0; i < n * 6; i++) {
+      const t = (i + 0.5) / (n * 6), x = sx + dx * n * t, z = sz + dz * n * t;
+      const g = boxGeo(alongX ? 0.17 : 0.86, 0.07, alongX ? 0.86 : 0.17);
+      if (alongX) g.rotateZ(Math.atan(slope(t))); else g.rotateX(-Math.atan(slope(t)));
+      b.add(deck, g.translate(x, height(t), z));
+    }
+    const segments = n * 3;
+    for (const side of [-1, 1]) {
+      const ox = alongX ? 0 : side * 0.42, oz = alongX ? side * 0.42 : 0;
+      for (let i = 0; i < segments; i++) {
+        const t0 = i / segments, t1 = (i + 1) / segments, tm = (t0 + t1) / 2;
+        const x = sx + dx * n * tm + ox, z = sz + dz * n * tm + oz;
+        for (const railY of [0.37, 0.67]) {
+          const g = boxGeo(alongX ? n / segments + 0.025 : 0.065, 0.065, alongX ? 0.065 : n / segments + 0.025);
+          if (alongX) g.rotateZ(Math.atan(slope(tm))); else g.rotateX(-Math.atan(slope(tm)));
+          b.add(red, g.translate(x, height(tm) + railY, z));
+        }
+      }
+      for (let i = 0; i <= n * 2; i++) {
+        const t = i / (n * 2), x = sx + dx * n * t + ox, z = sz + dz * n * t + oz, y = height(t);
+        b.box(red, 0.095, 0.76, 0.095, x, y + 0.38, z);
+        b.box(cap, 0.14, 0.08, 0.14, x, y + 0.78, z);
+      }
+    }
+  }
+
   /**
-   * Bridges are a connected network, like paths: each bridged water tile links to neighbouring
-   * bridges and to the bank (land on the same level). The deck fills the tile toward every link,
-   * so spans run on and crossings form a square junction; railings only line sides facing open
-   * water and run on into the next tile; posts sit on the shared tile edges, so they never double.
+   * Straight bank-to-bank crossings become arched spans. Junctions, turns and unmatched banks
+   * keep the modular deck so the path tool's existing network rules still work.
    */
   private buildBridges(b: Batch) {
-    const W = this.world, deck = texMat('planks', '#d2ad83'), dark = colMat('#5a3d28'), I = 0.43;
+    const W = this.world, deck = texMat('planks', '#a88b69'), dark = colMat('#a34a37'), cap = colMat('#4a332c'), I = 0.43;
     const isBridge = (x: number, z: number) => W.inBounds(x, z) && W.bridge[W.idx(x, z)] > 0 && W.isWater(x, z);
+    const handled = new Set<number>();
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!isBridge(tx, tz)) continue;
-      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5, y = W.landAt(cx, cz), lv = W.level(tx, tz);
+      if (!isBridge(tx, tz) || handled.has(W.idx(tx, tz))) continue;
+      const id = W.idx(tx, tz), axis = W.bridge[id], dx = axis === 1 ? 1 : 0, dz = axis === 2 ? 1 : 0;
+      const lv = W.level(tx, tz);
+      if (!isBridge(tx - dx, tz - dz) || W.bridge[W.idx(tx - dx, tz - dz)] !== axis) {
+        let n = 0;
+        while (isBridge(tx + dx * n, tz + dz * n) && W.bridge[W.idx(tx + dx * n, tz + dz * n)] === axis && W.level(tx + dx * n, tz + dz * n) === lv) n++;
+        const bx = tx - dx, bz = tz - dz, ex = tx + dx * n, ez = tz + dz * n;
+        const banks = W.inBounds(bx, bz) && W.inBounds(ex, ez) && !W.isWater(bx, bz) && !W.isWater(ex, ez)
+          && W.isPath(bx, bz) && W.isPath(ex, ez) && W.level(bx, bz) === lv && W.level(ex, ez) === lv;
+        let branches = false;
+        for (let k = 0; k < n && !branches; k++) for (const side of [-1, 1]) {
+          const px = tx + dx * k + dz * side, pz = tz + dz * k + dx * side;
+          if (isBridge(px, pz)) branches = true;
+        }
+        if (banks && !branches) {
+          this.buildArchedBridge(b, tx, tz, dx, dz, n);
+          for (let k = 0; k < n; k++) handled.add(W.idx(tx + dx * k, tz + dz * k));
+          continue;
+        }
+      }
+      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5, y = W.landAt(cx, cz);
       // link per direction (+x, −x, +z, −z): another bridge, or the bank, on the same level
       const link = DIRS.map(([dx, dz]) => {
         const nx = tx + dx, nz = tz + dz;
@@ -308,7 +361,8 @@ export class Features {
         b.box(dark, px ? len : 0.06, 0.05, px ? 0.06 : len, rx, y + 0.44, rz);
         for (const e of [a, c]) {
           const ex = px ? cx + e : cx + dx * off, ez = px ? cz + dz * off : cz + e;
-          b.box(dark, 0.07, 0.48, 0.07, ex, y + 0.24, ez);
+        b.box(dark, 0.09, 0.58, 0.09, ex, y + 0.29, ez);
+        b.box(cap, 0.14, 0.07, 0.14, ex, y + 0.61, ez);
         }
       });
     }
@@ -316,18 +370,18 @@ export class Features {
 
   /** Fence posts on tiles; two rails to each neighbouring post on the same level (4-way). */
   private buildFences(b: Batch) {
-    const W = this.world, wood = colMat('#8a6440'), cap = colMat('#6e4e32');
+    const W = this.world, wood = colMat('#667c55'), cap = colMat('#3f5143');
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.hasFence(tx, tz)) continue;
       const x = tx - HALF + 0.5, z = tz - HALF + 0.5, y = W.heightAt(x, z);
-      b.box(wood, 0.11, 0.72, 0.11, x, y + 0.36, z);
-      b.box(cap, 0.14, 0.04, 0.14, x, y + 0.74, z);
+      b.box(wood, 0.09, 0.72, 0.09, x, y + 0.36, z);
+      for (const h of [0.27, 0.53]) b.box(cap, 0.11, 0.035, 0.11, x, y + h, z);
       for (const [dx, dz] of [[1, 0], [0, 1]]) {
         if (!W.hasFence(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) !== W.level(tx, tz)) continue;
         // rails slope with the ground between the two posts
         const y2 = W.heightAt(x + dx, z + dz), rise = y2 - y, len = Math.hypot(1, rise);
-        for (const ry of [0.28, 0.56]) {
-          const g = boxGeo(len, 0.06, 0.05).rotateZ(Math.atan2(rise, 1));
+        for (const ry of [0.29, 0.55]) {
+          const g = boxGeo(len, 0.055, 0.055).rotateZ(Math.atan2(rise, 1));
           if (dz) g.rotateY(-Math.PI / 2);
           b.add(wood, g.translate(x + dx / 2, (y + y2) / 2 + ry, z + dz / 2));
         }

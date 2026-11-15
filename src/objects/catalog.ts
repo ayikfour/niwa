@@ -1,8 +1,14 @@
 import * as B from './build';
 import type { Model, Rng } from './build';
+import { buildHouseVariant, HOUSE_VARIANTS } from './houseModels';
+import * as V from './buildingModels';
+import * as N from './natureModels';
+import { buildShrineStudy, SELECTED_SHRINE_NUMBERS, SHRINE_STUDIES } from './shrineStudies';
 
-export type ItemId = 'oak' | 'pine' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'cottage' | 'barn' | 'well' | 'lantern';
-export type Category = 'Nature' | 'Buildings' | 'Decor';
+export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
+export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | HouseVariantId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'waterwheelShed' | 'pondLanding';
+export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
   label: string;
@@ -17,21 +23,86 @@ export interface ItemDef {
   density: number;
   /** Must stand on grass. */
   grass?: boolean;
+  /** Where free-scatter plants may grow; omitted means dry ground. */
+  habitat?: 'water' | 'shore';
   /** R turns it in 90° steps. Foliage never turns (its leaf cards always face the camera). */
   rotates?: boolean;
+  /** A dry footprint needs water ahead: the wheel's corner or the landing's full front edge. */
+  shore?: 'wheel' | 'landing';
   build(rng: Rng): Model;
 }
 
+const studyByNumber = new Map(SHRINE_STUDIES.map(study => [study.number, study]));
+const houseByNumber = new Map(HOUSE_VARIANTS.map(house => [house.number, house]));
+function houseVariant(number: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9): ItemDef {
+  const house = houseByNumber.get(number)!;
+  return {
+    label: `${String(number).padStart(2, '0')} · ${house.name}`,
+    category: 'House', grid: house.grid, radius: house.width / 2, density: 0, rotates: true,
+    build: () => buildHouseVariant(house),
+  };
+}
+function shrineVariant(number: typeof SELECTED_SHRINE_NUMBERS[number]): ItemDef {
+  const study = studyByNumber.get(number)!;
+  const wide = study.lanterns || study.width > 3.8;
+  return {
+    label: `${String(number).padStart(2, '0')} · ${study.name}`,
+    category: 'Shrine', grid: study.width < 2.8 ? [4, 4] : wide ? [6, 6] : [5, 5],
+    radius: study.width / 2, density: 0, rotates: true,
+    build: () => ({ root: buildShrineStudy(study), recolor: () => {}, lights: [] }),
+  };
+}
+
 export const ITEMS: Record<ItemId, ItemDef> = {
-  oak:       { label: 'Oak',        category: 'Nature',    radius: 0.75, canopy: 1.3, density: 0.1,  grass: true, build: B.oak },
-  pine:      { label: 'Pine',       category: 'Nature',    radius: 0.6,  canopy: 0.95, density: 0.14, grass: true, build: B.pine },
-  bush:      { label: 'Bush',       category: 'Nature',    radius: 0.42, density: 0.3,  grass: true, build: B.bush },
-  flowers:   { label: 'Flowers',    category: 'Nature',    radius: 0.36, density: 0.8,  grass: true, build: B.flowers },
-  tallGrass: { label: 'Tall grass', category: 'Nature',    radius: 0.3,  density: 1.1,  grass: true, build: B.tallGrass },
-  rock:      { label: 'Rock',       category: 'Nature',    radius: 0.36, density: 0.2,  build: B.rock },
-  cottage:   { label: 'Cottage',    category: 'Buildings', grid: [3, 3], radius: 1.5, density: 0, rotates: true, build: B.cottage },
-  barn:      { label: 'Barn',       category: 'Buildings', grid: [3, 4], radius: 1.8, density: 0, rotates: true, build: B.barn },
-  well:      { label: 'Well',       category: 'Buildings', grid: [1, 1], radius: 0.5, density: 0, rotates: true, build: B.well },
-  lantern:   { label: 'Lantern',    category: 'Decor',     radius: 0.3,  density: 0.08, rotates: true, build: B.lantern },
+  oak:       { label: 'Sakura',     category: 'Nature',    radius: 0.75, canopy: 1.3, density: 0.1,  grass: true, build: B.oak },
+  pine:      { label: 'Black pine', category: 'Nature',   radius: 0.6,  canopy: 0.95, density: 0.14, grass: true, build: B.pine },
+  maple:     { label: 'Maple',      category: 'Nature',    radius: 0.68, canopy: 1.1, density: 0.11, grass: true, build: B.maple },
+  bamboo:    { label: 'Bamboo',     category: 'Nature',    radius: 0.45, canopy: 0.55, density: 0.23, grass: true, build: B.bamboo },
+  bush:      { label: 'Azalea',     category: 'Nature',    radius: 0.42, density: 0.3,  grass: true, build: B.bush },
+  flowers:   { label: 'Japanese iris', category: 'Nature', radius: 0.36, density: 0.8, grass: true, build: B.flowers },
+  tallGrass: { label: 'Susuki grass', category: 'Nature', radius: 0.3,  density: 1.1,  grass: true, build: B.tallGrass },
+  rock:      { label: 'Mossy stone', category: 'Nature',  radius: 0.36, density: 0.2,  build: B.rock },
+  plum:      { label: 'Ume plum', category: 'Nature', radius: 0.7, canopy: 1.15, density: 0.09, grass: true, build: N.plum },
+  ginkgo:    { label: 'Ginkgo', category: 'Nature', radius: 0.68, canopy: 1.18, density: 0.09, grass: true, build: N.ginkgo },
+  cedar:     { label: 'Sugi cedar', category: 'Nature', radius: 0.58, canopy: 0.9, density: 0.13, grass: true, build: N.cedar },
+  camellia:  { label: 'Camellia', category: 'Nature', radius: 0.48, density: 0.27, grass: true, build: N.camellia },
+  hydrangea: { label: 'Hydrangea', category: 'Nature', radius: 0.48, density: 0.28, grass: true, build: N.hydrangea },
+  chrysanthemum: { label: 'Chrysanthemum', category: 'Nature', radius: 0.34, density: 0.55, grass: true, build: N.chrysanthemum },
+  lotus:     { label: 'Lotus', category: 'Nature', radius: 0.43, density: 0.36, habitat: 'water', build: N.lotus },
+  reeds:     { label: 'Shore reeds', category: 'Nature', radius: 0.35, density: 0.62, habitat: 'shore', build: N.reeds },
+  moss:      { label: 'Moss patch', category: 'Nature', radius: 0.38, density: 1.0, build: N.moss },
+  sasa:      { label: 'Dwarf bamboo', category: 'Nature', radius: 0.43, density: 0.48, grass: true, build: N.sasa },
+  cottage:   { label: 'Minka house (legacy)', category: 'House', grid: [3, 3], radius: 1.5, density: 0, rotates: true, build: B.cottage },
+  barn:      { label: 'Kura storehouse', category: 'Buildings', grid: [3, 4], radius: 1.8, density: 0, rotates: true, build: B.barn },
+  well:      { label: 'Stone basin', category: 'Buildings', grid: [1, 1], radius: 0.5, density: 0, rotates: true, build: B.well },
+  shrine:    { label: 'Shrine (legacy)', category: 'Shrine', grid: [4, 3], radius: 2, density: 0, rotates: true, build: B.shrine },
+  torii:     { label: 'Torii gate', category: 'Buildings', grid: [2, 1], radius: 0.8, density: 0, rotates: true, build: B.torii },
+  gardenGate: { label: 'Tiled garden gate', category: 'Buildings', grid: [3, 1], radius: 1.55, density: 0, rotates: true, build: V.gardenGate },
+  wisteriaArbor: { label: 'Wisteria arbor', category: 'Buildings', grid: [3, 2], radius: 1.55, density: 0, rotates: true, build: V.wisteriaArbor },
+  teaStall: { label: 'Roadside tea stall', category: 'Buildings', grid: [3, 2], radius: 1.45, density: 0, rotates: true, build: V.teaStall },
+  fieldShelter: { label: 'Thatched field shelter', category: 'Buildings', grid: [3, 2], radius: 1.3, density: 0, rotates: true, build: V.fieldShelter },
+  riceRack: { label: 'Rice drying rack', category: 'Buildings', grid: [3, 1], radius: 1.5, density: 0, rotates: true, build: V.riceRack },
+  waterwheelShed: { label: 'Waterwheel shed', category: 'Buildings', grid: [3, 2], radius: 1.5, density: 0, rotates: true, shore: 'wheel', build: V.waterwheelShed },
+  pondLanding: { label: 'Pond landing', category: 'Buildings', grid: [2, 2], radius: 1.2, density: 0, rotates: true, shore: 'landing', build: V.pondLanding },
+  lantern:   { label: 'Stone lantern', category: 'Decor', radius: 0.3, density: 0.08, rotates: true, build: B.lantern },
+  shrine2: shrineVariant(2),
+  shrine3: shrineVariant(3),
+  shrine6: shrineVariant(6),
+  shrine7: shrineVariant(7),
+  shrine10: shrineVariant(10),
+  shrine12: shrineVariant(12),
+  shrine18: shrineVariant(18),
+  shrine19: shrineVariant(19),
+  shrine20: shrineVariant(20),
+  house1: houseVariant(1),
+  house2: houseVariant(2),
+  house3: houseVariant(3),
+  house4: houseVariant(4),
+  house5: houseVariant(5),
+  house6: houseVariant(6),
+  house7: houseVariant(7),
+  house8: houseVariant(8),
+  house9: houseVariant(9),
 };
-export const ITEM_IDS = Object.keys(ITEMS) as ItemId[];
+/** Legacy IDs remain loadable without appearing beside the new model choices. */
+export const ITEM_IDS = (Object.keys(ITEMS) as ItemId[]).filter(id => id !== 'shrine' && id !== 'cottage');

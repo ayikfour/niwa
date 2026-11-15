@@ -305,12 +305,15 @@ export class World {
   /**
    * Settle the land after any change to levels, paths, buildings or painted water: rebuild the plateau field,
    * then work out the water from it (see hydro.settle) and carve its bed into the ground.
+   * A bounded region is for scratch worlds whose entire visible terrain and water lie within that region.
    */
-  solveWater() {
+  solveWater(region?: readonly [number, number, number, number]) {
     this.carve.fill(0);
-    this.updatePlateau();
+    if (region) this.updatePlateau(...region);
+    else this.updatePlateau();
     settle(this);
-    this.updateGround();
+    if (region) this.updateGround((region[0] - 1) * K2, (region[1] - 1) * K2, (region[2] + 2) * K2, (region[3] + 2) * K2);
+    else this.updateGround();
   }
   /**
    * Re-settle the water after a local land change (the plateau field is already up to date): the ground is

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Niwa — Organic stamps study</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div id="app"></div>
+  <main class="study-ui">
+    <div class="heading">
+      <div class="eyebrow">NIWA · LANDSCAPE STUDY 02</div>
+      <h1>Shape with stamps</h1>
+      <p>Overlap land masses, lift a hill, flatten a clearing, and tuck a pond into the garden.</p>
+      <div class="links"><a href="/freeform.html">Freeform study ↗</a><a href="/">Tile world ↗</a></div>
+    </div>
+    <div class="hint" id="hint">Drag a colored pin to move its stamp. Select one below to change its size.</div>
+    <section class="studio" aria-label="Landscape stamps">
+      <div class="studio-top"><div><span class="eyebrow">COMPOSITION</span><strong id="selected-name">Hill</strong></div><button type="button" id="reset">Reset study</button></div>
+      <div id="stamp-list" class="stamp-list" aria-label="Placed stamps"></div>
+      <div class="studio-bottom">
+        <div class="add"><span>Add</span><button type="button" data-add="land">Land</button><button type="button" data-add="mound">Hill</button><button type="button" data-add="terrace">Terrace</button><button type="button" data-add="clearing">Clearing</button><button type="button" data-add="pond">Pond</button><button type="button" data-add="grove">Grove</button></div>
+        <label class="range">Size <input id="size" type="range" min="50" max="175" step="5" value="100"><output id="size-value">100%</output></label>
+        <label class="range" id="height-row">Height <input id="height" type="range" min="20" max="180" step="5" value="100"><output id="height-value">1.00</output></label>
+        <button type="button" id="remove">Remove</button>
+      </div>
+    </section>
+    <div class="navigation">Drag empty ground to pan · wheel to zoom · Q / E to turn</div>
+  </main>
+  <script type="module" src="/src/prototype/stamps.ts"></script>
+</body>
+</html>
