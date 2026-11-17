@@ -20,7 +20,7 @@ import { loadStarter, starterLand } from './world/starterScene';
 import { Editor } from './world/edit';
 import { bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
 import { markTiles, tileRegions, type TileRect } from './world/regions';
-import { Features } from './world/features';
+import { Features, lanternPaper } from './world/features';
 import { Water } from './world/water';
 import { Grass } from './world/grass';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
@@ -316,7 +316,7 @@ clockPanel.setSeason(season); clockPanel.setLetChange(letChange); hud.setInfo(SE
 applySeason(cur); // the starting (possibly saved) season, everywhere
 
 const sky: Sky = { look: { ...DEFAULT_LOOK }, tint: new THREE.Vector3(), night: 0 };
-const DAY_GLASS = new THREE.Color('#9fb4ba'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
+const DAY_GLASS = new THREE.Color('#9fb4ba'), DAY_PAPER = new THREE.Color('#e6d8b8'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
 const FOG_DAY = srgb('#aab9c6'), FOG_NIGHT = srgb('#455269');
 
 // ---------- nature, world & building tuning ----------
@@ -358,7 +358,8 @@ function updateSky(dt: number) {
   U.uTint.value.copy(sky.tint); U.uNight.value = sky.night;
   const lit = THREE.MathUtils.smoothstep(sky.night, 0.2, 0.75);
   glassMat.color.copy(DAY_GLASS).lerp(NIGHT_GLASS, lit);
-  U.uLampCount.value = objects.lights(U.uLamps.value);
+  lanternPaper.color.copy(DAY_PAPER).lerp(NIGHT_GLASS, lit);
+  U.uLampCount.value = features.lights(U.uLamps.value, objects.lights(U.uLamps.value));
   ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind);
   precip.update(dt, rig.target, weather.rain, weather.snow, weather.wind, rig.k);
 }

@@ -24,12 +24,13 @@ import { DEPTH, DIRS, HALF, type World } from './world';
 export type PathClearance = (x: number, z: number, radius: number) => boolean;
 export interface Point { x: number; y: number; z: number }
 export type Segment = [Point, Point];
-/** A post from its foot (on its plinth, pier or in the clouds) to the underside of the cap. */
-export interface Leg { foot: Point; top: Point; plinthBase?: number; banded: boolean }
+/** A post from its foot (on its plinth, pier, riverbed or in the clouds) to its top, with iron bands at `bands` heights. */
+export interface Leg { foot: Point; top: Point; plinthBase?: number; bands: number[] }
 /** A stone pier: a tapered block whose long axis (ax, az) runs across the deck, with pointed ends. */
 export interface Pier { x: number; z: number; ax: number; az: number; length: number; width: number; base: number; top: number }
-/** Caps are given at the top of the cap stack; `halfWidth` past the deck's edges. */
-export interface Tower { legs: Leg[]; caps: Segment[]; bolsters: Segment[]; braces: Segment[]; ties: Segment[]; pier?: Pier }
+/** Caps are given at the top of the cap stack; `halfWidth` past the deck's edges. Sills are single beams under
+ * the planks of a low crossing on piles, given at their centre. */
+export interface Tower { legs: Leg[]; caps: Segment[]; sills: Segment[]; bolsters: Segment[]; braces: Segment[]; ties: Segment[]; pier?: Pier }
 interface Abutment { x: number; z: number; deck: number; center: number; slopeLength: number; direction: number; width: number }
 
 /** The layers under the planks, top to bottom: stringers, then a two-layer cap beam on the posts. */
@@ -52,6 +53,10 @@ const FOOTPRINT = [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]] as const;
 const EDGE_INSET = 0.08;
 /** Braces sit on the outside face of the posts. */
 const BRACE_OFFSET = 0.075;
+/** Piles stand just outside the deck's edges, their heads a little above the planks; a sill under the planks joins them. */
+const PILE_OUT = 0.07, PILE_HEAD = 0.03, SILL = 0.07;
+/** Piles carry only a deck just above the water; a higher arch carries itself. */
+const PILE_MAX = 0.45;
 
 type Stand = { kind: 'plinth'; base: number; top: number } | { kind: 'water'; bed: number; surface: number } | { kind: 'void' };
 
@@ -149,7 +154,8 @@ function buildTower(W: World, f: Frame, pathAt: PathClearance, walkingGround: (x
   const lowestTop = Math.min(...tops);
   const clear = lowestTop - Math.max(...all.map(standTop));
   const tallest = lowestTop - Math.min(...all.filter(s => s.kind !== 'void').map(standTop), overVoid ? -DEPTH : Infinity);
-  if (clear < MIN_CLEAR) return;
+  // Too low for a pier: a crossing just above the water stands on piles instead.
+  if (clear < MIN_CLEAR) return inWater ? buildPiles(W, f, pathAt) : undefined;
 
   // Splay a tall tower's outer posts slightly, unless that moves a foot somewhere it can't stand.
   const batter = pier ? 0 : Math.min(0.12, 0.025 * Math.min(tallest, 6));
@@ -158,7 +164,8 @@ function buildTower(W: World, f: Frame, pathAt: PathClearance, walkingGround: (x
     const s = layout.stands[r][j], top = at(f.rows[r], f.lines[j]);
     return {
       foot: { ...foot, y: standTop(s) }, top: { ...top, y: tops[r] },
-      plinthBase: !pier && s.kind === 'plinth' ? s.base : undefined, banded: s.kind !== 'void',
+      plinthBase: !pier && s.kind === 'plinth' ? s.base : undefined,
+      bands: s.kind === 'void' ? [] : [standTop(s) + 0.1, standTop(s) + 0.17],
     };
   }));
   const flat = legs.flat();
@@ -205,7 +212,10 @@ function buildTower(W: World, f: Frame, pathAt: PathClearance, walkingGround: (x
       if (braced && upper - lower >= MIN_BRACED) {
         braces.push([out(legAt(a, upper)), out(legAt(b, lower))], [out(legAt(b, upper)), out(legAt(a, lower))]);
       }
-      if (lower < top - 0.15) ties.push([legAt(a, lower), legAt(b, lower)]);
+      // The short faces between rows tie every other storey, and at the bottom, so a tall tower's sides
+      // don't read as ladders.
+      const lowest = k + 2 >= lines.length || lines[k + 2] < floor;
+      if (lower < top - 0.15 && (braced || (k + 1) % 2 === 0 || lowest)) ties.push([legAt(a, lower), legAt(b, lower)]);
     }
   }
 
@@ -218,7 +228,36 @@ function buildTower(W: World, f: Frame, pathAt: PathClearance, walkingGround: (x
     const y = capTop(f.deckAt(0)) + STRINGER.height / 2;
     bolsters.push([{ ...at(-outerRow - 0.1, line), y }, { ...at(outerRow + 0.1, line), y }]);
   }
-  return { tower: { legs: flat, caps, bolsters, braces, ties, pier }, clear, overVoid };
+  return { tower: { legs: flat, caps, sills: [], bolsters, braces, ties, pier }, clear, overVoid };
+}
+
+/**
+ * Piles for a crossing just above the water: one post outside each deck edge (and under each lane seam),
+ * from the riverbed to a little above the planks, an iron band at the waterline, and a sill under the planks.
+ */
+function buildPiles(W: World, f: Frame, pathAt: PathClearance): Built | undefined {
+  const at = (row: number, line: number) => ({ x: f.x + f.ax * row + f.sx * line, z: f.z + f.az * row + f.sz * line });
+  const outer = Math.max(...f.lines.map(Math.abs));
+  const lines = f.lines.map(line => Math.abs(line) === outer ? Math.sign(line) * (f.halfWidth + PILE_OUT) : line);
+  const legs: Leg[] = [], sills: Segment[] = [];
+  let surfaceTop = -Infinity;
+  for (const row of f.rows) {
+    const deck = f.deckAt(row);
+    for (const line of lines) {
+      const p = at(row, line), s = standAt(W, p.x, p.z, pathAt);
+      if (!s || s.kind === 'void') return;
+      const surface = W.waterAt(p.x, p.z), foot = s.kind === 'water' ? s.bed : s.base + 0.09;
+      if (Number.isFinite(surface)) surfaceTop = Math.max(surfaceTop, surface);
+      legs.push({ foot: { ...p, y: foot }, top: { ...p, y: deck + PILE_HEAD },
+        bands: Number.isFinite(surface) ? [surface + 0.03] : [foot + 0.1] });
+    }
+    const y = deck - DECK_THICKNESS / 2 - SILL / 2, reach = f.halfWidth + PILE_OUT + 0.06;
+    sills.push([{ ...at(row, -reach), y }, { ...at(row, reach), y }]);
+  }
+  const clear = Math.min(...f.rows.map(f.deckAt)) - surfaceTop;
+  // The planks need some air above the water for piles to read, and no more than a low deck's worth.
+  if (!(clear >= 0.1) || clear > PILE_MAX) return;
+  return { tower: { legs, caps: [], sills, bolsters: [], braces: [], ties: [] }, clear, overVoid: false };
 }
 
 /** Decoration derived from the same deck heights used by the bridge mesh. */

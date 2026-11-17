@@ -225,6 +225,24 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
 
 /** The bridge's lacquer: vermilion railings and supports, with dark brown caps and beams. */
 const BRIDGE_RED = '#a34a37', BRIDGE_DARK = '#4a332c';
+/** Paper of the lanterns at a long crossing's landings: cream by day, lit like the windows at night (main.ts). */
+export const lanternPaper = new THREE.MeshBasicMaterial({ color: '#e6d8b8' });
+/** Crossings at least this long (tiles) carry a lantern at each landing. */
+const LANTERN_SPAN = 4;
+/** A bronze onion finial (giboshi) for the posts at a bridge's landings, from its base on the post cap. */
+const FINIAL = new THREE.LatheGeometry([[0, 0], [0.068, 0], [0.068, 0.02], [0.045, 0.035], [0.074, 0.075], [0.068, 0.11],
+  [0.04, 0.14], [0.012, 0.17], [0, 0.2]].map(([r, y]) => new THREE.Vector2(r, y)), 8);
+
+/** Tiles in the straight run that starts at `tile` and continues in direction `d`. */
+function spanLength(W: World, tile: readonly [number, number], d: number) {
+  let length = 1, current: [number, number] = [tile[0], tile[1]];
+  while (straightDeck(deckCode(W, ...current)) && deckCode(W, ...current) & linkBit(d)) {
+    current = offsetTile(current, d);
+    if (!deckCode(W, ...current)) break;
+    length++;
+  }
+  return length;
+}
 
 /**
  * A tapered stone pier with pointed ends along its long axis, from below the bed to just above the water.
@@ -293,6 +311,15 @@ export class Features {
 
   private paths: PathLayer;
   bridgeElevations: ReturnType<typeof bridgeProfiles> = new Map();
+  /** The bridge lanterns' light positions. */
+  private lamps: THREE.Vector3[] = [];
+
+  /** Add the bridge lanterns to the night light pools after `start` lamps already set; returns the new count. */
+  lights(out: THREE.Vector4[], start: number) {
+    let n = start;
+    for (const p of this.lamps) { if (n >= out.length) break; out[n++].set(p.x, p.y, p.z, 2.1); }
+    return n;
+  }
 
   constructor(private world: World, showGrid = false) {
     this.paths = makePathLayer(showGrid);
@@ -326,7 +353,8 @@ export class Features {
     this.bridgeGroup.clear();
     const bridges = new Batch();
     const profiles = this.bridgeElevations = bridgeProfiles(this.world);
-    this.buildBridges(bridges, this.world, profiles);
+    this.lamps = [];
+    this.buildBridges(bridges, this.world, profiles, undefined, this.lamps);
     bridges.into(this.bridgeGroup);
     for (const mesh of this.supportGroup.children) (mesh as THREE.Mesh).geometry.dispose();
     this.supportGroup.clear();
@@ -436,11 +464,12 @@ export class Features {
   }
 
   /** Deck strips and rails share the same edges, including the openings at bends and branches. */
-  private buildBridges(batch: Batch, W: World, profiles: ReadonlyMap<number, DeckProfile>, preview?: BridgePlan) {
+  private buildBridges(batch: Batch, W: World, profiles: ReadonlyMap<number, DeckProfile>, preview?: BridgePlan, lamps?: THREE.Vector3[]) {
     const timber = [texMat('planks', '#a88b69'), colMat(BRIDGE_RED), colMat(BRIDGE_DARK)] as const;
     const highlight = preview ? [texMat('planks', '#d9bb87'), colMat('#be8150'), colMat('#644637')] as const : timber;
     const sill = texMat('planks', '#977451'), draftSill = preview ? texMat('planks', '#bd9b6b') : sill;
     let [deck, rail, cap] = timber;
+    const bronze = colMat('#6f6640'), iron = colMat('#2b2927');
     const strip = (mat: THREE.Material, alongX: boolean, x: number, z: number, y: number,
       length: number, width: number, thickness: number, rise: number) => {
       const geometry = boxGeo(alongX ? length : width, thickness, alongX ? width : length);
@@ -506,10 +535,25 @@ export class Features {
         piece(start, end, center, face);
         if (bridgeLanding(W, tx, tz, d)) {
           piece(end, end + LANDING, face, face, true);
+          const x = cx + dx * (end + LANDING), z = cz + dz * (end + LANDING);
           if (sign > 0) {
-            const x = cx + dx * (end + LANDING), z = cz + dz * (end + LANDING);
             if (!joinedLo) post(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), face);
             if (!joinedHi) post(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), face);
+          }
+          // Bronze finials crown the posts at each end of the crossing.
+          for (const [joinedSide, side] of [[joinedLo, lo], [joinedHi, hi]] as const) {
+            if (!joinedSide) batch.add(bronze, FINIAL.clone().translate(x + (alongX ? 0 : side), face + 0.82, z + (alongX ? side : 0)));
+          }
+          // A long crossing hangs a lantern from the end post on its +x/+z side, just outside the railing.
+          if (!joinedHi && spanLength(W, tile, d ^ 1) >= LANTERN_SPAN) {
+            const ox = alongX ? 0 : 1, oz = alongX ? 1 : 0, px = x + ox * hi, pz = z + oz * hi;
+            const lx = px + ox * 0.17, lz = pz + oz * 0.17, ly = face + 0.56;
+            batch.box(cap, alongX ? 0.05 : 0.2, 0.04, alongX ? 0.2 : 0.05, px + ox * 0.09, face + 0.72, pz + oz * 0.09);
+            batch.box(iron, 0.015, 0.06, 0.015, lx, face + 0.67, lz);
+            batch.box(cap, 0.14, 0.03, 0.14, lx, ly + 0.09, lz);
+            batch.box(lanternPaper, 0.11, 0.15, 0.11, lx, ly, lz);
+            batch.box(cap, 0.12, 0.025, 0.12, lx, ly - 0.085, lz);
+            lamps?.push(new THREE.Vector3(lx, ly, lz));
           }
         }
       });
@@ -566,14 +610,14 @@ export class Features {
     };
 
     for (const [a, b] of stringers) run(capWood, a, b, STRINGER.height, STRINGER.width);
-    for (const { legs, caps, bolsters, braces, ties, pier } of towers) {
+    for (const { legs, caps, sills, bolsters, braces, ties, pier } of towers) {
       if (pier) batch.add(pierStone, pierGeometry(pier));
-      for (const { foot, top, plinthBase, banded } of legs) {
+      for (const { foot, top, plinthBase, bands } of legs) {
         if (plinthBase !== undefined) batch.box(plinthStone, 0.25, foot.y - plinthBase, 0.25, foot.x, (foot.y + plinthBase) / 2, foot.z);
         beam(post, foot, top, 0.14);
-        if (banded) for (const height of [0.1, 0.17]) {
-          const t = height / (top.y - foot.y);
-          batch.box(iron, 0.155, 0.03, 0.155, foot.x + (top.x - foot.x) * t, foot.y + height, foot.z + (top.z - foot.z) * t);
+        for (const y of bands) {
+          const t = (y - foot.y) / (top.y - foot.y);
+          batch.box(iron, 0.155, 0.03, 0.155, foot.x + (top.x - foot.x) * t, y, foot.z + (top.z - foot.z) * t);
         }
       }
       // A two-layer cap: the lower layer is shorter, so the beam ends step out under the deck's edge.
@@ -584,6 +628,7 @@ export class Features {
           { ...toward(b, a, inset), y: b.y - CAP.upper - CAP.lower / 2 }, CAP.lower, 0.12);
       }
       for (const [a, b] of bolsters) run(capWood, a, b, STRINGER.height, STRINGER.width);
+      for (const [a, b] of sills) run(capWood, a, b, 0.07, 0.1);
       for (const [a, b] of braces) beam(brace, a, b, 0.055);
       // Through-ties pass the posts and stand proud on both sides.
       for (const [a, b] of ties) beam(post, a, b, 0.075, 0.07);
