@@ -1,6 +1,8 @@
 import { TUNE } from '../tune';
 import { hash3 } from '../render/shared';
 import { CARVE, settle } from './hydro';
+import { markTiles } from './regions';
+import { DECK_THICKNESS, LANDING, LANDING_BLEND, bridgeLanding, deckCode, landingCoords, landingHeight, landingMouth, offsetTile } from './bridges';
 
 /** Island size in tiles. Tile (x, z) covers world [x - HALF, x - HALF + 1] × [z - HALF, z - HALF + 1]. */
 export const N = 48;
@@ -56,7 +58,7 @@ export class World {
   readonly flow = new Int8Array(N * N).fill(-1);
   /** The drag direction water was painted in (index into DIRS, -1 none): breaks ties on flat ground. */
   readonly hint = new Int8Array(N * N).fill(-1);
-  /** Bridge over a water tile: 0 none, 1 runs along x, 2 runs along z. */
+  /** Bridge deck marker and a bit per connected side (another deck tile or a dry bank). */
   readonly bridge = new Uint8Array(N * N);
   /** 1 where a fence post stands; rails join posts on neighbouring tiles at the same level. */
   readonly fence = new Uint8Array(N * N);
@@ -92,25 +94,99 @@ export class World {
 
   inBounds(x: number, z: number) { return x >= 0 && z >= 0 && x < N && z < N; }
   hasLand(x: number, z: number) { return this.inBounds(x, z) && this.land[this.idx(x, z)] === 1; }
-  /** Shared, gently wandering outline of a land/void boundary, in world coordinates. */
+  /** Smooth displacement shared by the ground, rock rim, and waterfall at a land/void boundary. */
   edgePoint(x: number, z: number): [number, number] {
-    const ix = Math.round(x + HALF), iz = Math.round(z + HALF);
-    let px = x, pz = z;
-    const E = TUNE.islandEdge;
+    const u = x + HALF, v = z + HALF, E = TUNE.islandEdge;
+    const ux = Math.floor(u), uz = Math.floor(v);
+    // Only an island boundary can warp the mesh. Most vertices are in solid land,
+    // even when a large area of water or an edited bridge needs rebuilding.
+    if (ux >= 2 && uz >= 2 && ux < N - 2 && uz < N - 2) {
+      let solid = true;
+      for (let tz = uz - 2; tz <= uz + 2 && solid; tz++) for (let tx = ux - 2; tx <= ux + 2; tx++) {
+        if (!this.land[this.idx(tx, tz)]) { solid = false; break; }
+      }
+      if (solid) return [x, z];
+    }
+    let dx = 0, dz = 0;
+    const fade = (distance: number, reach: number) => {
+      const t = Math.max(0, 1 - distance / reach);
+      return t * t * (3 - 2 * t);
+    };
     const wobble = (along: number, salt: number) =>
-      E.outlineWander * (vnoise(along * 0.54, salt, 91) - 0.5) * 2 +
-      E.outlineDetail * (vnoise(along * 1.35, salt, 92) - 0.5) * 2;
-    if (Math.abs(x + HALF - ix) < 1e-5) {
-      const row = Math.max(0, Math.min(N - 1, Math.floor(z + HALF - 1e-5)));
-      if (this.hasLand(ix - 1, row) !== this.hasLand(ix, row) ||
-          this.hasLand(ix - 1, row + 1) !== this.hasLand(ix, row + 1)) px += wobble(z, 4);
+      Math.min(0.12, E.outlineWander) * (vnoise(along * 0.54, salt, 91) - 0.5) * 2 +
+      Math.min(0.02, E.outlineDetail) * (vnoise(along * 1.35, salt, 92) - 0.5) * 2;
+    const vertical = (line: number, row: number) => this.hasLand(line - 1, row) !== this.hasLand(line, row);
+    const horizontal = (col: number, line: number) => this.hasLand(col, line - 1) !== this.hasLand(col, line);
+    const distanceToSegment = (along: number, start: number) => Math.max(start - along, 0, along - start - 1);
+    // Carry outline motion inward across the fine mesh. Moving only its boundary vertices pinched the
+    // next row of vertices into long, straight triangles even when the outline itself wandered.
+    for (let line = ux - 1; line <= ux + 2; line++) {
+      const across = fade(Math.abs(u - line), 1.4);
+      if (!across) continue;
+      let along = 0;
+      for (let row = uz - 1; row <= uz + 1; row++) if (vertical(line, row)) along = Math.max(along, fade(distanceToSegment(v, row), 0.8));
+      dx += wobble(z, 4) * across * along;
     }
-    if (Math.abs(z + HALF - iz) < 1e-5) {
-      const col = Math.max(0, Math.min(N - 1, Math.floor(x + HALF - 1e-5)));
-      if (this.hasLand(col, iz - 1) !== this.hasLand(col, iz) ||
-          this.hasLand(col + 1, iz - 1) !== this.hasLand(col + 1, iz)) pz += wobble(x, 8);
+    for (let line = uz - 1; line <= uz + 2; line++) {
+      const across = fade(Math.abs(v - line), 1.4);
+      if (!across) continue;
+      let along = 0;
+      for (let col = ux - 1; col <= ux + 1; col++) if (horizontal(col, line)) along = Math.max(along, fade(distanceToSegment(u, col), 0.8));
+      dz += wobble(x, 8) * across * along;
     }
-    return [px, pz];
+    // Round every exposed turn over a wide neighbourhood, including the vertices just inside the rim.
+    // A single-tile move at the corner left a sharp spike between otherwise straight edge samples.
+    for (let ix = ux - 1; ix <= ux + 2; ix++) for (let iz = uz - 1; iz <= uz + 2; iz++) {
+      const weight = fade(Math.hypot(u - ix, v - iz), 1.4);
+      if (!weight) continue;
+      const nw = Number(this.hasLand(ix - 1, iz - 1)), ne = Number(this.hasLand(ix, iz - 1));
+      const sw = Number(this.hasLand(ix - 1, iz)), se = Number(this.hasLand(ix, iz));
+      const occupied = nw + ne + sw + se;
+      if (occupied === 1 || occupied === 3) {
+        dx += Math.min(0.18, E.cornerRound) * (ne + se - nw - sw) * weight;
+        dz += Math.min(0.18, E.cornerRound) * (sw + se - nw - ne) * weight;
+      }
+    }
+    // A bridge needs a real opening in the island outline. The ordinary corner rounding can
+    // pull the bank's lip behind the deck's end (especially at an outer lane), leaving a sliver
+    // of bridge over empty air. Ease that displacement away across each bridge mouth.
+    let mouth = 0;
+    for (let bz = uz - 2; bz <= uz + 1; bz++) for (let bx = ux - 2; bx <= ux + 1; bx++) {
+      if (!this.inBounds(bx, bz)) continue;
+      if (!deckCode(this, bx, bz)) continue;
+      DIRS.forEach((_, d) => {
+        if (!bridgeLanding(this, bx, bz, d)) return;
+        const opening = landingMouth(this, bx, bz, d);
+        const [along, across] = landingCoords(opening, x, z);
+        const width = opening.widths[across < 0 ? 0 : 1];
+        mouth = Math.max(mouth, fade(Math.max(0, Math.abs(along) - LANDING), 0.48) *
+          fade(Math.max(0, Math.abs(across) - width - 1 / K2), 0.3));
+      });
+    }
+    return [x + Math.max(-0.48, Math.min(0.48, dx)) * (1 - mouth),
+      z + Math.max(-0.48, Math.min(0.48, dz)) * (1 - mouth)];
+  }
+  /** Distance from a point on a land tile to its nearest exposed island edge. */
+  rimDistance(tx: number, tz: number, x: number, z: number) {
+    if (!this.hasLand(tx, tz)) return Infinity;
+    let distance = Infinity;
+    for (let vz = tz - 1; vz <= tz + 1; vz++) for (let vx = tx - 1; vx <= tx + 1; vx++) {
+      if (this.hasLand(vx, vz)) continue;
+      const x0 = vx - HALF, z0 = vz - HALF;
+      const dx = Math.max(x0 - x, 0, x - x0 - 1), dz = Math.max(z0 - z, 0, z - z0 - 1);
+      distance = Math.min(distance, Math.hypot(dx, dz));
+    }
+    return distance;
+  }
+  /** The same rounded grass-shoulder drop used by the visible terrain mesh. */
+  rimDrop(tx: number, tz: number, x: number, z: number) {
+    if (this.isWater(tx, tz) || this.pinned[this.idx(tx, tz)]) return 0;
+    const E = TUNE.islandEdge;
+    if (E.shoulderWidth <= 0) return 0;
+    const u = Math.max(0, 1 - this.rimDistance(tx, tz, x, z) / E.shoulderWidth);
+    const broad = vnoise(x * 0.62, z * 0.62, 226) * 2 - 1;
+    const detail = vnoise(x * 1.55, z * 1.55, 227) * 2 - 1;
+    return Math.max(0, E.shoulderDrop + E.lipRelief * (broad * 0.78 + detail * 0.22)) * u * u * (2 - u);
   }
   idx(x: number, z: number) { return z * N + x; }
   level(x: number, z: number) { return this.inBounds(x, z) ? this.h[this.idx(x, z)] : -99; }
@@ -141,6 +217,32 @@ export class World {
   heightAt(wx: number, wz: number) {
     const [x, z] = this.tileAt(wx, wz);
     return this.hasLand(x, z) ? this.field(this.G, wx, wz) : 0;
+  }
+  /**
+   * The ground as the terrain mesh draws it: `heightAt` plus the rounded grass shoulder at an exposed
+   * island edge. Near the rim the mesh vertices are displaced by `edgePoint`, so the position is first
+   * mapped back to the ground sample it was drawn from. Grass, plants and fences stand on this height.
+   */
+  groundAt(wx: number, wz: number) {
+    const [x, z] = this.tileAt(wx, wz);
+    if (!this.hasLand(x, z)) return 0;
+    let [sx, sz] = this.unwarp(wx, wz), [tx, tz] = this.tileAt(sx, sz);
+    if (!this.hasLand(tx, tz)) { [tx, tz] = [x, z]; sx = wx; sz = wz; }
+    return this.field(this.G, sx, sz) - this.rimDrop(tx, tz, sx, sz);
+  }
+  /** Is this point inside the drawn island outline? A wandering rim can leave the edge of a land tile bare. */
+  onDrawnLand(wx: number, wz: number) {
+    return this.hasLand(...this.tileAt(...this.unwarp(wx, wz)));
+  }
+  /** The undisplaced ground sample drawn at a world position: `edgePoint` inverted with two fixed-point steps. */
+  private unwarp(wx: number, wz: number): [number, number] {
+    let sx = wx, sz = wz;
+    for (let step = 0; step < 2; step++) {
+      const [px, pz] = this.edgePoint(sx, sz);
+      if (px === sx && pz === sz) break;
+      sx = wx - (px - sx); sz = wz - (pz - sz);
+    }
+    return [sx, sz];
   }
   /** The land at a point before any bed is carved (bridge decks rest on it). */
   landAt(wx: number, wz: number) {
@@ -218,7 +320,54 @@ export class World {
         this.lip[i] = hi * LH;
       }
     this.applyRamps(gx0, gz0, gx1, gz1);
+    this.applyBridgeLandings(gx0, gz0, gx1, gz1);
     this.updateGround(gx0, gz0, gx1, gz1);
+  }
+
+  /** Shape the same footprint the deck uses to rest on a dry bank. */
+  private applyBridgeLandings(gx0: number, gz0: number, gx1: number, gz1: number) {
+    const smooth = (t: number) => { const v = Math.max(0, Math.min(1, t)); return v * v * (3 - 2 * v); };
+    const owner = (sample: number, bank: number) =>
+      sample >= bank * K2 && sample <= (bank + 1) * K2 ? bank : Math.floor(sample / K2);
+    const pads = new Map<number, { ground: number; weight: number; distance: number }>();
+    const pad = (tx: number, tz: number, d: number) => {
+      if (!bridgeLanding(this, tx, tz, d)) return;
+      const [bx, bz] = offsetTile([tx, tz], d);
+      const mouth = landingMouth(this, tx, tz, d);
+      const deck = landingHeight(this, tx, tz, d);
+      const bankLevel = this.level(bx, bz);
+      for (let gz = Math.max(gz0, (bz - 1) * K2); gz <= Math.min(gz1, (bz + 2) * K2); gz++)
+        for (let gx = Math.max(gx0, (bx - 1) * K2); gx <= Math.min(gx1, (bx + 2) * K2); gx++) {
+          const x = gx / K2 - HALF, z = gz / K2 - HALF;
+          const [along, across] = landingCoords(mouth, x, z);
+          if (along < 0) continue;
+          const weight = (1 - smooth((along - LANDING) / LANDING_BLEND)) *
+            (1 - smooth((Math.abs(across) - mouth.widths[across < 0 ? 0 : 1] - 1 / K2) / 0.32));
+          if (!weight) continue;
+          // Keep the shelf continuous at tile seams and only ease into
+          // neighbouring banks of the same level.
+          const ax = owner(gx, bx), az = owner(gz, bz);
+          if (!this.hasLand(ax, az) || this.level(ax, az) !== bankLevel ||
+              this.pinned[this.idx(ax, az)] || this.isWater(ax, az) || this.isPainted(ax, az)) continue;
+          const index = gz * GN + gx;
+          // Seat the bridge on a shallow shelf and bring the bank up to the
+          // walking surface only where the planks end.
+          const threshold = smooth((along - 1 / K2) / (LANDING - 1 / K2));
+          const target = deck - 0.025 + threshold * (DECK_THICKNESS / 2 + 0.019);
+          const ground = target - this.hillAt(x, z) + this.rimDrop(ax, az, x, z) + this.carve[index];
+          const old = pads.get(index), distance = Math.abs(along - LANDING);
+          if (!old || weight > old.weight || (weight === old.weight && distance < old.distance)) {
+            pads.set(index, { ground, weight, distance });
+          }
+        }
+    };
+    for (let z = Math.max(0, Math.floor(gz0 / K2) - 2); z <= Math.min(N - 1, Math.ceil(gz1 / K2) + 1); z++)
+      for (let x = Math.max(0, Math.floor(gx0 / K2) - 2); x <= Math.min(N - 1, Math.ceil(gx1 / K2) + 1); x++) {
+        if (deckCode(this, x, z)) DIRS.forEach((_, d) => pad(x, z, d));
+      }
+    // Joined lanes share one approach. Their overlapping blend should have
+    // the same strength as the rest of the ramp.
+    for (const [index, { ground, weight }] of pads) this.plat[index] += (ground - this.plat[index]) * weight;
   }
   /**
    * A sample inside painted water (every tile it touches is painted): the plateau step there is near-sheer, so
@@ -305,6 +454,20 @@ export class World {
   tileSurface(tx: number, tz: number, wx: number, wz: number) {
     return this.landY(tx, tz, wx, wz) + this.hillAt(wx, wz) - this.field(this.carve, wx, wz);
   }
+  /** Height the player sees at an exposed grassy edge, after its rounded shoulder. */
+  visibleSurface(tx: number, tz: number, wx: number, wz: number) {
+    return this.tileSurface(tx, tz, wx, wz) - this.rimDrop(tx, tz, wx, wz);
+  }
+  /** Height of a ground mesh sample. Ground overlays must use the same samples and outline. */
+  groundVertexY(tx: number, tz: number, i: number, j: number, x: number, z: number) {
+    const sx = tx - HALF + i / K2, sz = tz - HALF + j / K2;
+    const si = (tz * K2 + j) * GN + tx * K2 + i;
+    const border = i === 0 || j === 0 || i === K2 || j === K2;
+    const moved = Math.abs(x - sx) + Math.abs(z - sz) > 1e-5;
+    // A tile's own surface can part from the shared ground sample at an exact pad.
+    if (border && (this.soft[si] < 1 || moved)) return this.visibleSurface(tx, tz, sx, sz);
+    return this.G[si] - this.rimDrop(tx, tz, sx, sz);
+  }
   /** The visible ground surface at a world position; -Infinity off the island. */
   surfaceY(wx: number, wz: number) {
     const [x, z] = this.tileAt(wx, wz);
@@ -350,6 +513,13 @@ export class World {
     if (s.hill) this.hill.set(s.hill); else this.hill.fill(0);
   }
 
+  /** Copy the current terrain and water for a bridge draft. Its banks can then
+   * be reshaped locally while the editor and its picking surfaces stay live. */
+  copyBridgeTerrain(source: World) {
+    for (const field of ['h', 'land', 'surf', 'bridge', 'fence', 'pinned', 'hill', 'plat', 'lip',
+      'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'carve'] as const) this[field].set(source[field]);
+  }
+
   /**
    * Settle the land after any change to levels, paths, buildings or painted water: rebuild the plateau field,
    * then work out the water from it (see hydro.settle) and carve its bed into the ground.
@@ -368,25 +538,30 @@ export class World {
    * refreshed only where the carved bed moved. Returns the block of tiles whose ground or water changed, or
    * null if the water came out the same.
    */
-  private static prev = { carve: new Float32Array(GN * GN), wmask: new Float32Array(GN * GN), ws: new Float32Array(GN * GN), wet: new Uint8Array(N * N) };
-  resettle(): [number, number, number, number] | null {
+  private static prev = { carve: new Float32Array(GN * GN), wmask: new Float32Array(GN * GN), ws: new Float32Array(GN * GN), fx: new Float32Array(GN * GN), fz: new Float32Array(GN * GN), wet: new Uint8Array(N * N) };
+  resettle(): Uint8Array | null {
     const P = World.prev, oc = P.carve, om = P.wmask, os = P.ws, ow = P.wet;
     oc.set(this.carve); om.set(this.wmask); os.set(this.ws); ow.set(this.wet);
+    P.fx.set(this.wfx); P.fz.set(this.wfz);
     const sb = settle(this); // only samples in this block can have changed
+    const dirty = new Uint8Array(N * N);
     let x0 = GN, z0 = GN, x1 = -1, z1 = -1;
     if (sb) for (let gz = sb[1]; gz <= sb[3]; gz++) for (let gx = sb[0]; gx <= sb[2]; gx++) {
       const i = gz * GN + gx, a = os[i], b = this.ws[i];
-      if (oc[i] === this.carve[i] && om[i] === this.wmask[i] && (a === b || (a !== a && b !== b))) continue;
+      if (oc[i] === this.carve[i] && om[i] === this.wmask[i] && (a === b || (a !== a && b !== b)) &&
+          P.fx[i] === this.wfx[i] && P.fz[i] === this.wfz[i]) continue;
+      markTiles(dirty, [Math.ceil(gx / K2) - 1, Math.ceil(gz / K2) - 1, Math.floor(gx / K2), Math.floor(gz / K2)]);
       x0 = Math.min(x0, gx); x1 = Math.max(x1, gx); z0 = Math.min(z0, gz); z1 = Math.max(z1, gz);
     }
     for (let t = 0; t < N * N; t++) {
       if (ow[t] === this.wet[t]) continue;
       const tx = t % N, tz = (t / N) | 0;
+      dirty[t] = 1;
       x0 = Math.min(x0, tx * K2); x1 = Math.max(x1, (tx + 1) * K2); z0 = Math.min(z0, tz * K2); z1 = Math.max(z1, (tz + 1) * K2);
     }
     if (x1 < 0) return null;
     this.updateGround(x0, z0, x1, z1);
-    return [Math.max(0, Math.floor(x0 / K2) - 1), Math.max(0, Math.floor(z0 / K2) - 1), Math.min(N - 1, Math.ceil(x1 / K2)), Math.min(N - 1, Math.ceil(z1 / K2))];
+    return dirty;
   }
   static same(a: Snap, b: Snap) {
     return (Object.keys(a) as (keyof Snap)[]).every((k) => a[k].every((v, i) => v === b[k][i]));

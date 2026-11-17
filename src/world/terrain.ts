@@ -1,9 +1,9 @@
+import type { TileRect } from './regions';
 import { TUNE } from '../tune';
 import * as THREE from 'three';
-import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, toonMat } from '../render/shared';
 import { CARVE } from './hydro';
-import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, vnoise, World } from './world';
+import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
 
 /** Ground vertices per tile edge: one per plateau-field sample, so cliff faces have shape. */
 const SUB = K2;
@@ -16,9 +16,7 @@ const BED = new THREE.Color(), SAND = new THREE.Color(); // set from TUNE.water 
 const SOIL = new THREE.Color('#84725b');
 const ROCK_TOP = new THREE.Color('#b5b4a4'), ROCK_MID = new THREE.Color('#787a72');
 const ROCK_BOTTOM = new THREE.Color('#2b3549'), ROCK_PAD = new THREE.Color('#826e58');
-const ROCK_MOSS = new THREE.Color('#819a58');
 const cliffMat = toonMat({ vertexColors: true, side: THREE.DoubleSide });
-const fragmentMat = toonMat({ vertexColors: true, flat: true });
 
 /** Ground-colour variation, banded so the toon shading turns it into soft patches (from the lab). */
 const groundFactor = (x: number, z: number) => {
@@ -54,30 +52,31 @@ export class Terrain {
   readonly group = new THREE.Group();
   private top!: THREE.Mesh;
   private walls!: THREE.Mesh;
-  private fragments!: THREE.Mesh;
   private factor: number[] = [];
   private edgeRock: number[] = [];
   private tileOf: number[] = [];
-  private fragmentGrass: number[] = [];
   /** Per vertex: its ground sample (index into World.G). */
   private sampleOf: number[] = [];
   /** Slope and curvature shade is shared by vertices that use the same ground sample. */
   private shade = new Float32Array(0);
   private soil = new Float32Array(0);
+  /** Untinted wall colours and the grass share at each final wall vertex. */
+  private wallRock = new Float32Array(0);
+  private wallGrass = new Float32Array(0);
   private ground = '#7aa648';
 
-  constructor(private world: World, ground: string, private region?: readonly [number, number, number, number]) { this.build(ground); }
+  constructor(private world: World, ground: string, private region?: readonly [number, number, number, number],
+    private showGrid = false) { this.build(ground); }
 
   build(ground: string) {
     if (this.region) this.world.updatePlateau(...this.region);
     else this.world.updatePlateau();
-    this.top?.geometry.dispose(); this.walls?.geometry.dispose(); this.fragments?.geometry.dispose();
+    this.top?.geometry.dispose(); this.walls?.geometry.dispose();
     this.group.clear();
     this.ground = ground;
     this.top = this.buildTop();
     this.walls = this.buildWalls();
-    this.fragments = this.buildFragments();
-    this.group.add(this.top, this.walls, this.fragments);
+    this.group.add(this.top, this.walls);
     this.recolor(ground);
   }
 
@@ -95,7 +94,7 @@ export class Terrain {
       const edge = this.edgeRock[i];
       if (edge > 0) {
         const tile = this.tileOf[i];
-        if (!W.isWater(tile % N, Math.floor(tile / N))) c.lerp(ROCK_TOP, edge * TUNE.islandEdge.exposedAmount);
+        if (!W.isWater(tile % N, Math.floor(tile / N))) c.lerp(ROCK_TOP, edge * TUNE.islandEdge.exposedAmount * 0.7);
       }
       if (m > 0.12) {
         // sand rises out of the water along the shore; under the water the bed goes dark and muddy
@@ -106,14 +105,16 @@ export class Terrain {
     }
     if (from === 0 && to < 0) col.clearUpdateRanges(); // all of it goes up, whatever ranges an edit queued
     col.needsUpdate = true;
-    if (from === 0 && to < 0 && this.fragments) {
-      const caps = this.fragments.geometry.attributes.color as THREE.BufferAttribute;
-      for (let i = 0; i < this.fragmentGrass.length; i++) {
-        const f = this.fragmentGrass[i];
-        if (f) caps.setXYZ(i, g.r * f, g.g * f, g.b * f);
-      }
-      caps.needsUpdate = true;
+    if (from === 0 && to < 0) this.recolorWalls(g);
+  }
+
+  private recolorWalls(grass: THREE.Color, geometry = this.walls.geometry) {
+    const c = geometry.attributes.color as THREE.BufferAttribute;
+    for (let i = 0; i < c.count; i++) {
+      const j = i * 3, w = this.wallGrass[i];
+      c.setXYZ(i, this.wallRock[j] + grass.r * w, this.wallRock[j + 1] + grass.g * w, this.wallRock[j + 2] + grass.b * w);
     }
+    c.needsUpdate = true;
   }
 
   /**
@@ -138,48 +139,44 @@ export class Terrain {
     }
   }
 
-  /**
-   * The land changed inside `area` ([x0, z0, x1, z1], world units; all of the island if omitted): move those
-   * ground vertices in place, refresh their normals and colour, and rebuild the walls if the area reaches one
-   * (or `walls` says a building's pad came or went). Only the touched vertex range is sent to the GPU.
-   */
-  updateHeights(area?: readonly [number, number, number, number], walls = !area) {
+  /** Refresh the edited parts of the top mesh and upload only their vertex ranges. */
+  updateHeights(areas: readonly TileRect[], outlines: Uint8Array, walls = false) {
     if (this.region) { this.build(this.ground); return; }
-    const W = this.world, g = this.top.geometry, p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute;
-    // tiles touched, one tile wider so normals and shading at the rim (which read neighbours) update too
-    const tx0 = area ? Math.max(0, Math.floor(area[0] + HALF) - 1) : 0, tx1 = area ? Math.min(N - 1, Math.floor(area[2] + HALF) + 1) : N - 1;
-    const tz0 = area ? Math.max(0, Math.floor(area[1] + HALF) - 1) : 0, tz1 = area ? Math.min(N - 1, Math.floor(area[3] + HALF) + 1) : N - 1;
+    const W = this.world, g = this.top.geometry;
+    const p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute;
     const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array;
-    W.updateGround(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
-    this.updateShade(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
-    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
-      const v0 = (tz * N + tx) * per;
-      for (let v = v0; v < v0 + per; v++) {
-        const x = P[v * 3], z = P[v * 3 + 2], si = this.sampleOf[v];
-        P[v * 3 + 1] = this.vertexY(tx, tz, v - v0, x, z, si); L[v] = W.lip[si] + W.hillAt(x, z);
+    for (const [tx0, tz0, tx1, tz1] of areas) {
+      this.updateShade(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
+      for (let tz = tz0; tz <= tz1; tz++) {
+        const first = (tz * N + tx0) * per, end = (tz * N + tx1 + 1) * per;
+        for (let tx = tx0; tx <= tx1; tx++) {
+          const tile = W.idx(tx, tz), v0 = tile * per;
+          for (let v = v0; v < v0 + per; v++) {
+            const local = v - v0, i = local % (SUB + 1), j = Math.floor(local / (SUB + 1));
+            let x = P[v * 3], z = P[v * 3 + 2];
+            if (outlines[tile]) {
+              [x, z] = W.edgePoint(tx - HALF + i / SUB, tz - HALF + j / SUB);
+              P[v * 3] = x; P[v * 3 + 2] = z;
+              this.factor[v] = groundFactor(x, z);
+            }
+            P[v * 3 + 1] = W.groundVertexY(tx, tz, i, j, x, z);
+            L[v] = W.lip[this.sampleOf[v]] + W.hillAt(x, z);
+          }
+          if (!walls) walls = this.hasWall(tx, tz);
+        }
+        this.writeNormals(g, first, end);
+        this.recolor(this.ground, first, end);
+        for (const [att, size] of [[p, 3], [lip, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
+          (att as THREE.BufferAttribute).addUpdateRange(first * size, (end - first) * size);
+          att.needsUpdate = true;
+        }
       }
-      this.writeNormals(g, v0, v0 + per);
-      this.recolor(this.ground, v0, v0 + per);
-      if (!walls) walls = this.hasWall(tx, tz);
-    }
-    // the touched tiles' vertices: whole rows of tiles from the first to the last
-    const from = (tz0 * N + tx0) * per, count = ((tz1 * N + tx1 + 1) * per) - from;
-    for (const [att, size] of [[p, 3], [lip, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
-      (att as THREE.BufferAttribute).addUpdateRange(from * size, count * size); att.needsUpdate = true;
     }
     if (walls) {
       this.group.remove(this.walls); this.walls.geometry.dispose();
       this.walls = this.buildWalls();
       this.group.add(this.walls);
-      this.rebuildFragments();
     }
-  }
-
-  /** Debris tuning changes only this geometry; the ground and water can stay in place. */
-  rebuildFragments() {
-    this.group.remove(this.fragments); this.fragments.geometry.dispose();
-    this.fragments = this.buildFragments();
-    this.group.add(this.fragments);
   }
 
   /** Could a wall stand on one of this tile's edges? Only at the island rim and around a building's exact pad. */
@@ -195,43 +192,30 @@ export class Terrain {
   }
 
   private rimDistance(tx: number, tz: number, x: number, z: number) {
-    const W = this.world;
-    if (!W.hasLand(tx, tz)) return Infinity;
-    const x0 = tx - HALF, z0 = tz - HALF;
-    return Math.min(
-      W.hasLand(tx - 1, tz) ? Infinity : x - x0,
-      W.hasLand(tx + 1, tz) ? Infinity : x0 + 1 - x,
-      W.hasLand(tx, tz - 1) ? Infinity : z - z0,
-      W.hasLand(tx, tz + 1) ? Infinity : z0 + 1 - z);
+    return this.world.rimDistance(tx, tz, x, z);
   }
 
   private rimDrop(tx: number, tz: number, x: number, z: number) {
-    if (this.world.isWater(tx, tz) || this.world.pinned[this.world.idx(tx, tz)]) return 0;
-    const E = TUNE.islandEdge;
-    if (E.shoulderWidth <= 0) return 0;
-    const u = Math.max(0, 1 - this.rimDistance(tx, tz, x, z) / E.shoulderWidth);
-    return E.shoulderDrop * u * u * (3 - 2 * u);
+    return this.world.rimDrop(tx, tz, x, z);
   }
 
-  /** A vertex's height: the shared ground sample inside a tile; on its border, the tile's own surface (tiles may part there). */
-  private vertexY(tx: number, tz: number, local: number, x: number, z: number, si: number) {
-    const i = local % (SUB + 1), j = (local / (SUB + 1)) | 0;
-    // on a tile's border it's the tile's own surface, which only parts from the shared sample at an exact pad
-    const moved = Math.abs(x - (tx - HALF + i / SUB)) + Math.abs(z - (tz - HALF + j / SUB)) > 1e-5;
-    const sx = tx - HALF + i / SUB, sz = tz - HALF + j / SUB;
-    const y = (i === 0 || j === 0 || i === SUB || j === SUB) && (this.world.soft[si] < 1 || moved)
-      ? this.world.tileSurface(tx, tz, sx, sz) : this.world.G[si];
-    return y - this.rimDrop(tx, tz, sx, sz);
-  }
-
-  /** Ground normals from the ground samples (central differences), so soft edges and hills shade smoothly. */
+  /** Ground normals include the island shoulder, so its rounded height profile also shades as a slope. */
   private writeNormals(g: THREE.BufferGeometry, from = 0, to = -1) {
     const G = this.world.G, n = g.attributes.normal as THREE.BufferAttribute;
     const v3 = new THREE.Vector3();
     for (let v = from; v < (to < 0 ? n.count : to); v++) {
       const s = this.sampleOf[v], gx = s % GN, gz = (s / GN) | 0;
       const xa = Math.max(0, gx - 1), xb = Math.min(GN - 1, gx + 1), za = Math.max(0, gz - 1), zb = Math.min(GN - 1, gz + 1);
-      const dx = (G[gz * GN + xb] - G[gz * GN + xa]) * K2 / (xb - xa), dz = (G[zb * GN + gx] - G[za * GN + gx]) * K2 / (zb - za);
+      let dx = (G[gz * GN + xb] - G[gz * GN + xa]) * K2 / (xb - xa), dz = (G[zb * GN + gx] - G[za * GN + gx]) * K2 / (zb - za);
+      const tile = this.tileOf[v], tx = tile % N, tz = Math.floor(tile / N);
+      if (this.world.hasLand(tx, tz) && !this.world.isWater(tx, tz) && !this.world.pinned[tile]) {
+        const sx = gx / K2 - HALF, sz = gz / K2 - HALF;
+        const x0 = tx - HALF, z0 = tz - HALF;
+        const ax = Math.max(x0, sx - 1 / K2), bx = Math.min(x0 + 1, sx + 1 / K2);
+        const az = Math.max(z0, sz - 1 / K2), bz = Math.min(z0 + 1, sz + 1 / K2);
+        dx -= (this.rimDrop(tx, tz, bx, sz) - this.rimDrop(tx, tz, ax, sz)) / (bx - ax);
+        dz -= (this.rimDrop(tx, tz, sx, bz) - this.rimDrop(tx, tz, sx, az)) / (bz - az);
+      }
       v3.set(-dx, 1, -dz).normalize();
       n.setXYZ(v, v3.x, v3.y, v3.z);
     }
@@ -239,7 +223,7 @@ export class Terrain {
   }
 
   private buildTop() {
-    const W = this.world, pos: number[] = [], lip: number[] = [], idx: number[] = [];
+    const W = this.world, pos: number[] = [], lip: number[] = [], idx: number[] = [], uv: number[] = [];
     this.factor = []; this.edgeRock = []; this.tileOf = []; this.sampleOf = [];
     const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
@@ -248,12 +232,15 @@ export class Terrain {
         const sx = x0 + i / SUB, sz = z0 + j / SUB, [x, z] = W.edgePoint(sx, sz), si = (tz * K2 + j) * GN + tx * K2 + i;
         this.sampleOf.push(si);
         this.tileOf.push(W.idx(tx, tz));
-        pos.push(x, this.vertexY(tx, tz, j * (SUB + 1) + i, x, z, si), z); this.factor.push(groundFactor(x, z));
+        pos.push(x, W.groundVertexY(tx, tz, i, j, x, z), z); this.factor.push(groundFactor(x, z));
+        if (this.showGrid) uv.push((tx + i / SUB) / N, 1 - (tz + j / SUB) / N);
         const d = this.rimDistance(tx, tz, sx, sz);
         const patch = 0.65 * vnoise(sx * 0.95, sz * 0.95, 221) + 0.35 * vnoise(sx * 2.7, sz * 2.7, 222);
         const E = TUNE.islandEdge;
-        const patchStrength = Math.min(1, Math.max(0, (patch - E.patchThreshold) * 4.8));
-        this.edgeRock.push(E.exposedWidth > 0 ? Math.max(0, 1 - d / E.exposedWidth) * patchStrength : 0);
+        const patchStrength = Math.min(1, Math.max(0, (patch - E.patchThreshold + 0.1) / 0.28));
+        const patchSoft = patchStrength * patchStrength * (3 - 2 * patchStrength);
+        const edge = E.exposedWidth > 0 ? Math.max(0, 1 - d / E.exposedWidth) : 0;
+        this.edgeRock.push(edge * edge * (3 - 2 * edge) * patchSoft);
         lip.push(W.lipAt(x, z) + W.hillAt(x, z));
       }
       if (!W.hasLand(tx, tz)) continue;
@@ -267,6 +254,7 @@ export class Terrain {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     g.setAttribute('aLip', new THREE.Float32BufferAttribute(lip, 1));
+    if (this.showGrid) g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setIndex(idx);
     this.writeNormals(g);
     this.shade = new Float32Array(W.G.length);
@@ -277,7 +265,7 @@ export class Terrain {
       new THREE.Vector3(tx0 - HALF - 0.6, MIN_LEVEL * LH - CARVE + HILL_MIN, tz0 - HALF - 0.6),
       new THREE.Vector3(tx1 + 1 - HALF + 0.6, MAX_LEVEL * LH + HILL_MAX, tz1 + 1 - HALF + 0.6));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
-    const m = new THREE.Mesh(g, toonMat({ vertexColors: true, ground: true, form: FORM }));
+    const m = new THREE.Mesh(g, toonMat({ vertexColors: true, ground: true, form: FORM, gridTiles: this.showGrid ? N : 0 }));
     m.receiveShadow = true; m.castShadow = true;
     return m;
   }
@@ -288,7 +276,7 @@ export class Terrain {
    * one continuous surface, so they need none.
    */
   private buildWalls() {
-    const W = this.world, pos: number[] = [], normal: number[] = [], color: number[] = [], idx: number[] = [];
+    const W = this.world, pos: number[] = [], normal: number[] = [], color: number[] = [], grassShare: number[] = [], idx: number[] = [];
     const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       if (!this.hasWall(tx, tz)) continue;
@@ -326,12 +314,17 @@ export class Terrain {
           }
           for (let band = 0; band <= bands; band++) {
             const t = band / bands, middle = Math.sin(Math.PI * t);
-            const broad = vnoise(along * 0.48, t * 2.2, 61) * 2 - 1;
-            const detail = vnoise(along * 1.2, t * 2.7, 62) * 2 - 1;
-            const inset = rim ? TUNE.islandEdge.faceInset * t ** 1.45 + middle * (0.38 * broad + 0.1 * detail) : 0;
+            // Both walls of a corner sample the same world position, so their inset and vertical relief
+            // agree at every band. Sampling only distance along each wall left a slit between them.
+            const broad = vnoise(xs[s] * 0.48 + t * 0.4, zs[s] * 0.48 + t * 1.8, 61) * 2 - 1;
+            const detail = vnoise(xs[s] * 1.2 + t * 0.8, zs[s] * 1.2 + t * 2.4, 62) * 2 - 1;
+            const roll = Math.sin(Math.PI * Math.min(1, t * 2));
+            const dryRim = rim && !W.isWater(tx, tz);
+            const inset = rim ? TUNE.islandEdge.faceInset * t ** 1.45 +
+              (dryRim ? -0.24 : 0.22) * roll + middle * (0.38 * broad + 0.1 * detail) : 0;
             const y = tops[s] + (bots[s] - tops[s]) * t + (rim ? 0.14 * broad * middle : 0);
             pos.push(xs[s] + inwardX * inset, y, zs[s] + inwardZ * inset);
-            normal.push(dx, rim ? 0.13 : 0, dz);
+            normal.push(dx, rim ? (dryRim && band <= 1 ? 0.4 : 0.13) : 0, dz);
             rock.copy(rim ? ROCK_TOP : ROCK_PAD);
             if (rim) {
               rock.lerp(ROCK_MID, Math.min(1, t * 1.7));
@@ -339,6 +332,9 @@ export class Terrain {
             }
             const facet = 0.89 + 0.19 * vnoise(along * 0.46 + t * 0.2, t * 1.8 + along * 0.08, 64);
             rock.multiplyScalar(facet + (rim ? detail * 0.035 : 0));
+            const blend = rim && W.surface(tx, tz) === Surface.Grass && !W.isWater(tx, tz)
+              ? Math.max(0, 1 - (tops[s] - y) / 0.55) * 0.75 : 0;
+            grassShare.push(blend);
             color.push(rock.r, rock.g, rock.b);
           }
         }
@@ -355,120 +351,34 @@ export class Terrain {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+    g.setAttribute('grassShare', new THREE.Float32BufferAttribute(grassShare, 1));
     g.setIndex(idx);
-    const joined = mergeVertices(g, 1e-4);
-    const faceted = joined.toNonIndexed();
-    g.dispose(); joined.dispose();
+    const faceted = g.toNonIndexed();
+    g.dispose();
     const p = faceted.attributes.position as THREE.BufferAttribute;
     const n = faceted.attributes.normal as THREE.BufferAttribute;
     const c = faceted.attributes.color as THREE.BufferAttribute;
+    const shares = faceted.attributes.grassShare as THREE.BufferAttribute;
+    this.wallRock = new Float32Array(c.count * 3);
+    this.wallGrass = new Float32Array(c.count);
     for (let i = 0; i < p.count; i += 3) {
       const along = Math.abs(n.getX(i)) > Math.abs(n.getZ(i))
         ? (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3
         : (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3;
       const y = (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3;
       const shade = rockShade(along, y);
-      for (let j = i; j < i + 3; j++) c.setXYZ(j, c.getX(j) * shade, c.getY(j) * shade, c.getZ(j) * shade);
+      for (let j = i; j < i + 3; j++) {
+        const share = shares.getX(j), k = j * 3;
+        this.wallRock[k] = c.getX(j) * shade * (1 - share);
+        this.wallRock[k + 1] = c.getY(j) * shade * (1 - share);
+        this.wallRock[k + 2] = c.getZ(j) * shade * (1 - share);
+        this.wallGrass[j] = shade * share;
+      }
     }
+    faceted.deleteAttribute('grassShare');
+    this.recolorWalls(new THREE.Color(this.ground), faceted);
     const m = new THREE.Mesh(faceted, cliffMat);
     m.receiveShadow = true; m.castShadow = true;
-    return m;
-  }
-
-  /** Sparse broken-off slabs of the island, with a broad grass surface and a deep rock face. */
-  private buildFragments() {
-    const W = this.world, pos: number[] = [], color: number[] = [], tint = new THREE.Color();
-    const grass = new THREE.Color(this.ground), D = TUNE.debris;
-    this.fragmentGrass = [];
-    // A chipped, slightly concave footprint, long along the parent edge rather than radially round.
-    const profile: readonly (readonly [number, number])[] = [
-      [-0.50, -0.23], [-0.39, -0.45], [-0.12, -0.49], [-0.02, -0.33],
-      [0.15, -0.47], [0.43, -0.39], [0.52, -0.13], [0.47, 0.18],
-      [0.28, 0.43], [-0.03, 0.49], [-0.32, 0.36], [-0.49, 0.10],
-    ];
-    const addIsland = (tx: number, tz: number, d: number, cx: number, cz: number,
-      topY: number, length: number, depth: number, height: number) => {
-      const [dx, dz] = DIRS[d], ax = -dz, az = dx, seed = d * 3;
-      const outline = profile.map(([u, v], i) => [
-        u + (hash3(tx, tz, seed + i, 191) - 0.5) * D.irregularity,
-        v + (hash3(tx, tz, seed + i, 192) - 0.5) * D.irregularity,
-      ] as const);
-      const ring = (scale: number, y: number, salt: number) => outline.map(([u, v], i) => {
-        const rise = (hash3(tx, tz, seed + i, salt) - 0.5) * (salt === 193 ? 0.045 : height * 0.09);
-        return new THREE.Vector3(cx + ax * u * length * scale + dx * v * depth * scale,
-          y + rise, cz + az * u * length * scale + dz * v * depth * scale);
-      });
-      const top = ring(1, topY - 0.06, 193);
-      // A detached slab must fit in the void. In a narrow hole, omit it rather than intersect the opposite shore.
-      if (top.some(v => { const [x, z] = W.tileAt(v.x, v.z); return W.hasLand(x, z); })) return;
-      const shoulder = ring(1.02, topY - 0.27, 194);
-      const middle = ring(0.91, topY - height * 0.55, 195);
-      const bottom = ring(D.baseTaper, topY - height, 196);
-      const emit = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, faceId: number, band: number, cap = 0) => {
-        const n = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
-        const mx = (a.x + b.x + c.x) / 3 - cx, mz = (a.z + b.z + c.z) / 3 - cz;
-        if ((cap === 1 && n.y < 0) || (cap === -1 && n.y > 0) || (!cap && n.x * mx + n.z * mz < 0)) {
-          [b, c] = [c, b]; n.negate();
-        }
-        const variation = 0.88 + hash3(tx, tz, seed, faceId + 180) * 0.18;
-        if (cap === 1) tint.copy(grass);
-        else {
-          tint.copy(band === 0 ? ROCK_TOP : band === 1 ? ROCK_MID : ROCK_BOTTOM);
-          if (band === 0) tint.lerp(ROCK_MOSS, 0.12);
-        }
-        tint.multiplyScalar(variation);
-        for (const v of [a, b, c]) {
-          pos.push(v.x, v.y, v.z); color.push(tint.r, tint.g, tint.b);
-          this.fragmentGrass.push(cap === 1 ? variation : 0);
-        }
-      };
-      const topCenter = new THREE.Vector3(cx, topY, cz);
-      const bottomCenter = new THREE.Vector3(cx, topY - height - 0.03, cz);
-      for (let i = 0; i < profile.length; i++) {
-        const j = (i + 1) % profile.length;
-        emit(topCenter, top[i], top[j], i, 0, 1);
-        for (const [band, upper, lower] of [[0, top, shoulder], [1, shoulder, middle], [2, middle, bottom]] as const) {
-          emit(upper[i], lower[i], upper[j], 20 + band * 40 + i * 2, band);
-          emit(upper[j], lower[i], lower[j], 21 + band * 40 + i * 2, band);
-        }
-        emit(bottomCenter, bottom[j], bottom[i], 160 + i, 2, -1);
-      }
-    };
-    const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
-    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
-      if (!W.hasLand(tx, tz) || W.isWater(tx, tz)) continue;
-      DIRS.forEach(([dx, dz], d) => {
-        if (W.hasLand(tx + dx, tz + dz)) return;
-        const ex = tx - HALF + 0.5 + dx * 0.5, ez = tz - HALF + 0.5 + dz * 0.5;
-        const score = hash3(tx, tz, d, 171);
-        if (score > D.density) return;
-        // Keep large fragments separated without making the result depend on tile traversal order.
-        const spacing = Math.ceil(D.length * (1 + D.lengthVariation));
-        for (let offset = -spacing; offset <= spacing; offset++) {
-          if (!offset) continue;
-          const ox = tx - dz * offset, oz = tz + dx * offset;
-          if (W.hasLand(ox, oz) && !W.isWater(ox, oz) && !W.hasLand(ox + dx, oz + dz)
-            && hash3(ox, oz, d, 171) < score) return;
-        }
-        const vary = (base: number, amount: number, salt: number) =>
-          base * (1 + (hash3(tx, tz, d, salt) * 2 - 1) * amount);
-        const length = vary(D.length, D.lengthVariation, 176);
-        const depth = D.depth * (0.88 + hash3(tx, tz, d, 177) * 0.24);
-        const height = D.height * (0.85 + hash3(tx, tz, d, 178) * 0.3);
-        const [wx, wz] = W.edgePoint(ex, ez);
-        const outward = vary(D.gap, D.gapVariation, 173) + depth * 0.5;
-        const along = (hash3(tx, tz, d, 174) - 0.5) * 0.35;
-        const cx = wx + dx * outward - dz * along, cz = wz + dz * outward + dx * along;
-        const topY = W.tileSurface(tx, tz, ex, ez) - vary(D.drop, D.dropVariation, 175);
-        addIsland(tx, tz, d, cx, cz, topY, length, depth, height);
-      });
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
-    g.computeVertexNormals();
-    const m = new THREE.Mesh(g, fragmentMat);
-    m.castShadow = true; m.receiveShadow = true;
     return m;
   }
 }

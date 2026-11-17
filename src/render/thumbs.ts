@@ -1,3 +1,4 @@
+import { DECK } from '../world/bridges';
 import * as THREE from 'three';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import { glassMat } from '../objects/build';
@@ -148,6 +149,10 @@ export class Thumbs {
     if (id === 'dirtPath' || id === 'stonePath') {
       const s = id === 'dirtPath' ? Surface.Dirt : Surface.Stone;
       for (const [lx, lz] of [[0, 1], [1, 1], [1, 2]]) set(lx, lz, (i) => { W.surf[i] = s; });
+    } else if (id === 'bridge') {
+      set(0, 1, (i) => { W.surf[i] = Surface.Stone; });
+      set(1, 1, (i) => { W.surf[i] = Surface.Water; W.bridge[i] = DECK | 3; });
+      set(2, 1, (i) => { W.surf[i] = Surface.Stone; });
     } else if (id === 'fence') {
       for (const [lx, lz] of [[0, 1], [1, 1], [2, 1]]) set(lx, lz, (i) => { W.fence[i] = 1; });
     } else if (id === 'water') {
@@ -166,14 +171,18 @@ export class Thumbs {
       for (const [lx, lz, lv] of [[0, 1, 1], [1, 1, 1], [2, 1, -1], [2, 2, -1]]) set(lx, lz, (i) => { W.h[i] = lv; });
     } else if (id === 'removeLand') {
       set(1, 1, (i) => { W.land[i] = 0; });
+    } else if (id === 'restoreLand') {
+      for (const [lx, lz] of [[0, 0], [1, 0], [0, 1]]) {
+        set(lx, lz, (i) => { W.land[i] = 0; });
+      }
     }
     // items share the same plain patch: only rebuild the scratch land when it differs from the last one
     // Plain item dioramas share one flat island; their visible footprint is set by clipping and camera.
     const kind = item ? item.shore || item.habitat || 'item' : id;
     const key = `${kind === 'item' ? kind : `${kind}:${rw}x${rd}`}:${season.ground}`;
     if (key !== this.landKey) {
-      const wantsWater = id === 'water' || !!item?.shore || item?.habitat === 'water' || item?.habitat === 'shore';
-      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'fence';
+      const wantsWater = id === 'water' || id === 'bridge' || !!item?.shore || item?.habitat === 'water' || item?.habitat === 'shore';
+      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'bridge' || id === 'fence';
       const wasFirstPlain = !this.landKey && kind === 'item';
       this.landKey = key;
       if (wantsWater || this.hadWater) W.solveWater(PATCH);

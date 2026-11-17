@@ -3,7 +3,12 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, PPU, toonMat } from '../render/shared';
 import { boxGeo, colMat, texMat } from '../render/textures';
-import { DIRS, HALF, K, LH, N, Surface, World } from './world';
+import { DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APRON, bankMouths, bridgeLanding, bridgeLandingState, bridgeProfiles,
+  deckCode, directionTo, joinedDeck, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile, type LandingMouth } from './bridges';
+import { CAP, STRINGER, bridgeSupports, type Pier, type Point } from './bridgeSupports';
+import type { BridgePlan } from './edit';
+import { tileRegions, type TileRect } from './regions';
+import { DIRS, HALF, K2, LH, N, Surface, World } from './world';
 
 // ---------- path painting ----------
 // One texel per art pixel; noise scales and edge widths are in 16-px units times S, so paths keep the same
@@ -13,14 +18,14 @@ const P = PPU, S = PPU / 16, PX = N * P;
  * One island's path image and material. Each Features owns its own: the build menu's scratch island
  * must never paint over the real island's paths.
  */
-function makePathLayer() {
+function makePathLayer(showGrid: boolean) {
   const canvas = typeof document === 'undefined' ? new OffscreenCanvas(PX, PX) : document.createElement('canvas');
   canvas.width = canvas.height = PX;
   const ctx = canvas.getContext('2d')!;
   const img = ctx.createImageData(PX, PX);
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true, form: 0.45 }); // trodden snow: the path still shows
+  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true, form: 0.45, gridTiles: showGrid ? N : 0 });
   mat.polygonOffset = true; mat.polygonOffsetFactor = -1; mat.polygonOffsetUnits = -1;
   return { ctx, img, tex, mat };
 }
@@ -33,25 +38,22 @@ function vnoise(x: number, y: number, salt: number) {
   return a + (b - a) * s(xf) + (c - a) * s(yf) + (a - b - c + d) * s(xf) * s(yf);
 }
 
-/** Tiles a repaint covers: [x0, z0, x1, z1] inclusive. */
-export type TileRect = readonly [number, number, number, number];
-
 /**
  * A path tile's ribbon, in island pixels: the centreline pieces (segments, with curves already cut into
  * short segments) and the solid squares where four path tiles meet. Links run to the four edge
  * midpoints (and to a corner, for a diagonal step with nothing beside it); a turn curves from one
  * midpoint to the other around the tile centre, so painted corners become bends and staircases wiggle.
  */
-interface Ribbon { seg: number[]; box: number[]; bridge: number[] }
+interface Ribbon { seg: number[]; box: number[]; bridge: LandingMouth[] }
 function ribbonOf(W: World, tx: number, tz: number): Ribbon {
-  const seg: number[] = [], box: number[] = [], bridge: number[] = [];
+  const seg: number[] = [], box: number[] = [];
   const cx = (tx + 0.5) * P, cz = (tz + 0.5) * P, h = P / 2;
-  const isBridge = (x: number, z: number) => W.inBounds(x, z) && W.bridge[W.idx(x, z)] > 0;
-  // a neighbour counts as path if it's path (or a bridge) on the same level
-  // (or across a level change where the two tiles form stairs)
-  const joinsFrom = (fx: number, fz: number, x: number, z: number) =>
-    W.inBounds(x, z) && (W.isPath(x, z) || isBridge(x, z)) &&
-    (W.level(x, z) === W.level(fx, fz) || (Math.abs(x - fx) + Math.abs(z - fz) === 1 && W.ramp(fx, fz, x, z)));
+  const joinsFrom = (fx: number, fz: number, x: number, z: number) => {
+    if (!W.inBounds(x, z)) return false;
+    const direction = directionTo([x, z], [fx, fz]);
+    return (direction >= 0 && bridgeLanding(W, x, z, direction)) ||
+      (W.isPath(x, z) && (W.level(x, z) === W.level(fx, fz) || (direction >= 0 && W.ramp(fx, fz, x, z))));
+  };
   const joins = (x: number, z: number) => joinsFrom(tx, tz, x, z);
   const link = DIRS.map(([dx, dz]) => joins(tx + dx, tz + dz));
   // is a path tile a turn (exactly one link along x and one along z)?
@@ -97,9 +99,7 @@ function ribbonOf(W: World, tx: number, tz: number): Ribbon {
     if (!(joins(tx + dx, tz) && joins(tx, tz + dz) && joins(tx + dx, tz + dz))) continue;
     box.push(Math.min(cx, cx + dx * h), Math.min(cz, cz + dz * h), Math.max(cx, cx + dx * h), Math.max(cz, cz + dz * h));
   }
-  // bridge ends: the path opens out to the deck's width there
-  DIRS.forEach(([dx, dz], d) => { if (link[d] && isBridge(tx + dx, tz + dz)) bridge.push(...mid(d), dx, dz); });
-  return { seg, box, bridge };
+  return { seg, box, bridge: bankMouths(W, tx, tz) };
 }
 
 /** Distance (px) from a point to a ribbon's centreline and fills. */
@@ -135,8 +135,30 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
     if (!v) { v = W.isPath(x, z) ? ribbonOf(W, x, z) : { seg: [], box: [], bridge: [] }; rib.set(k, v); }
     return v;
   };
+  const worn = rgb(TUNE.paths.dirtMid), wornLight = rgb(TUNE.paths.dirtLight);
   for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
-    if (!W.isPath(tx, tz)) continue;
+    if (!W.isPath(tx, tz)) {
+      if (!W.hasLand(tx, tz) || W.surface(tx, tz) !== Surface.Grass) continue;
+      const mouths = bankMouths(W, tx, tz);
+      if (!mouths.length) continue;
+      // A small worn patch grounds the threshold even where the player has
+      // left the approach grassy. Dither back into the grass along its edge.
+      for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
+        const px = tx * P + i, pz = tz * P + j;
+        const x = (px + 0.5) / P - HALF, z = (pz + 0.5) / P - HALF;
+        for (const mouth of mouths) {
+          const [along, across] = landingCoords(mouth, x, z);
+          if (along < LANDING - 1 / P || along > LANDING + LANDING_APRON) continue;
+          const width = mouth.widths[across < 0 ? 0 : 1];
+          const reach = landingApronWidth(width, along) - 0.012;
+          const fade = Math.min(1, (reach - Math.abs(across)) * 12, (LANDING + LANDING_APRON - along) * 9);
+          if (fade <= hash3(px, pz, 0, 81)) continue;
+          put(px, pz, vnoise(px / (4 * S), pz / (4 * S), 34) > 0.62 ? wornLight : worn);
+          break;
+        }
+      }
+      continue;
+    }
     const stone = W.surface(tx, tz) === Surface.Stone, own = ribbon(tx, tz);
     const near: Ribbon[] = [own];
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
@@ -152,20 +174,31 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
       let d = Infinity;
       for (const rb of near) d = Math.min(d, ribbonDist(rb, x, z));
       let w = (base + swing * (vnoise(px / (14 * S), pz / (14 * S), 39) * 2 - 1)) * P;
-      // open out to the bridge deck's width where the path steps onto it
-      const bs = own.bridge;
-      for (let k = 0; k < bs.length; k += 4) {
-        const into = (bs[k] - x) * bs[k + 2] + (bs[k + 1] - z) * bs[k + 3]; // px back from the deck's edge
-        if (into < 0.4 * P) w = Math.max(w, P * (0.47 - 0.3 * Math.max(0, into / P - 0.1)));
+      // Give each landing its own apron. The very end sits under the last
+      // plank and tapers back into the user's painted ribbon.
+      let apron = false, underDeck = false;
+      for (const mouth of own.bridge) {
+        const [into, across] = landingCoords(mouth, x / P - HALF, z / P - HALF);
+        const width = mouth.widths[across < 0 ? 0 : 1];
+        if (into < LANDING - 2 / P && Math.abs(across) < width) underDeck = true;
+        const taper = Math.max(0, 1 - (into - LANDING - 1 / P) / 0.50);
+        if (!taper) continue;
+        const apronWidth = THREE.MathUtils.lerp(w / P, width, Math.min(1, taper));
+        if (Math.abs(across) <= apronWidth) {
+          apron = true;
+          d = Math.min(d, Math.abs(across) * P);
+          w = Math.max(w, apronWidth * P);
+        }
       }
+      if (underDeck) continue;
       // rough edge: a slow wander, a finer nibble, and single pixels dithered across the last one
       const edge = w + (vnoise(px / (5 * S), pz / (5 * S), 31) * 2 - 1) * T.edgeRoughness * S + (vnoise(px / 2, pz / 2, 38) - 0.5) * 1.6 * S;
-      if (d > edge + 0.5 || (d > edge - 0.5 && hash3(px, pz, 0, 40) > 0.5)) continue;
+      if (!apron && (d > edge + 0.5 || (d > edge - 0.5 && hash3(px, pz, 0, 40) > 0.5))) continue;
       const rim = d > edge - 1.5;
       if (!stone) {
         // occasional grass clumps, scattered by noise rather than on a grid, mostly toward the edges
         const tuft = vnoise(px / (2.2 * S), pz / (2.2 * S), 32) > (d > w * 0.6 ? tuftAt : tuftMid) && hash3(px, pz, 0, 33) > 0.3;
-        if (!rim && tuft) continue;
+        if (!apron && !rim && tuft) continue;
         // a worn, darker track down the middle; pebbles toward the edges
         const n = vnoise(px / (4 * S), pz / (4 * S), 34), rr = hash3(px, pz, 0, 35), mid = d < w * 0.45;
         // mottled in close tones (a light tone over large patches reads as pale blotches once graded)
@@ -190,6 +223,45 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
   layer.tex.needsUpdate = true;
 }
 
+/** The bridge's lacquer: vermilion railings and supports, with dark brown caps and beams. */
+const BRIDGE_RED = '#a34a37', BRIDGE_DARK = '#4a332c';
+
+/**
+ * A tapered stone pier with pointed ends along its long axis, from below the bed to just above the water.
+ * Indexed, with its own vertices per face (flat normals) and world-scaled UVs, like `boxGeo`.
+ */
+function pierGeometry({ x, z, ax, az, length, width, base, top }: Pier) {
+  const ring = (inset: number) => {
+    const half = length / 2 - inset, side = width / 2 - inset, nose = Math.min(0.3, width / 2) - inset * 0.5;
+    // Around the footprint: one pointed end, one long side, the other pointed end, the other long side.
+    return ([[-half - nose, 0], [-half, -side], [half, -side], [half + nose, 0], [half, side], [-half, side]] as const)
+      .map(([l, w]) => new THREE.Vector3(x + ax * l - az * w, 0, z + az * l + ax * w));
+  };
+  const lower = ring(0).map(p => p.setY(base)), upper = ring(0.06).map(p => p.setY(top));
+  const position: number[] = [], normal: number[] = [], uv: number[] = [], index: number[] = [];
+  const face = (corners: THREE.Vector3[], uvs: [number, number][]) => {
+    const n = new THREE.Vector3().subVectors(corners[1], corners[0]).cross(new THREE.Vector3().subVectors(corners[2], corners[0])).normalize();
+    const first = position.length / 3;
+    corners.forEach((c, i) => { position.push(c.x, c.y, c.z); normal.push(n.x, n.y, n.z); uv.push(...uvs[i]); });
+    for (let i = 1; i + 1 < corners.length; i++) index.push(first, first + i, first + i + 1);
+  };
+  let around = 0;
+  for (let i = 0; i < lower.length; i++) {
+    const j = (i + 1) % lower.length, edge = lower[i].distanceTo(lower[j]);
+    // Wound so the normal faces out of the footprint.
+    face([lower[i], upper[i], upper[j], lower[j]],
+      [[around / 2, base / 2], [around / 2, top / 2], [(around + edge) / 2, top / 2], [(around + edge) / 2, base / 2]]);
+    around += edge;
+  }
+  face([...upper].reverse(), [...upper].reverse().map(p => [p.x / 2, p.z / 2] as [number, number]));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(index);
+  return g;
+}
+
 /** Collects boxes per material and merges them into one mesh each. */
 class Batch {
   private parts = new Map<THREE.Material, THREE.BufferGeometry[]>();
@@ -202,7 +274,7 @@ class Batch {
   add(mat: THREE.Material, g: THREE.BufferGeometry) { (this.parts.get(mat) ?? this.parts.set(mat, []).get(mat)!).push(g); }
   into(group: THREE.Group) {
     for (const [mat, geos] of this.parts) {
-      const m = new THREE.Mesh(mergeGeometries(geos.map((g) => g.index ? g.toNonIndexed() : g)), mat);
+      const m = new THREE.Mesh(mergeGeometries(geos), mat);
       m.castShadow = m.receiveShadow = true;
       group.add(m);
       geos.forEach((g) => g.dispose());
@@ -213,48 +285,103 @@ class Batch {
 /** Paths, bridges and fences drawn from the world grid. */
 export class Features {
   readonly group = new THREE.Group();
+  /** Live bridge decks, kept apart so a draft can hide them while it shows its own. */
+  readonly bridgeGroup = new THREE.Group();
+  private readonly supportGroup = new THREE.Group();
+  private readonly bridgePreviewGroup = new THREE.Group();
+  private bridgeDraft?: World;
 
-  private paths = makePathLayer();
+  private paths: PathLayer;
+  bridgeElevations: ReturnType<typeof bridgeProfiles> = new Map();
 
-  constructor(private world: World) { this.build(); }
+  constructor(private world: World, showGrid = false) {
+    this.paths = makePathLayer(showGrid);
+    this.build();
+  }
 
   /**
    * Rebuild the meshes. `repaint`: true repaints the whole path image, a tile block repaints just those tiles
    * (paths changed there), false keeps it (only the ground under it moved).
    */
-  build(repaint: boolean | TileRect = true) {
+  build(repaint: boolean | readonly TileRect[] = true) {
+    this.clearBridgePreview();
     this.group.traverse((o) => { if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose(); });
     this.group.clear();
+    this.bridgeGroup.clear(); this.supportGroup.clear();
     if (repaint === true) paintPaths(this.world, this.paths);
-    else if (repaint) paintPaths(this.world, this.paths, repaint);
+    else if (repaint) for (const area of repaint) paintPaths(this.world, this.paths, area);
     const paths = this.buildPaths();
     if (paths) this.group.add(paths);
     const b = new Batch();
     this.buildStairs(b);
-    this.buildBridges(b);
     this.buildFences(b);
     b.into(this.group);
+    this.group.add(this.bridgeGroup, this.supportGroup, this.bridgePreviewGroup);
+    this.rebuildBridges();
+  }
+
+  rebuildBridges() {
+    this.clearBridgePreview();
+    for (const mesh of this.bridgeGroup.children) (mesh as THREE.Mesh).geometry.dispose();
+    this.bridgeGroup.clear();
+    const bridges = new Batch();
+    const profiles = this.bridgeElevations = bridgeProfiles(this.world);
+    this.buildBridges(bridges, this.world, profiles);
+    bridges.into(this.bridgeGroup);
+    for (const mesh of this.supportGroup.children) (mesh as THREE.Mesh).geometry.dispose();
+    this.supportGroup.clear();
+    const supports = new Batch();
+    this.buildBridgeSupports(supports, this.world, profiles);
+    supports.into(this.supportGroup);
+  }
+
+  previewBridge(plan: BridgePlan) {
+    this.clearBridgePreview();
+    const W = this.world, draft = this.bridgeDraft ??= new World();
+    draft.copyBridgeTerrain(W);
+    for (const [index, links] of plan) draft.bridge[index] = links;
+    const before = bridgeLandingState(W), after = bridgeLandingState(draft), banks = new Uint8Array(N * N);
+    for (const face of new Set([...before.keys(), ...after.keys()])) {
+      if (before.get(face) === after.get(face)) continue;
+      const index = Math.floor(face / 4), bank = offsetTile([index % N, Math.floor(index / N)], face % 4);
+      banks[W.idx(...bank)] = 1;
+    }
+    for (const bounds of tileRegions(banks)) draft.updatePlateau(...bounds);
+    const profiles = bridgeProfiles(draft), batch = new Batch();
+    this.buildBridges(batch, draft, profiles, plan);
+    this.buildBridgeSupports(batch, draft, profiles);
+    batch.into(this.bridgePreviewGroup);
+    // Draw the draft network in place of the live meshes so a new connection
+    // actually opens the old railing and shows any changes to nearby spans.
+    this.bridgeGroup.visible = this.supportGroup.visible = false;
+    return profiles;
+  }
+
+  clearBridgePreview() {
+    for (const mesh of this.bridgePreviewGroup.children) (mesh as THREE.Mesh).geometry.dispose();
+    this.bridgePreviewGroup.clear();
+    this.bridgeGroup.visible = this.supportGroup.visible = true;
   }
 
   /**
    * Paths are painted into one island-wide pixel texture (one texel per art pixel) in world space as
    * ribbons (see ribbonOf), so turns curve, edges wander, cobbles run on across tiles and nothing repeats.
-   * Each path tile gets a quad that samples its patch of that texture.
+   * Each path tile samples its patch of that texture on a copy of the ground triangles.
    */
   private buildPaths() {
     const W = this.world, pos: number[] = [], uv: number[] = [], idx: number[] = [];
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!W.isPath(tx, tz)) continue;
-      // a K × K grid per tile, draped over the ground (heights from this tile's own plateau, so a path
-      // at a cliff edge never borrows the neighbour's level)
+      if (!W.isPath(tx, tz) && !(W.hasLand(tx, tz) && W.surface(tx, tz) === Surface.Grass && bankMouths(W, tx, tz).length)) continue;
+      // Follow the rendered cliff shoulder and bridge landing. A coarser, unwarped overlay can
+      // cut across planks or stick out from the bank even when the ground itself fits the bridge.
       const x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;
-      for (let j = 0; j <= K; j++) for (let i = 0; i <= K; i++) {
-        const x = x0 + i / K, z = z0 + j / K;
-        pos.push(x, W.tileSurface(tx, tz, x, z) + 0.004, z);
-        uv.push((tx + i / K) / N, 1 - (tz + j / K) / N);
+      for (let j = 0; j <= K2; j++) for (let i = 0; i <= K2; i++) {
+        const [x, z] = W.edgePoint(x0 + i / K2, z0 + j / K2);
+        pos.push(x, W.groundVertexY(tx, tz, i, j, x, z), z);
+        uv.push((tx + i / K2) / N, 1 - (tz + j / K2) / N);
       }
-      for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) {
-        const a = b + j * (K + 1) + i, c = a + K + 1;
+      for (let j = 0; j < K2; j++) for (let i = 0; i < K2; i++) {
+        const a = b + j * (K2 + 1) + i, c = a + K2 + 1;
         idx.push(a, c, a + 1, a + 1, c, c + 1);
       }
     }
@@ -308,102 +435,183 @@ export class Features {
     }
   }
 
-  /** A low arched span across one straight run, with a planked deck and two curved rails. */
-  private buildArchedBridge(b: Batch, tx: number, tz: number, dx: number, dz: number, n: number) {
-    const W = this.world, deck = texMat('planks', '#a88b69'), red = colMat('#a34a37'), cap = colMat('#4a332c');
-    const sx = tx - HALF + 0.5 - dx * 0.5, sz = tz - HALF + 0.5 - dz * 0.5;
-    const bankA = W.landAt(sx - dx * 0.35, sz - dz * 0.35);
-    const bankB = W.landAt(sx + dx * (n + 0.35), sz + dz * (n + 0.35));
-    const rise = Math.min(0.48, 0.15 + n * 0.07);
-    const height = (t: number) => bankA + (bankB - bankA) * t + rise * Math.sin(Math.PI * t);
-    const slope = (t: number) => (bankB - bankA + rise * Math.PI * Math.cos(Math.PI * t)) / n;
-    const alongX = dx !== 0;
-    for (let i = 0; i < n * 6; i++) {
-      const t = (i + 0.5) / (n * 6), x = sx + dx * n * t, z = sz + dz * n * t;
-      const g = boxGeo(alongX ? 0.17 : 0.86, 0.07, alongX ? 0.86 : 0.17);
-      if (alongX) g.rotateZ(Math.atan(slope(t))); else g.rotateX(-Math.atan(slope(t)));
-      b.add(deck, g.translate(x, height(t), z));
-    }
-    const segments = n * 3;
-    for (const side of [-1, 1]) {
-      const ox = alongX ? 0 : side * 0.42, oz = alongX ? side * 0.42 : 0;
-      for (let i = 0; i < segments; i++) {
-        const t0 = i / segments, t1 = (i + 1) / segments, tm = (t0 + t1) / 2;
-        const x = sx + dx * n * tm + ox, z = sz + dz * n * tm + oz;
-        for (const railY of [0.37, 0.67]) {
-          const g = boxGeo(alongX ? n / segments + 0.025 : 0.065, 0.065, alongX ? 0.065 : n / segments + 0.025);
-          if (alongX) g.rotateZ(Math.atan(slope(tm))); else g.rotateX(-Math.atan(slope(tm)));
-          b.add(red, g.translate(x, height(tm) + railY, z));
+  /** Deck strips and rails share the same edges, including the openings at bends and branches. */
+  private buildBridges(batch: Batch, W: World, profiles: ReadonlyMap<number, DeckProfile>, preview?: BridgePlan) {
+    const timber = [texMat('planks', '#a88b69'), colMat(BRIDGE_RED), colMat(BRIDGE_DARK)] as const;
+    const highlight = preview ? [texMat('planks', '#d9bb87'), colMat('#be8150'), colMat('#644637')] as const : timber;
+    const sill = texMat('planks', '#977451'), draftSill = preview ? texMat('planks', '#bd9b6b') : sill;
+    let [deck, rail, cap] = timber;
+    const strip = (mat: THREE.Material, alongX: boolean, x: number, z: number, y: number,
+      length: number, width: number, thickness: number, rise: number) => {
+      const geometry = boxGeo(alongX ? length : width, thickness, alongX ? width : length);
+      const grade = rise / length;
+      if (grade) geometry.applyMatrix4(new THREE.Matrix4().makeShear(alongX ? grade : 0, 0, 0, 0, 0, alongX ? 0 : grade));
+      batch.add(mat, geometry.translate(x, y, z));
+    };
+    const post = (x: number, z: number, y: number) => {
+      batch.box(rail, 0.095, 0.76, 0.095, x, y + 0.38, z);
+      batch.box(cap, 0.14, 0.08, 0.14, x, y + 0.78, z);
+    };
+    const railing = (x: number, z: number, alongX: boolean, length: number, y: number, rise = 0) => {
+      for (const railY of [0.37, 0.67]) strip(rail, alongX, x, z, y + railY, length, 0.065, 0.065, rise);
+      // A post at the start of each rail segment keeps the corners free of duplicate posts.
+      const postX = x - (alongX ? length / 2 : 0), postZ = z - (alongX ? 0 : length / 2);
+      post(postX, postZ, y - rise / 2);
+    };
+    const planks = (x: number, z: number, alongX: boolean, length: number, width: number, y: number, rise: number) => {
+      const count = Math.ceil(length * 6);
+      for (let i = 0; i < count; i++) {
+        const offset = (i + 0.5) / count - 0.5;
+        strip(deck, alongX, x + (alongX ? length * offset : 0), z + (alongX ? 0 : length * offset),
+          y + rise * offset, length / count, width, DECK_THICKNESS, rise / count);
+      }
+    };
+    for (const [index, profile] of profiles) {
+      [deck, rail, cap] = preview?.has(index) ? highlight : timber;
+      const { tile, center, faces } = profile, [tx, tz] = tile;
+      const code = deckCode(W, tx, tz), straight = straightDeck(code);
+      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5;
+      const joined = (d: number) => joinedDeck(W, profiles, profile, d);
+      if (!straight) {
+        // The middle of every bend or junction is a single level deck.
+        planks(cx, cz, true, DECK_HALF * 2, DECK_HALF * 2, center, 0);
+        DIRS.forEach(([dx, dz], d) => {
+          if (code & linkBit(d)) return;
+          railing(cx + dx * DECK_HALF, cz + dz * DECK_HALF, dz !== 0, DECK_HALF * 2, center);
+        });
+      }
+      DIRS.forEach(([dx, dz], d) => {
+        if (!(code & linkBit(d))) return;
+        const alongX = dx !== 0, sign = dx + dz, crossDir = alongX ? 2 : 0;
+        const joinedLo = straight && joined(crossDir + 1), joinedHi = straight && joined(crossDir);
+        const lo = joinedLo ? -0.5 : -DECK_HALF, hi = joinedHi ? 0.5 : DECK_HALF;
+        const across = (lo + hi) / 2, width = hi - lo;
+        const start = straight ? 0 : DECK_HALF, end = 0.5, face = faces[d];
+        const piece = (from: number, to: number, y0: number, y1: number, landing = false) => {
+          const mid = (from + to) / 2, y = (y0 + y1) / 2, rise = (y1 - y0) * sign;
+          const x = cx + dx * mid, z = cz + dz * mid, length = to - from;
+          const px = x + dz * sign * across, pz = z + dx * sign * across;
+          if (landing) {
+            const band = 0.115, bias = band / 2;
+            planks(px - dx * bias, pz - dz * bias, alongX, length - band, width, y, 0);
+            // A continuous end board gives the planks a visible threshold
+            // and uses the same width and height as the bank shelf.
+            const sillOffset = (length - band) / 2;
+            strip(preview?.has(index) ? draftSill : sill, alongX, px + dx * sillOffset, pz + dz * sillOffset,
+              y, band, width, DECK_THICKNESS, 0);
+          } else planks(px, pz, alongX, length, width, y, rise);
+          if (!joinedLo) railing(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), alongX, length, y, rise);
+          if (!joinedHi) railing(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), alongX, length, y, rise);
+        };
+        piece(start, end, center, face);
+        if (bridgeLanding(W, tx, tz, d)) {
+          piece(end, end + LANDING, face, face, true);
+          if (sign > 0) {
+            const x = cx + dx * (end + LANDING), z = cz + dz * (end + LANDING);
+            if (!joinedLo) post(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), face);
+            if (!joinedHi) post(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), face);
+          }
         }
-      }
-      for (let i = 0; i <= n * 2; i++) {
-        const t = i / (n * 2), x = sx + dx * n * t + ox, z = sz + dz * n * t + oz, y = height(t);
-        b.box(red, 0.095, 0.76, 0.095, x, y + 0.38, z);
-        b.box(cap, 0.14, 0.08, 0.14, x, y + 0.78, z);
-      }
+      });
     }
   }
 
-  /**
-   * Straight bank-to-bank crossings become arched spans. Junctions, turns and unmatched banks
-   * keep the modular deck so the path tool's existing network rules still work.
-   */
-  private buildBridges(b: Batch) {
-    const W = this.world, deck = texMat('planks', '#a88b69'), dark = colMat('#a34a37'), cap = colMat('#4a332c'), I = 0.43;
-    const isBridge = (x: number, z: number) => W.inBounds(x, z) && W.bridge[W.idx(x, z)] > 0 && W.isWater(x, z);
-    const handled = new Set<number>();
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!isBridge(tx, tz) || handled.has(W.idx(tx, tz))) continue;
-      const id = W.idx(tx, tz), axis = W.bridge[id], dx = axis === 1 ? 1 : 0, dz = axis === 2 ? 1 : 0;
-      const lv = W.level(tx, tz);
-      if (!isBridge(tx - dx, tz - dz) || W.bridge[W.idx(tx - dx, tz - dz)] !== axis) {
-        let n = 0;
-        while (isBridge(tx + dx * n, tz + dz * n) && W.bridge[W.idx(tx + dx * n, tz + dz * n)] === axis && W.level(tx + dx * n, tz + dz * n) === lv) n++;
-        const bx = tx - dx, bz = tz - dz, ex = tx + dx * n, ez = tz + dz * n;
-        const banks = W.inBounds(bx, bz) && W.inBounds(ex, ez) && !W.isWater(bx, bz) && !W.isWater(ex, ez)
-          && W.isPath(bx, bz) && W.isPath(ex, ez) && W.level(bx, bz) === lv && W.level(ex, ez) === lv;
-        let branches = false;
-        for (let k = 0; k < n && !branches; k++) for (const side of [-1, 1]) {
-          const px = tx + dx * k + dz * side, pz = tz + dz * k + dx * side;
-          if (isBridge(px, pz)) branches = true;
-        }
-        if (banks && !branches) {
-          this.buildArchedBridge(b, tx, tz, dx, dz, n);
-          for (let k = 0; k < n; k++) handled.add(W.idx(tx + dx * k, tz + dz * k));
-          continue;
+  /** Read the painted path footprint, including wide paths, turns, and path-width settings. */
+  private pathOccupies(x: number, z: number, radius: number, W = this.world) {
+    const [tx, tz] = W.tileAt(x, z);
+    if (W.rimDistance(tx, tz, x, z) < 1.4) {
+      const [warpedX, warpedZ] = W.edgePoint(x, z);
+      x += x - warpedX;
+      z += z - warpedZ;
+    }
+    const left = Math.max(0, Math.floor((x + HALF - radius) * P)), right = Math.min(PX - 1, Math.ceil((x + HALF + radius) * P));
+    const top = Math.max(0, Math.floor((z + HALF - radius) * P)), bottom = Math.min(PX - 1, Math.ceil((z + HALF + radius) * P));
+    let hasPath = false;
+    for (let pz = Math.floor(top / P); pz <= Math.floor(bottom / P) && !hasPath; pz++) {
+      for (let px = Math.floor(left / P); px <= Math.floor(right / P) && !hasPath; px++) hasPath = W.isPath(px, pz);
+    }
+    if (!hasPath) return false;
+    const data = this.paths.img.data;
+    for (let pz = top; pz <= bottom; pz++) for (let px = left; px <= right; px++) {
+      if (data[(pz * PX + px) * 4 + 3] && W.isPath(Math.floor(px / P), Math.floor(pz / P))) return true;
+    }
+    return false;
+  }
+
+  private buildBridgeSupports(batch: Batch, W: World, profiles: ReadonlyMap<number, DeckProfile>) {
+    const { towers, stringers, abutments } = bridgeSupports(W, profiles, (x, z, radius) => this.pathOccupies(x, z, radius, W));
+    // The same lacquer as the railings: vermilion posts and ties, deeper red braces, and the railing caps'
+    // dark brown for the beams under the deck. Iron bands at the post feet; pale cut stone.
+    const post = colMat(BRIDGE_RED), brace = colMat('#86392c'), capWood = colMat(BRIDGE_DARK), iron = colMat('#2b2927');
+    const stone = texMat('stone', '#928876'), plinthStone = texMat('stone', '#b8b1a1'), pierStone = texMat('stone', '#a29a89');
+    const up = new THREE.Vector3(0, 1, 0);
+    /** A square timber from a to b, optionally run past both ends. */
+    const beam = (material: THREE.Material, a: Point, b: Point, size: number, extend = 0) => {
+      const delta = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z), length = delta.length();
+      const geometry = boxGeo(size, length + extend * 2, size);
+      geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, delta.normalize()));
+      batch.add(material, geometry.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2));
+    };
+    /** A level-section beam along x or z (from a to b), sheared to follow a grade. */
+    const run = (material: THREE.Material, a: Point, b: Point, height: number, depth: number, extend = 0) => {
+      const dx = b.x - a.x, dz = b.z - a.z, alongX = Math.abs(dx) >= Math.abs(dz), length = Math.abs(alongX ? dx : dz);
+      const geometry = boxGeo(alongX ? length + extend * 2 : depth, height, alongX ? depth : length + extend * 2);
+      const grade = (b.y - a.y) / (alongX ? dx : dz);
+      if (grade) geometry.applyMatrix4(new THREE.Matrix4().makeShear(alongX ? grade : 0, 0, 0, 0, 0, alongX ? 0 : grade));
+      batch.add(material, geometry.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2));
+    };
+    const toward = (a: Point, b: Point, by: number): Point => {
+      const length = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      return { x: a.x + (b.x - a.x) / length * by, y: a.y, z: a.z + (b.z - a.z) / length * by };
+    };
+
+    for (const [a, b] of stringers) run(capWood, a, b, STRINGER.height, STRINGER.width);
+    for (const { legs, caps, bolsters, braces, ties, pier } of towers) {
+      if (pier) batch.add(pierStone, pierGeometry(pier));
+      for (const { foot, top, plinthBase, banded } of legs) {
+        if (plinthBase !== undefined) batch.box(plinthStone, 0.25, foot.y - plinthBase, 0.25, foot.x, (foot.y + plinthBase) / 2, foot.z);
+        beam(post, foot, top, 0.14);
+        if (banded) for (const height of [0.1, 0.17]) {
+          const t = height / (top.y - foot.y);
+          batch.box(iron, 0.155, 0.03, 0.155, foot.x + (top.x - foot.x) * t, foot.y + height, foot.z + (top.z - foot.z) * t);
         }
       }
-      const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5, y = W.landAt(cx, cz);
-      // link per direction (+x, −x, +z, −z): another bridge, or the bank, on the same level
-      const link = DIRS.map(([dx, dz]) => {
-        const nx = tx + dx, nz = tz + dz;
-        return W.inBounds(nx, nz) && W.level(nx, nz) === lv && (isBridge(nx, nz) || !W.isWater(nx, nz));
-      });
-      const alongX = link[0] || link[1] || !(link[2] || link[3]);
-      const rot = alongX ? 0 : Math.PI / 2;
-      // planks across the main direction of travel, spanning the centre and any side arms
-      const lo = (alongX ? link[3] : link[1]) ? -0.5 : -I, hi = (alongX ? link[2] : link[0]) ? 0.5 : I;
-      for (let i = 0; i < 6; i++) {
-        const t = -0.5 + (i + 0.5) / 6, w = hi - lo, m = (hi + lo) / 2;
-        if (alongX) b.box(deck, 0.155, 0.06, w, cx + t, y + 0.02, cz + m);
-        else b.box(deck, w, 0.06, 0.155, cx + m, y + 0.02, cz + t);
+      // A two-layer cap: the lower layer is shorter, so the beam ends step out under the deck's edge.
+      for (const [a, b] of caps) {
+        run(capWood, { ...a, y: a.y - CAP.upper / 2 }, { ...b, y: b.y - CAP.upper / 2 }, CAP.upper, 0.14);
+        const inset = CAP.reach - 0.03;
+        run(capWood, { ...toward(a, b, inset), y: a.y - CAP.upper - CAP.lower / 2 },
+          { ...toward(b, a, inset), y: b.y - CAP.upper - CAP.lower / 2 }, CAP.lower, 0.12);
       }
-      for (const s of [-0.3, 0.3]) b.box(dark, 1.0, 0.08, 0.08, alongX ? cx : cx + s, y - 0.05, alongX ? cz + s : cz, rot);
-      // railings on open-water sides
-      DIRS.forEach(([dx, dz], d) => {
-        if (link[d]) return;
-        // the rail runs along the side; it reaches the tile edge where the perpendicular side links on
-        const px = dz !== 0, [nA, nB] = px ? [1, 0] : [3, 2]; // perpendicular − / + link indices
-        const a = link[nA] ? -0.5 : -I, c = link[nB] ? 0.5 : I;
-        const off = 0.45, len = c - a, mid = (a + c) / 2;
-        const rx = px ? cx + mid : cx + dx * off, rz = px ? cz + dz * off : cz + mid;
-        b.box(dark, px ? len : 0.06, 0.05, px ? 0.06 : len, rx, y + 0.44, rz);
-        for (const e of [a, c]) {
-          const ex = px ? cx + e : cx + dx * off, ez = px ? cz + dz * off : cz + e;
-        b.box(dark, 0.09, 0.58, 0.09, ex, y + 0.29, ez);
-        b.box(cap, 0.14, 0.07, 0.14, ex, y + 0.61, ez);
+      for (const [a, b] of bolsters) run(capWood, a, b, STRINGER.height, STRINGER.width);
+      for (const [a, b] of braces) beam(brace, a, b, 0.055);
+      // Through-ties pass the posts and stand proud on both sides.
+      for (const [a, b] of ties) beam(post, a, b, 0.075, 0.07);
+    }
+    for (const { x, z, deck, center, slopeLength, direction, width } of abutments) {
+      const [dx, dz] = DIRS[direction];
+      // Each tier recedes toward the bank. The buried half joins the stone to the actual cliff.
+      const tier = (reach: number, intoBank: number, w: number, y: number, h: number) => {
+        const piece = (from: number, to: number, start: number, end: number) => {
+          const length = to - from, offset = (from + to) / 2, grade = (end - start) / length;
+          const geometry = boxGeo(dx ? length : w, h, dz ? length : w);
+          if (grade) geometry.applyMatrix4(new THREE.Matrix4().makeShear(dx * grade, 0, 0, 0, 0, dz * grade));
+          batch.add(stone, geometry.translate(x + dx * offset, (start + end) / 2 - y, z + dz * offset));
+        };
+        if (Math.abs(deck - center) < 1e-6) {
+          piece(-reach, intoBank, deck, deck);
+          return;
         }
-      });
+        // The exposed stone follows the underside of the deck. At a bend,
+        // the short sloping arm gives way to the flat center of the deck.
+        const slope = Math.min(reach, slopeLength);
+        if (reach > slope) piece(-reach, -slope, center, center);
+        piece(-slope, 0, deck + (center - deck) * slope / slopeLength, deck);
+        piece(0, intoBank, deck, deck);
+      };
+      tier(0.39, 0.33, width + 0.08, 0.11, 0.17);
+      tier(0.33, 0.40, width, 0.29, 0.24);
+      tier(0.24, 0.43, width - 0.10, 0.48, 0.18);
     }
   }
 
@@ -412,13 +620,13 @@ export class Features {
     const W = this.world, wood = colMat('#667c55'), cap = colMat('#3f5143');
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.hasFence(tx, tz)) continue;
-      const x = tx - HALF + 0.5, z = tz - HALF + 0.5, y = W.heightAt(x, z);
+      const x = tx - HALF + 0.5, z = tz - HALF + 0.5, y = W.groundAt(x, z);
       b.box(wood, 0.09, 0.72, 0.09, x, y + 0.36, z);
       for (const h of [0.27, 0.53]) b.box(cap, 0.11, 0.035, 0.11, x, y + h, z);
       for (const [dx, dz] of [[1, 0], [0, 1]]) {
         if (!W.hasFence(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) !== W.level(tx, tz)) continue;
         // rails slope with the ground between the two posts
-        const y2 = W.heightAt(x + dx, z + dz), rise = y2 - y, len = Math.hypot(1, rise);
+        const y2 = W.groundAt(x + dx, z + dz), rise = y2 - y, len = Math.hypot(1, rise);
         for (const ry of [0.29, 0.55]) {
           const g = boxGeo(len, 0.055, 0.055).rotateZ(Math.atan2(rise, 1));
           if (dz) g.rotateY(-Math.PI / 2);

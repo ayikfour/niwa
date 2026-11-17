@@ -35,34 +35,21 @@ export const TUNE = {
   },
   islandEdge: {
     /** Wander of the exposed island outline (tiles), distinct from plateau level transitions. */
-    outlineWander: 0.36,
-    outlineDetail: 0.08,
+    outlineWander: 0.12,
+    outlineDetail: 0.02,
+    /** Pull exposed grid corners toward the land to soften headlands and notches. */
+    cornerRound: 0.18,
     /** How far the dry grass rounds down toward the cliff face. */
-    shoulderWidth: 0.38,
-    shoulderDrop: 0.085,
+    shoulderWidth: 0.78,
+    shoulderDrop: 0.3,
+    /** Broad, continuous height variation along the grass and rock lip. */
+    lipRelief: 0.24,
     /** Width and colour strength of exposed rock patches in the grassy rim. */
-    exposedWidth: 0.54,
-    exposedAmount: 0.7,
+    exposedWidth: 0.38,
+    exposedAmount: 0.42,
     patchThreshold: 0.48,
     /** How much the rock shell recedes as it descends into the clouds. */
     faceInset: 0.78,
-  },
-  debris: {
-    /** Chance per dry exposed edge; pieces are stable for a given island shape. */
-    density: 0.082,
-    /** Typical top slab dimensions, rock depth, and distance from the parent island (world units). */
-    length: 3.5,
-    depth: 1.35,
-    height: 4.5,
-    gap: 0.9,
-    drop: 1,
-    /** Per-piece variation around the typical length, gap, and drop (0 = uniform). */
-    lengthVariation: 0.35,
-    gapVariation: 0.5,
-    dropVariation: 0.6,
-    /** Width of the underside relative to the top, and outline variation. */
-    baseTaper: 0.72,
-    irregularity: 0.22,
   },
   water: {
     /** How far shorelines wander from the tile edges (tiles), and their softening radius. */
@@ -84,6 +71,12 @@ export const TUNE = {
     /** Pebbles and grass clumps (1 = the default amount, 0 = none). */
     pebbles: 1,
     grassClumps: 1,
+  },
+  bridges: {
+    /** Longest stretch of a straight span without a support under it (tiles). */
+    maxSpan: 3,
+    /** How high a bank-to-bank water crossing arches (0 = straight; 1 rises about a tenth of its length). */
+    arch: 1,
   },
   buildings: {
     /** Roof steepness (multiplies each building's roof rise). */

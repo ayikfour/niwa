@@ -1,6 +1,8 @@
+import type { TileRect } from './regions';
 import * as THREE from 'three';
 import { hash3, makeRng, SPRITE, SPRITE_COUNT, toonMat } from '../render/shared';
 import { atlas, CELLS } from '../render/textures';
+import { LANDING, LANDING_APRON, bankMouths, landingApronWidth, landingCoords } from './bridges';
 import { DIRS, HALF, N, Surface, World } from './world';
 
 interface Tuft { x: number; z: number; tall: boolean; v: number; sway: number; cell: [number, number, number, number]; reed?: boolean }
@@ -54,9 +56,11 @@ export class Grass {
   build() { this.rebuild([0, 0, N - 1, N - 1]); }
 
   /** Regenerate a block of tiles ([x0, z0, x1, z1], inclusive) and only its grass chunks. */
-  rebuild(r: readonly [number, number, number, number]) {
+  rebuild(r: TileRect) { this.rebuildAreas([r]); }
+
+  rebuildAreas(areas: readonly TileRect[]) {
     const touched = new Set<number>();
-    for (let tz = Math.max(0, r[1]); tz <= Math.min(N - 1, r[3]); tz++) for (let tx = Math.max(0, r[0]); tx <= Math.min(N - 1, r[2]); tx++) {
+    for (const r of areas) for (let tz = Math.max(0, r[1]); tz <= Math.min(N - 1, r[3]); tz++) for (let tx = Math.max(0, r[0]); tx <= Math.min(N - 1, r[2]); tx++) {
       const i = tz * N + tx;
       this.tuftCount -= this.tiles[i].length;
       this.tiles[i] = this.grow(tx, tz);
@@ -80,7 +84,7 @@ export class Grass {
     const pos = new Float32Array(n * 12), corner = new Float32Array(n * 8), uv = new Float32Array(n * 8), nor = new Float32Array(n * 12);
     const sway = new Float32Array(n * 4), idx = new Uint32Array(n * 6);
     for (let k = 0; k < n; k++) {
-      const t = q[k], y = this.world.heightAt(t.x, t.z) - 0.02, h = t.tall ? SPRITE * 2 : SPRITE, w = SPRITE / 2, [u0, v0, u1, v1] = t.cell;
+      const t = q[k], y = this.world.groundAt(t.x, t.z) - 0.02, h = t.tall ? SPRITE * 2 : SPRITE, w = SPRITE / 2, [u0, v0, u1, v1] = t.cell;
       const xs = [-w, w, w, -w], ys = [0, 0, h, h], us = [u0, u1, u1, u0], vs = [v0, v0, v1, v1];
       for (let c = 0; c < 4; c++) {
         const v = k * 4 + c;
@@ -109,12 +113,24 @@ export class Grass {
   private grow(tx: number, tz: number) {
     const out: Tuft[] = [], W = this.world;
     if (!W.hasLand(tx, tz) || W.surface(tx, tz) !== Surface.Grass || this.blocked?.(tx, tz)) return out;
+    const mouths = bankMouths(W, tx, tz);
+    for (const [dx, dz] of DIRS) {
+      const x = tx + dx, z = tz + dz;
+      if (W.level(x, z) === W.level(tx, tz)) mouths.push(...bankMouths(W, x, z));
+    }
+    const inEntrance = (x: number, z: number) => mouths.some(mouth => {
+      const [along, across] = landingCoords(mouth, x, z);
+      if (along < 0 || along > LANDING + LANDING_APRON * 0.8) return false;
+      const width = mouth.widths[across < 0 ? 0 : 1];
+      return Math.abs(across) <= landingApronWidth(width, Math.max(LANDING, along)) + SPRITE * 0.36;
+    });
     const rand = makeRng(99 + (tz * N + tx) * 977);
     const n = Math.min(MAX_PER_TILE, Math.round(this.params.perTile * SPRITE_COUNT * this.weight(tx, tz) + hash3(tx, tz, 0, 7)));
     for (let k = 0; k < n; k++) {
       const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
       const tall = rand() < this.params.tallShare && !W.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
-      if (W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE || (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
+      if (inEntrance(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
+          (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
       out.push({ x, z, tall, v, sway: tall ? 1.4 : 1, cell: tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)] });
     }
     // reeds along river banks and pond shores
@@ -124,7 +140,7 @@ export class Grass {
         if (hash3(tx, tz, d * 3 + k, 41) < (this.buried ? 0.85 : 0.45)) continue; // about one reed clump per bank side (few in winter)
         const t = 0.15 + hash3(tx, tz, d * 3 + k, 42) * 0.7, inset = 0.08 + hash3(tx, tz, d * 3 + k, 43) * 0.12;
         const x = tx - HALF + (dx ? (dx > 0 ? 1 - inset : inset) : t), z = tz - HALF + (dz ? (dz > 0 ? 1 - inset : inset) : t);
-        if (W.wetAt(x, z) > 0.62) continue; // reeds stand in the shallows, not out in open water
+        if (inEntrance(x, z) || W.wetAt(x, z) > 0.62) continue; // reeds stand in the shallows
         out.push({ x, z, tall: true, v: 0.4 + k * 0.2, reed: true, sway: 1.1, cell: CELLS.reeds[k % 2] });
       }
     });
@@ -140,7 +156,7 @@ export class Grass {
       for (let v = 0; v < p.count; v += 4) { // four corners per tuft share its anchor point
         const x = a[v * 3], z = a[v * 3 + 2];
         if (x < area[0] || x > area[2] || z < area[1] || z > area[3]) continue;
-        const y = this.world.heightAt(x, z) - 0.02;
+        const y = this.world.groundAt(x, z) - 0.02;
         for (let k = 0; k < 4; k++) a[(v + k) * 3 + 1] = y;
         changed = true;
       }

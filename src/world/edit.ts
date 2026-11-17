@@ -1,11 +1,14 @@
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
-import { HN, K, MAX_LEVEL, MIN_LEVEL, Surface, World } from './world';
+import { DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
 
 /** Plants that may share a tile with a fence (small enough to grow between the rails). */
 export const UNDER_FENCE: ItemId[] = ['flowers', 'tallGrass'];
 /** Water brush radii (tiles from the centre tile) per width step: 1 tile, 3×3, rounded 5×5, rounded 7×7. */
 export const WATER_R = [0, 1.5, 2.3, 3.2];
+
+export type BridgePlan = ReadonlyMap<number, number>;
 
 /**
  * Editing the land: paths, water, fences, terrain height. Each op returns the placed objects it had
@@ -29,16 +32,221 @@ export class Editor {
   }
 
   // ---------- paths & bridges ----------
-  /** Lay path on a tile; over water it becomes a bridge running along `axis` (1 = x, 2 = z). */
-  path(x: number, z: number, stone: boolean, axis: 1 | 2): Rec[] | null {
+  /** Paint a dry tile. Tools pass water crossings to the shared bridge planner. */
+  path(x: number, z: number, stone: boolean, profiles?: ReadonlyMap<number, DeckProfile>): Rec[] | null {
     const W = this.world;
-    if (!W.hasLand(x, z) || this.building(x, z)) return null;
-    const i = W.idx(x, z);
-    if (W.isWater(x, z)) { if (W.bridge[i]) return null; W.bridge[i] = axis; return []; }
-    const s = stone ? Surface.Stone : Surface.Dirt;
-    if (W.surf[i] === s) return null;
-    W.surf[i] = s;
+    if (!W.hasLand(x, z) || W.isWater(x, z) || this.building(x, z)) return null;
+    const i = W.idx(x, z), surface = stone ? Surface.Stone : Surface.Dirt;
+    if (W.surf[i] === surface) return null;
+    if (deckCode(W, x, z)) {
+      const deck = (profiles ?? bridgeProfiles(W)).get(i);
+      if (!deck || !bridgeUnderpass(W, deck)) return null;
+    }
+    W.surf[i] = surface;
     return this.sweep(x, z, W.fence[i] ? UNDER_FENCE : []);
+  }
+
+  bridgeAnchor(x: number, z: number) {
+    const W = this.world;
+    return W.inBounds(x, z) && !this.building(x, z) &&
+      (deckCode(W, x, z) > 0 || (W.hasLand(x, z) && !W.isWater(x, z)));
+  }
+
+  /** Expand axis-aligned waypoint legs to a route, including both endpoints. */
+  bridgeRoute(points: BridgeTile[]) {
+    const route = points.slice(0, 1);
+    for (let i = 1; i < points.length; i++) {
+      const [x, z] = points[i - 1], [nx, nz] = points[i];
+      const dx = Math.sign(nx - x), dz = Math.sign(nz - z);
+      if (dx && dz) return [];
+      for (let step = 1; step <= Math.abs(nx - x) + Math.abs(nz - z); step++) {
+        route.push([x + step * dx, z + step * dz]);
+      }
+    }
+    return route;
+  }
+
+  /** Why the last `bridgePlan` was refused, phrased to follow "Can't build here:". */
+  bridgeProblem: string | null = null;
+
+  /** Validate the entire route before writing any links. The Path tool uses the water-only rule. */
+  bridgePlan(route: BridgeTile[], waterOnly = false, profiles?: ReadonlyMap<number, DeckProfile>): BridgePlan | false {
+    const W = this.world, last = route.length - 1;
+    const fail = (problem: string) => { this.bridgeProblem = problem; return false as const; };
+    this.bridgeProblem = null;
+    if (last < 1) return fail('choose a destination');
+    for (const tile of route) {
+      if (!W.inBounds(...tile)) return fail('it runs off the edge of the canvas');
+      if (this.building(...tile)) return fail('a building is in the way');
+    }
+    if (!this.bridgeAnchor(...route[0]) || !this.bridgeAnchor(...route[last])) return fail('each end needs dry ground or a deck');
+    const seen = new Set<number>(), anchors = [0];
+    let newLink = false;
+    for (let i = 0; i <= last; i++) {
+      const tile = route[i], [x, z] = tile, index = W.idx(x, z);
+      if (seen.has(index)) return fail('the route crosses itself');
+      seen.add(index);
+      const code = deckCode(W, x, z);
+      if (i > 0 && (i === last || code)) anchors.push(i);
+      if (i === 0) continue;
+      const previous = route[i - 1], d = directionTo(previous, tile);
+      if (d < 0) return fail('the route must run in straight steps');
+      if (!((code & linkBit(d ^ 1)) || (deckCode(W, ...previous) & linkBit(d)))) newLink = true;
+    }
+    if (!newLink) return fail('these are already connected');
+
+    // Every deck met along the route is a junction. Validate each new leg against its
+    // own anchors so a crossing can meet the existing bridge at the right elevation.
+    const height = (tile: BridgeTile) => {
+      if (!deckCode(W, ...tile)) return bankHeight(W, ...tile);
+      profiles ??= bridgeProfiles(W);
+      return profiles.get(W.idx(...tile))?.center ?? bankHeight(W, ...tile);
+    };
+    for (let leg = 1; leg < anchors.length; leg++) {
+      const from = anchors[leg - 1], to = anchors[leg];
+      if (to === from + 1) {
+        const a = deckCode(W, ...route[from]), b = deckCode(W, ...route[to]);
+        const d = directionTo(route[from], route[to]);
+        if (!a && !b) return fail('the banks need a deck between them');
+        if (waterOnly && !(a && b) && !((a & linkBit(d)) || (b & linkBit(d ^ 1)))) return fail('a path only bridges water');
+        continue;
+      }
+      const a = height(route[from]), b = height(route[to]);
+      for (let i = from + 1; i < to; i++) {
+        const [x, z] = route[i], wet = W.isWater(x, z);
+        if (waterOnly && !wet) return fail('a path only bridges water');
+        const wx = x - HALF + 0.5, wz = z - HALF + 0.5;
+        if (W.hasLand(x, z) && !wet && W.tileSurface(x, z, wx, wz) >= Math.min(a, b) - 0.15) return fail('the ground is in the way');
+        if (wet && W.waterAt(wx, wz) > a + (b - a) * (i - from) / (to - from) + 0.08) return fail('the deck would sit below the water');
+      }
+    }
+    const links = new Map<number, number>();
+    route.forEach((tile, i) => {
+      const code = deckCode(W, ...tile);
+      if ((i === 0 || i === last) && !code) return;
+      let next = code | DECK;
+      if (i) next |= linkBit(directionTo(tile, route[i - 1]));
+      if (i < last) next |= linkBit(directionTo(tile, route[i + 1]));
+      if (next !== code) links.set(W.idx(...tile), next);
+    });
+    return links;
+  }
+
+  bridge(route: BridgeTile[], waterOnly = false): Rec[] | null {
+    const plan = this.bridgePlan(route, waterOnly);
+    if (!plan) return null;
+    const W = this.world, removed: Rec[] = [];
+    for (const [index, links] of plan) {
+      const fresh = !W.bridge[index];
+      W.bridge[index] = links;
+      if (fresh && W.land[index]) removed.push(...this.sweep(index % N, Math.floor(index / N)));
+    }
+    return removed;
+  }
+
+  /** Follow one straight span to its banks, bends or junctions. */
+  private bridgeSection(tile: BridgeTile, direction?: number): BridgeTile[] {
+    const W = this.world, code = deckCode(W, ...tile);
+    if (!code || (direction !== undefined && !(code & linkBit(direction)))) return [];
+    const d = direction ?? DIRS.findIndex((_, side) => code & linkBit(side));
+    if (d < 0) return [tile];
+    const follow = (side: number) => {
+      const route: BridgeTile[] = [];
+      let current = tile;
+      while (deckCode(W, ...current) & linkBit(side)) {
+        current = offsetTile(current, side);
+        route.push(current);
+        if (!straightDeck(deckCode(W, ...current))) break;
+      }
+      return route;
+    };
+    return [...(straightDeck(code) ? follow(d ^ 1).reverse() : []), tile, ...follow(d)];
+  }
+
+  private bridgeSections(tile: BridgeTile, direction?: number) {
+    const W = this.world, route = this.bridgeSection(tile, direction);
+    if (!route.length) return [];
+    const sections = [route], first = route[0], last = route.at(-1)!;
+    if (route.length < 3 || deckCode(W, ...first) || deckCode(W, ...last)) return sections;
+    const across = first[0] === last[0] ? 0 : 2;
+    for (const side of [across, across + 1]) {
+      let lane = route;
+      for (;;) {
+        const next = lane.map(tile => offsetTile(tile, side));
+        if (!W.hasLand(...next[0]) || !W.hasLand(...next.at(-1)!) ||
+            W.isWater(...next[0]) || W.isWater(...next.at(-1)!) ||
+            next.some((tile, i) => deckCode(W, ...tile) !== deckCode(W, ...route[i]))) break;
+        sections.push(next);
+        lane = next;
+      }
+    }
+    return sections;
+  }
+
+  bridgeTiles(x: number, z: number, direction?: number) {
+    return this.bridgeSections([x, z], direction).flat().filter(tile => deckCode(this.world, ...tile));
+  }
+
+  private clearBridgeSection(route: BridgeTile[]) {
+    const W = this.world;
+    const unlink = (tile: BridgeTile, other: BridgeTile) => {
+      const code = deckCode(W, ...tile);
+      if (!code) return;
+      const remaining = code & ~linkBit(directionTo(tile, other));
+      W.bridge[W.idx(...tile)] = remaining === DECK ? 0 : remaining;
+    };
+    if (route.length === 1) W.bridge[W.idx(...route[0])] = 0;
+    for (let i = 1; i < route.length; i++) {
+      unlink(route[i - 1], route[i]);
+      unlink(route[i], route[i - 1]);
+    }
+  }
+
+  /** Move the selected span as a unit, keeping any other branches attached to their old junctions. */
+  moveBridge(x: number, z: number, dx: number, dz: number, direction?: number): Rec[] | null {
+    const plan = this.moveBridgePlan(x, z, dx, dz, direction);
+    if (!plan) return null;
+    const W = this.world, removed: Rec[] = [];
+    for (const [index, links] of plan) {
+      const fresh = !W.bridge[index] && links;
+      W.bridge[index] = links;
+      if (fresh && W.land[index]) removed.push(...this.sweep(index % N, Math.floor(index / N)));
+    }
+    return removed;
+  }
+
+  /**
+   * Dry-run a move without changing the world: every tile whose links would change, with its new
+   * links (0 where a deck goes away). Null when the span can't go there; `bridgeProblem` says why.
+   */
+  moveBridgePlan(x: number, z: number, dx: number, dz: number, direction?: number): BridgePlan | null {
+    this.bridgeProblem = null;
+    if (!dx && !dz) return null;
+    const W = this.world, routes = this.bridgeSections([x, z], direction), before = W.bridge.slice();
+    if (!routes.length) return null;
+    routes.forEach(route => this.clearBridgeSection(route));
+    // Apply each lane in turn, as the real move does, so joined lanes are checked against each other.
+    let ok = true;
+    for (const route of routes) {
+      const plan = this.bridgePlan(route.map(([x, z]): BridgeTile => [x + dx, z + dz]));
+      if (!plan) { ok = false; break; }
+      for (const [index, links] of plan) W.bridge[index] = links;
+    }
+    const changes = new Map<number, number>();
+    if (ok) for (let i = 0; i < before.length; i++) if (W.bridge[i] !== before[i]) changes.set(i, W.bridge[i]);
+    W.bridge.set(before);
+    return ok ? changes : null;
+  }
+
+  private clearSpansLandingAt(x: number, z: number) {
+    if (deckCode(this.world, x, z)) return;
+    DIRS.forEach((_, d) => {
+      const tile = offsetTile([x, z], d);
+      if (deckCode(this.world, ...tile) & linkBit(d ^ 1)) {
+        const route = this.bridgeSection(tile, d);
+        this.clearBridgeSection(straightDeck(deckCode(this.world, ...tile)) ? route : [[x, z], tile]);
+      }
+    });
   }
 
   // ---------- water ----------
@@ -48,7 +256,8 @@ export class Editor {
     if (!W.hasLand(x, z) || this.building(x, z)) return null;
     const i = W.idx(x, z);
     if (W.isPainted(x, z)) { if (hint >= 0) W.hint[i] = hint; return null; }
-    W.surf[i] = Surface.Water; W.hint[i] = hint; W.bridge[i] = 0; W.fence[i] = 0;
+    this.clearSpansLandingAt(x, z);
+    W.surf[i] = Surface.Water; W.hint[i] = hint; W.fence[i] = 0;
     return this.sweep(x, z);
   }
 
@@ -92,14 +301,26 @@ export class Editor {
     return true;
   }
 
-  /** Round brush footprint for level, flatten and remove-land tools. */
-  landTiles(cx: number, cz: number, size: number) {
-    const r = WATER_R[size] ?? 0, out: [number, number][] = [];
-    for (let dz = -Math.ceil(r); dz <= Math.ceil(r); dz++) for (let dx = -Math.ceil(r); dx <= Math.ceil(r); dx++) {
+  /** Round brush footprint, clipped to the world grid. */
+  private roundTiles(cx: number, cz: number, size: number, include: (x: number, z: number) => boolean) {
+    const r = WATER_R[size] ?? 0, reach = Math.ceil(r), out: BridgeTile[] = [];
+    for (let dz = -reach; dz <= reach; dz++) for (let dx = -reach; dx <= reach; dx++) {
       const x = cx + dx, z = cz + dz;
-      if (Math.hypot(dx, dz) <= r && this.world.hasLand(x, z)) out.push([x, z]);
+      if (dx * dx + dz * dz <= r * r && this.world.inBounds(x, z) && include(x, z)) out.push([x, z]);
     }
     return out;
+  }
+
+  landTiles(cx: number, cz: number, size: number) {
+    return this.roundTiles(cx, cz, size, (x, z) => this.world.hasLand(x, z));
+  }
+
+  emptyTiles(cx: number, cz: number, size: number) {
+    return this.roundTiles(cx, cz, size, (x, z) => !this.world.hasLand(x, z));
+  }
+
+  eraseTiles(cx: number, cz: number, size: number) {
+    return this.roundTiles(cx, cz, size, (x, z) => this.world.hasLand(x, z) || !!deckCode(this.world, x, z));
   }
 
   /** Remove a tile and everything placed on it except buildings, which block terrain edits. */
@@ -107,8 +328,17 @@ export class Editor {
     const W = this.world;
     if (!W.hasLand(x, z) || this.building(x, z)) return null;
     const removed = this.sweep(x, z), i = W.idx(x, z);
-    W.land[i] = 0; W.surf[i] = Surface.Grass; W.fence[i] = 0; W.bridge[i] = 0; W.hint[i] = -1;
+    this.clearSpansLandingAt(x, z);
+    W.land[i] = 0; W.surf[i] = Surface.Grass; W.fence[i] = 0; W.hint[i] = -1;
     return removed;
+  }
+
+  /** Restore a removed tile at its previous level. Its cleared features stay cleared. */
+  restoreLand(x: number, z: number) {
+    const W = this.world;
+    if (!W.inBounds(x, z) || W.hasLand(x, z)) return false;
+    W.land[W.idx(x, z)] = 1;
+    return true;
   }
 
   /** Return a tile to the default level and clear old smooth-height samples there. */
@@ -123,6 +353,10 @@ export class Editor {
     return changed;
   }
 
+  eraseBridge(x: number, z: number, direction?: number) {
+    this.bridgeSections([x, z], direction).forEach(route => this.clearBridgeSection(route));
+  }
+
   // ---------- erase ----------
   /** Remove the land feature on a tile: fence, else bridge, path, then water. */
   erase(wx: number, wz: number, onlyPeek = false): string | null {
@@ -130,7 +364,10 @@ export class Editor {
     if (!W.inBounds(x, z)) return null;
     const i = W.idx(x, z);
     if (W.fence[i]) { if (!onlyPeek) W.fence[i] = 0; return 'fence'; }
-    if (W.bridge[i]) { if (!onlyPeek) W.bridge[i] = 0; return 'bridge'; }
+    if (W.bridge[i]) {
+      if (!onlyPeek) this.eraseBridge(x, z);
+      return 'bridge';
+    }
     if (W.isPath(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'path'; }
     if (W.isPainted(x, z)) {
       if (!onlyPeek) { W.surf[i] = Surface.Grass; W.hint[i] = -1; }

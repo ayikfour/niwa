@@ -32,19 +32,12 @@ const WORLD = {
   },
   islandEdge: {
     _collapsed: true,
-    outlineWander: [T.islandEdge.outlineWander, 0, 0.48, 0.01], outlineDetail: [T.islandEdge.outlineDetail, 0, 0.12, 0.01],
-    shoulderWidth: [T.islandEdge.shoulderWidth, 0, 0.6, 0.01], shoulderDrop: [T.islandEdge.shoulderDrop, 0, 0.25, 0.005],
+    outlineWander: [T.islandEdge.outlineWander, 0, 0.12, 0.01], outlineDetail: [T.islandEdge.outlineDetail, 0, 0.02, 0.005],
+    cornerRound: [T.islandEdge.cornerRound, 0, 0.18, 0.01],
+    shoulderWidth: [T.islandEdge.shoulderWidth, 0, 0.95, 0.01], shoulderDrop: [T.islandEdge.shoulderDrop, 0, 0.45, 0.005],
+    lipRelief: [T.islandEdge.lipRelief, 0, 0.35, 0.005],
     exposedWidth: [T.islandEdge.exposedWidth, 0, 0.85, 0.01], exposedAmount: [T.islandEdge.exposedAmount, 0, 1, 0.01],
     patchThreshold: [T.islandEdge.patchThreshold, 0.25, 0.7, 0.01], faceInset: [T.islandEdge.faceInset, 0.1, 1.25, 0.01],
-  },
-  debris: {
-    _collapsed: true,
-    density: [T.debris.density, 0, 0.1, 0.001], length: [T.debris.length, 1.4, 5, 0.05],
-    lengthVariation: [T.debris.lengthVariation, 0, 0.7, 0.01],
-    depth: [T.debris.depth, 0.8, 2.5, 0.05], height: [T.debris.height, 1, 6, 0.05],
-    gap: [T.debris.gap, 0.3, 2, 0.05], drop: [T.debris.drop, 0, 1.5, 0.05],
-    gapVariation: [T.debris.gapVariation, 0, 0.8, 0.01], dropVariation: [T.debris.dropVariation, 0, 0.85, 0.01],
-    baseTaper: [T.debris.baseTaper, 0.3, 1, 0.01], irregularity: [T.debris.irregularity, 0, 0.22, 0.01],
   },
   water: {
     _collapsed: true,
@@ -57,6 +50,7 @@ const WORLD = {
     dirtDark: col(T.paths.dirtDark), dirtMid: col(T.paths.dirtMid), dirtLight: col(T.paths.dirtLight),
     pebbles: [T.paths.pebbles, 0, 3, 0.1], grassClumps: [T.paths.grassClumps, 0, 2, 0.1],
   },
+  bridges: { _collapsed: true, maxSpan: [T.bridges.maxSpan, 1.5, 6, 0.25], arch: [T.bridges.arch, 0, 2, 0.05] },
   rendering: { _collapsed: true, pixelsPerTile: { type: 'select' as const, options: ['16', '32'], default: String(PPU) } },
 };
 const BUILDINGS = {
@@ -65,7 +59,41 @@ const BUILDINGS = {
 
 type Values = Record<string, Record<string, unknown>>;
 
+/** Bring the old default island rim forward without discarding a player's other World panel edits. */
+function migrateIslandEdge() {
+  try {
+    const key = 'dialkit:niwa-world-1', done = 'niwa-island-edge-v2';
+    if (localStorage.getItem(done)) return;
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const state = JSON.parse(raw) as Record<string, unknown>;
+    const defaults: Record<string, [number, number]> = {
+      'islandEdge.outlineWander': [0.36, T.islandEdge.outlineWander],
+      'islandEdge.outlineDetail': [0.08, T.islandEdge.outlineDetail],
+      'islandEdge.cornerRound': [0.16, T.islandEdge.cornerRound],
+      'islandEdge.shoulderWidth': [0.38, T.islandEdge.shoulderWidth],
+      'islandEdge.shoulderDrop': [0.085, T.islandEdge.shoulderDrop],
+      'islandEdge.exposedWidth': [0.54, T.islandEdge.exposedWidth],
+      'islandEdge.exposedAmount': [0.7, T.islandEdge.exposedAmount],
+    };
+    for (const slot of ['values', 'baseValues']) {
+      const values = state[slot];
+      if (!values || typeof values !== 'object') continue;
+      const v = values as Record<string, unknown>;
+      for (const [path, [oldValue, newValue]] of Object.entries(defaults)) {
+        if (typeof v[path] === 'number' && Math.abs(v[path] - oldValue) < 1e-3) v[path] = newValue;
+      }
+      for (const [path, max] of [['islandEdge.outlineWander', 0.12], ['islandEdge.outlineDetail', 0.02], ['islandEdge.cornerRound', 0.18]] as const) {
+        if (typeof v[path] === 'number') v[path] = Math.min(max, v[path]);
+      }
+    }
+    localStorage.setItem(key, JSON.stringify(state));
+    localStorage.setItem(done, '1');
+  } catch { /* Storage may be unavailable; the current session still uses the code defaults. */ }
+}
+
 export function createWorldPanels(onChange: (groups: Set<TuneGroup>, grass: GrassParams) => void) {
+  migrateIslandEdge();
   const grass: GrassParams = { ...DEFAULT_GRASS };
   /** Copy a panel's folders into TUNE (and the grass params), noting which groups changed. */
   const apply = (v: Values, changed: Set<TuneGroup>, first: boolean) => {

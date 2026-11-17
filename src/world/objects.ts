@@ -75,7 +75,7 @@ function blobGeo(rec: Rec, world: World) {
     const p = g.attributes.position, off: number[] = [], st: number[] = [];
     for (let i = 0; i < p.count; i++) {
       const ox = p.getX(i), oz = p.getZ(i), [tx, tz] = world.tileAt(rec.x + ox, rec.z + oz), inside = world.hasLand(tx, tz);
-      p.setY(i, inside ? world.heightAt(rec.x + ox, rec.z + oz) + 0.012 : 0);
+      p.setY(i, inside ? world.groundAt(rec.x + ox, rec.z + oz) + 0.012 : 0);
       off.push(ox / rx, oz / rz); st.push(inside ? str : 0);
     }
     g.setAttribute('aOff', new THREE.Float32BufferAttribute(off, 2));
@@ -255,8 +255,8 @@ export class Objects {
     }
     else if (def.habitat === 'water') {
       const wy = this.world.waterAt(rec.x, rec.z);
-      y = Number.isFinite(wy) ? wy + 0.025 : this.world.heightAt(rec.x, rec.z);
-    } else y = this.world.heightAt(rec.x, rec.z);
+      y = Number.isFinite(wy) ? wy + 0.025 : this.world.groundAt(rec.x, rec.z);
+    } else y = this.world.groundAt(rec.x, rec.z);
     root.position.set(rec.x, y, rec.z);
     root.rotation.y = def.rotates ? rec.rot * Math.PI / 2 : 0;
   }

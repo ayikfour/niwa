@@ -3,25 +3,29 @@ import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { CameraRig } from '../render/camera';
 import { makeRng } from '../render/shared';
+import { bridgeUnderpass, deckCode, linkBit, pickDeck, straightDeck, type BridgeTile, type DeckProfile } from '../world/bridges';
 import { Editor } from '../world/edit';
+import type { Features } from '../world/features';
 import { GridStroke } from './gridStroke';
 import { newSeed, Objects, type Rec } from '../world/objects';
 import type { Season } from '../world/seasons';
-import { dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
+import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
 
-export type WorldTool = 'dirtPath' | 'stonePath' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand';
+export type WorldTool = 'dirtPath' | 'stonePath' | 'bridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
 /** null = the default hand: click to select, drag an object to move it, drag the ground to pan. */
 export type ToolId = ItemId | WorldTool | 'delete' | null;
 export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'Water & land'; hint: string }[] = [
-  { id: 'dirtPath', label: 'Dirt path', category: 'Paths', hint: 'Drag: lay path · runs stay straight until you turn · Shift: force straight · over water: bridge' },
-  { id: 'stonePath', label: 'Stone path', category: 'Paths', hint: 'Drag: lay path · runs stay straight until you turn · Shift: force straight · over water: bridge' },
+  { id: 'dirtPath', label: 'Dirt path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · Shift: force straight' },
+  { id: 'stonePath', label: 'Stone path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · Shift: force straight' },
+  { id: 'bridge', label: 'Bridge', category: 'Paths', hint: 'Drag between banks or decks · Click waypoints for bends · Shift: add a waypoint on land' },
   { id: 'fence', label: 'Fence', category: 'Paths', hint: 'Drag across tiles: posts, joined by rails · Shift: force straight' },
   { id: 'water', label: 'Water', category: 'Water & land', hint: 'Click or drag: paint water · it runs downhill and pours over drops · [ ]: width' },
   { id: 'raise', label: 'Raise', category: 'Water & land', hint: 'Click or drag: raise the ground one step · [ ]: brush size' },
   { id: 'lower', label: 'Lower', category: 'Water & land', hint: 'Click or drag: dig the ground down one step · [ ]: brush size' },
   { id: 'flatten', label: 'Flatten', category: 'Water & land', hint: 'Click or drag: return ground to the default level · [ ]: brush size' },
   { id: 'removeLand', label: 'Remove land', category: 'Water & land', hint: 'Click or drag: cut away the island · [ ]: brush size' },
+  { id: 'restoreLand', label: 'Restore land', category: 'Water & land', hint: 'Click or drag: restore removed land within the 48×48 canvas · [ ]: brush size' },
 ];
 const isWorldTool = (t: ToolId): t is WorldTool => WORLD_TOOLS.some((w) => w.id === t);
 /** Brush radii in world units; 0 = place exactly one at the cursor. */
@@ -44,6 +48,17 @@ function overlayMat() {
 
 interface Spot { item: ItemId; x: number; z: number; rot: number }
 interface Grab { rec: Rec; offX: number; offZ: number; sx: number; sy: number; moving: boolean; rot: number }
+interface BridgeGrab {
+  tile: BridgeTile; side?: number; x: number; z: number; y: number; sx: number; sy: number; dx: number; dz: number; moving: boolean;
+  /** The offset last checked, whether the span fits there, and why not. */
+  checked?: string; fits?: boolean; problem?: string | null;
+}
+interface BridgePreview {
+  key: string;
+  source: ReadonlyMap<number, DeckProfile>;
+  elevations?: ReadonlyMap<number, DeckProfile>;
+  canTurn: boolean;
+}
 
 /**
  * Hand (select / move), placement, brush and delete tools. The ghost under the cursor is the exact
@@ -54,6 +69,8 @@ export class Tools {
   rot = 0;
   brush = 0;
   selected: Rec | null = null;
+  selectedBridge: BridgeTile | null = null;
+  private selectedBridgeSide?: number;
   onChange?: () => void;
 
   private seed = newSeed();
@@ -62,8 +79,13 @@ export class Tools {
   private stroke: { add: Rec[]; remove: Rec[] } | null = null;
   private lastDab: THREE.Vector2 | null = null;
   private grab: Grab | null = null;
+  private bridgeWaypoints: BridgeTile[] = [];
+  private bridgePreview?: BridgePreview;
+  private bridgeGrab: BridgeGrab | null = null;
   /** A land edit in progress: the land before it, plants it swept away, and per-tool state. */
-  private wstroke: { before: Snap; removed: Rec[]; grid: GridStroke; prev?: [number, number]; target?: number } | null = null;
+  private wstroke: { before: Snap; removed: Rec[]; grid: GridStroke; prev?: [number, number]; target?: number;
+    bridgeStart?: BridgeTile; bridgeEnd?: BridgeTile; pathBridge?: BridgeTile[]; pathGround?: number;
+    emptyLevel?: number; erasedTiles?: Set<number> } | null = null;
   private shift = false;
   private readonly editor: Editor;
   /** Called whenever the land changes (terrain, water, paths, fences need rebuilding). */
@@ -80,6 +102,7 @@ export class Tools {
   constructor(
     private scene: THREE.Scene, private world: World,
     private objects: Objects, private history: History, private rig: CameraRig, private el: HTMLElement, season: Season,
+    private features: Features,
   ) {
     this.season = season;
     const tileGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
@@ -98,7 +121,7 @@ export class Tools {
 
     // Registered before the camera's listeners, so a press on an object can claim the drag.
     el.addEventListener('pointermove', (e) => { this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey; });
-    el.addEventListener('pointerleave', () => { if (!this.down && !this.grab) this.pointer = null; });
+    el.addEventListener('pointerleave', () => { if (!this.down && !this.grab && !this.bridgeGrab) this.pointer = null; });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     el.addEventListener('pointerdown', (e) => {
       this.pointer = { x: e.clientX, y: e.clientY };
@@ -111,22 +134,29 @@ export class Tools {
     });
     const up = () => {
       if (this.grab) this.release();
+      if (this.bridgeGrab) this.releaseBridge();
       if (this.down) { this.down = false; this.end(); }
     };
     el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
+    el.addEventListener('pointercancel', () => {
+      if (this.tool === 'bridge') this.cancelBridgeDraft();
+      else up();
+    });
   }
 
   /** Left-drag pans the camera only with the hand tool, and not while holding an object. */
-  get panning() { return this.tool === null && !this.grab; }
+  get panning() { return this.tool === null && !this.grab && !this.bridgeGrab; }
   /** A land stroke is being dragged. */
   get stroking() { return this.down && this.wstroke !== null; }
 
   setTool(t: ToolId) {
+    if (this.tool === 'bridge') this.cancelBridgeDraft();
     if (this.down) { this.down = false; this.end(); }
     if (this.grab) this.release(true);
+    if (this.bridgeGrab) this.releaseBridge(true);
+    this.bridgeWaypoints = [];
     this.tool = this.tool === t ? null : t;
-    if (this.tool) this.selected = null;
+    if (this.tool) { this.selected = null; this.selectedBridge = null; }
     this.seed = newSeed();
     this.onChange?.();
   }
@@ -141,11 +171,14 @@ export class Tools {
     if (mod) return false;
     if (k === 'r') { if (!this.tool && this.selected) this.rotateSelected(); else { this.rot = (this.rot + 1) % 4; this.onChange?.(); } return true; }
     if (k === 'x') { this.setTool('delete'); return true; }
-    if ((k === 'delete' || k === 'backspace') && this.selected) { this.deleteSelected(); return true; }
+    if ((k === 'delete' || k === 'backspace') && (this.selected || this.selectedBridge)) { this.deleteSelected(); return true; }
     if (k === 'escape') {
       if (this.grab) this.release(true);
+      else if (this.bridgeGrab) this.releaseBridge(true);
+      else if (this.tool === 'bridge' && (this.bridgeWaypoints.length || this.down)) this.cancelBridgeDraft();
       else if (this.tool) this.setTool(null);
       else if (this.selected) { this.selected = null; this.onChange?.(); }
+      else if (this.selectedBridge) { this.selectedBridge = null; this.onChange?.(); }
       return true;
     }
     if (k === '[' || k === ']') { this.brush = Math.max(0, Math.min(BRUSH.length - 1, this.brush + (k === ']' ? 1 : -1))); this.onChange?.(); return true; }
@@ -158,18 +191,8 @@ export class Tools {
     if (!t) { this.updateHand(hit); return; }
     if (!hit) { this.clearPreview(); return; }
 
-    if (t === 'delete') {
-      this.showGhost(null);
-      const target = this.objects.pick(this.ray, hit);
-      if (target && this.down && this.stroke) { this.objects.remove(target.id); this.stroke.remove.push(target); this.hideOverlay(); return; }
-      if (target) { this.highlight(target, INVALID); return; }
-      // no object: a land feature (fence, bridge, path, water)
-      const kind = this.editor.erase(hit.x, hit.z, true);
-      if (kind && this.down && this.wstroke) { this.editor.erase(hit.x, hit.z); this.onWorld?.(); }
-      this.hideOverlay();
-      if (kind) this.drawTiles([this.world.tileAt(hit.x, hit.z) as [number, number]], INVALID);
-      return;
-    }
+    if (t === 'delete') { this.updateDelete(hit); return; }
+
     if (isWorldTool(t)) { this.updateWorld(t, hit); return; }
 
     const def = ITEMS[t];
@@ -206,20 +229,72 @@ export class Tools {
     if (this.down && this.wstroke) this.strokeWorld(t, hit);
     const [tx, tz] = this.wstroke?.grid.tile ?? this.world.tileAt(hit.x, hit.z);
     const W = this.world;
-    if (t === 'water' || t === 'raise' || t === 'lower' || t === 'flatten' || t === 'removeLand') {
+    if (t === 'bridge') {
+      const points = this.bridgeWaypoints;
+      const start = points.at(-1) ?? this.wstroke?.bridgeStart ?? [tx, tz];
+      const end = this.bridgeTarget(start, hit);
+      const route = this.editor.bridgeRoute([...(points.length ? points : [start]), end]);
+      const key = `${Number(this.shift)}:${route.join(';')}`, source = this.features.bridgeElevations;
+      if (this.bridgePreview?.key !== key || this.bridgePreview.source !== source) {
+        this.clearBridgePreview();
+        const canTurn = this.canAddBridgeWaypoint(route);
+        const plan = !(this.shift && canTurn) && this.editor.bridgePlan(route, false, source);
+        this.bridgePreview = { key, source, canTurn, elevations: plan ? this.features.previewBridge(plan) : undefined };
+      }
+      const { canTurn, elevations } = this.bridgePreview;
+      const canStart = route.length === 1 && this.editor.bridgeAnchor(...start);
+      if (elevations) {
+        const anchors = [route[0], route.at(-1)!];
+        this.drawTiles(anchors, SELECT);
+        anchors.forEach(([x, z], i) => {
+          const tile = this.tiles[i], profile = elevations.get(W.idx(x, z));
+          tile.position.y = Math.max(tile.position.y, profile?.center ?? -Infinity) + 0.04;
+          tile.scale.setScalar(0.34);
+        });
+      } else this.drawTiles(route, canTurn || canStart ? VALID : INVALID);
+      if (points.length || this.wstroke) {
+        this.showTip(elevations ? this.down ? 'Release to build' : 'Click to build' :
+          canTurn ? 'Add a waypoint' : 'Choose a destination or waypoint');
+      }
+      return;
+    }
+    if (t === 'water' || t === 'raise' || t === 'lower' || t === 'flatten' || t === 'removeLand' || t === 'restoreLand') {
       // the brush footprint: blue where water goes, red on buildings
-      const tiles = t === 'water' ? this.editor.brushTiles(tx, tz, this.brush) : this.editor.landTiles(tx, tz, this.brush);
+      const tiles = t === 'water' ? this.editor.brushTiles(tx, tz, this.brush)
+        : t === 'restoreLand' ? this.editor.emptyTiles(tx, tz, this.brush) : this.editor.landTiles(tx, tz, this.brush);
       this.drawTileList(tiles.map(([x, z]) => [x, z, this.objects.blocksLand(x, z) ? INVALID : t === 'water' ? WATER : VALID]));
       return;
     }
     const ok = W.inBounds(tx, tz) && !this.objects.blocksLand(tx, tz) && !(t === 'fence' && W.isWater(tx, tz));
-    this.drawTiles([[tx, tz]], ok ? VALID : INVALID);
+    const trail = this.wstroke?.pathBridge;
+    this.drawTiles(trail && trail.length > 1 ? trail : [[tx, tz]], ok ? VALID : INVALID);
+  }
+
+  private canAddBridgeWaypoint(route: BridgeTile[]) {
+    const end = route.at(-1);
+    if (!end || route.length < 2 || deckCode(this.world, ...end) ||
+        (!this.shift && this.editor.bridgeAnchor(...end))) return false;
+    const seen = new Set<number>();
+    return route.every(([x, z]) => {
+      const id = this.world.idx(x, z);
+      if (!this.world.inBounds(x, z) || seen.has(id) || this.objects.blocksLand(x, z)) return false;
+      seen.add(id);
+      return true;
+    });
+  }
+
+  private bridgeTarget(start: [number, number], hit: THREE.Vector3): [number, number] {
+    const [x, z] = this.world.tileAt(hit.x, hit.z);
+    return Math.abs(x - start[0]) >= Math.abs(z - start[1]) ? [x, start[1]] : [start[0], z];
   }
 
   private beginWorld(t: WorldTool, hit: THREE.Vector3) {
     const [tx, tz] = this.world.tileAt(hit.x, hit.z), before = this.world.snapshot();
     // paths and fences lock onto straight runs; water and terrain follow the trail freely
-    this.wstroke = { before, removed: [], grid: new GridStroke(t === 'dirtPath' || t === 'stonePath' || t === 'fence') };
+    this.wstroke = { before, removed: [], grid: new GridStroke(t === 'dirtPath' || t === 'stonePath' || t === 'fence'),
+      bridgeStart: t === 'bridge' ? this.bridgeWaypoints.at(-1) ?? [tx, tz] : undefined,
+      pathBridge: t === 'dirtPath' || t === 'stonePath' ? [] : undefined,
+      emptyLevel: t === 'bridge' ? this.world.level(tx, tz) : undefined };
     if (t === 'raise' || t === 'lower') this.wstroke.target = this.world.level(tx, tz) + (t === 'raise' ? 1 : -1);
     this.strokeWorld(t, hit);
   }
@@ -227,10 +302,11 @@ export class Tools {
   /** Apply the current land tool to every tile the cursor's trail entered since last frame. */
   private strokeWorld(t: WorldTool, hit: THREE.Vector3) {
     const w = this.wstroke!, E = this.editor;
+    if (t === 'bridge') { w.bridgeEnd = this.bridgeTarget(w.bridgeStart!, hit); return; }
     let changed = false;
     const sweep = (r: Rec[] | null) => { if (r) { changed = true; w.removed.push(...r); } };
     {
-      for (const { x, z, axis } of w.grid.feed(hit.x, hit.z, this.shift)) {
+      for (const { x, z } of w.grid.feed(hit.x, hit.z, this.shift)) {
         if (t === 'water') {
           // the drag direction is remembered on both tiles of the step: it settles flat-ground ties
           const hint = w.prev ? dirIndex(x - w.prev[0], z - w.prev[1]) : -1;
@@ -238,10 +314,14 @@ export class Tools {
           sweep(E.paint(x, z, this.brush, hint));
           w.prev = [x, z];
         }
-        else if (t === 'dirtPath' || t === 'stonePath') sweep(E.path(x, z, t === 'stonePath', axis));
+        else if (t === 'dirtPath' || t === 'stonePath') {
+          sweep(E.path(x, z, t === 'stonePath', this.features.bridgeElevations));
+          sweep(this.pathBridgeStep([x, z]));
+        }
         else if (t === 'fence') sweep(E.fence(x, z));
-        else for (const [bx, bz] of E.landTiles(x, z, this.brush)) {
+        else for (const [bx, bz] of (t === 'restoreLand' ? E.emptyTiles(x, z, this.brush) : E.landTiles(x, z, this.brush))) {
           if (t === 'removeLand') sweep(E.removeLand(bx, bz));
+          else if (t === 'restoreLand') { if (E.restoreLand(bx, bz)) changed = true; }
           else if (t === 'flatten') { if (E.flattenLevel(bx, bz)) changed = true; }
           else {
             const lv = this.world.level(bx, bz), target = w.target!;
@@ -253,11 +333,63 @@ export class Tools {
     if (changed) { this.objects.reposition(); this.onWorld?.(); }
   }
 
+  /** Accumulate the wet part of a path stroke until it reaches another bank or deck. */
+  private pathBridgeStep(tile: BridgeTile): Rec[] | null {
+    const W = this.world, E = this.editor;
+    const stroke = this.wstroke!, trail = stroke.pathBridge!;
+    const deck = W.inBounds(...tile) ? this.features.bridgeElevations.get(W.idx(...tile)) : undefined;
+    if (deck && bridgeUnderpass(W, deck)) {
+      // The ground ribbon and the deck above it are independent at this tile.
+      stroke.pathGround = W.topY(...tile);
+      trail.length = 0;
+      return null;
+    }
+    stroke.pathGround = W.hasLand(...tile) && !W.isWater(...tile) && !deckCode(W, ...tile) ?
+      W.topY(...tile) : undefined;
+    if (!E.bridgeAnchor(...tile)) {
+      if (!W.isWater(...tile) || this.objects.blocksLand(...tile)) { trail.length = 0; return null; }
+      if (trail.length) {
+        const previous = trail.findIndex(([x, z]) => x === tile[0] && z === tile[1]);
+        if (previous >= 0) trail.length = previous + 1;
+        else trail.push(tile);
+      }
+      return null;
+    }
+    const joinsWetDecks = trail.length === 1 && W.isWater(...trail[0]) && W.isWater(...tile) &&
+      deckCode(W, ...trail[0]) && deckCode(W, ...tile);
+    const placed = trail.length > 1 || joinsWetDecks ?
+      E.bridge([...trail, tile], true) : null;
+    trail.length = 0;
+    trail.push(tile);
+    return placed;
+  }
+
   private endWorld() {
     const w = this.wstroke!;
+    if (this.tool === 'bridge' && w.bridgeStart) {
+      this.clearBridgePreview();
+      const hit = this.groundHit(), start = w.bridgeStart;
+      const end = hit ? this.bridgeTarget(start, hit) : w.bridgeEnd;
+      if (end) {
+        const first = this.bridgeWaypoints[0] ?? start;
+        if (this.editor.bridgeAnchor(...first)) {
+          const points = this.bridgeWaypoints.length ? this.bridgeWaypoints : [first];
+          const route = this.editor.bridgeRoute([...points, end]);
+          const waypoint = this.canAddBridgeWaypoint(route);
+          const removed = this.shift && waypoint ? null : this.editor.bridge(route);
+          if (removed) {
+            this.bridgeWaypoints = [];
+            w.removed.push(...removed);
+            this.onWorld?.();
+          } else if (route.length === 1 || waypoint) {
+            this.bridgeWaypoints = route.length === 1 ? [first] : [...points, end];
+          }
+        }
+      }
+    }
     this.wstroke = null;
     this.showTip('');
-    if (this.tool === 'raise' || this.tool === 'lower' || this.tool === 'flatten' || this.tool === 'removeLand') {
+    if (this.tool === 'raise' || this.tool === 'lower' || this.tool === 'flatten' || this.tool === 'removeLand' || this.tool === 'restoreLand') {
       this.world.updatePlateau();
       for (const rec of [...this.objects.records]) if (ITEMS[rec.item].canopy && !this.objects.treeSupported(rec.item, rec.x, rec.z)) {
         this.objects.remove(rec.id); w.removed.push(rec);
@@ -268,12 +400,53 @@ export class Tools {
     this.history.record({ add: [], remove: w.removed, world: { before: w.before, after } });
   }
 
-  private clearPreview() { this.hideOverlay(); this.showGhost(null); this.objects.setHidden([]); }
+  private clearBridgePreview() {
+    if (!this.bridgePreview) return;
+    this.bridgePreview = undefined;
+    this.features.clearBridgePreview();
+  }
+
+  private cancelBridgeDraft() {
+    this.wstroke = null;
+    this.down = false;
+    this.bridgeWaypoints = [];
+    this.clearBridgePreview();
+    this.hideOverlay();
+    this.showTip('');
+  }
+
+  private clearPreview() {
+    this.clearBridgePreview();
+    this.hideOverlay();
+    this.showTip('');
+    this.showGhost(null);
+    this.objects.setHidden([]);
+  }
+
+  private canEraseTile(x: number, z: number) {
+    if (!this.down || !this.wstroke || !this.world.inBounds(x, z)) return false;
+    const i = this.world.idx(x, z), seen = this.wstroke.erasedTiles;
+    if (seen?.has(i)) return false;
+    seen?.add(i);
+    return true;
+  }
 
   // ---------- hand: select & move ----------
   private press(e: PointerEvent) {
+    const bridge = this.pickBridge();
+    if (bridge) {
+      this.selected = null;
+      this.selectedBridge = bridge.tile;
+      this.selectedBridgeSide = bridge.side;
+      this.bridgeGrab = { tile: bridge.tile, side: bridge.side, x: bridge.point.x, z: bridge.point.z, y: bridge.point.y,
+        sx: e.clientX, sy: e.clientY, dx: 0, dz: 0, moving: false };
+      this.el.setPointerCapture(e.pointerId);
+      this.onChange?.();
+      return;
+    }
     const hit = this.groundHit(), target = this.objects.pick(this.ray, hit);
-    if (!target) { if (this.selected) { this.selected = null; this.onChange?.(); } return; } // the camera pans
+    if (!target) { if (this.selected || this.selectedBridge) { this.selected = null; this.selectedBridge = null; this.onChange?.(); } return; } // the camera pans
+    this.selectedBridge = null;
     this.selected = target;
     const at = hit ?? new THREE.Vector3(target.x, 0, target.z);
     this.grab = { rec: target, offX: target.x - at.x, offZ: target.z - at.z, sx: e.clientX, sy: e.clientY, moving: false, rot: target.rot };
@@ -289,6 +462,28 @@ export class Tools {
   }
 
   private updateHand(hit: THREE.Vector3 | null) {
+    if (this.bridgeGrab) {
+      const g = this.bridgeGrab;
+      if (this.pointer && !g.moving && Math.hypot(this.pointer.x - g.sx, this.pointer.y - g.sy) > DRAG_PX) g.moving = true;
+      const point = this.bridgePlane(g.y);
+      if (g.moving && point) { g.dx = Math.round(point.x - g.x); g.dz = Math.round(point.z - g.z); }
+      const moved = g.moving && (g.dx !== 0 || g.dz !== 0), key = `${g.dx},${g.dz}`;
+      if (moved && g.checked !== key) {
+        // Check each new offset once. Where the span fits, draw it there in place of the live bridge.
+        g.checked = key;
+        const plan = this.editor.moveBridgePlan(...g.tile, g.dx, g.dz, g.side);
+        g.fits = !!plan; g.problem = this.editor.bridgeProblem;
+        if (plan) this.features.previewBridge(plan); else this.features.clearBridgePreview();
+      } else if (!moved && g.checked) {
+        g.checked = undefined;
+        this.features.clearBridgePreview();
+      }
+      const tiles = this.editor.bridgeTiles(...g.tile, g.side);
+      this.drawBridgeTiles(tiles.map(([x, z]) => [x + g.dx, z + g.dz]), moved && !g.fits ? INVALID : VALID);
+      this.showTip(!moved ? '' : g.fits ? 'Release to move' : `Can't move here: ${g.problem ?? 'the span doesn’t fit'}`);
+      this.el.classList.toggle('grabbing', g.moving);
+      return;
+    }
     const g = this.grab;
     if (g && this.pointer && !g.moving && Math.hypot(this.pointer.x - g.sx, this.pointer.y - g.sy) > DRAG_PX) g.moving = true;
     if (g?.moving && hit) { this.preview(this.grabSpot(g, hit), g.rec.seed, g.rec.id); this.el.classList.add('grabbing'); return; }
@@ -296,11 +491,63 @@ export class Tools {
     this.objects.setHidden([]);
     this.el.classList.remove('grabbing');
     // selection outline, else a soft hint on whatever the cursor is over
-    const hover = !this.selected && hit ? this.objects.pick(this.ray, hit) : null;
-    this.el.classList.toggle('over-object', !!hover);
+    const bridge = this.pickBridge();
+    const hover = !this.selected && !this.selectedBridge && hit ? this.objects.pick(this.ray, hit) : null;
+    this.el.classList.toggle('over-object', !!hover || !!bridge);
     if (this.selected) this.highlight(this.selected, SELECT);
+    else if (this.selectedBridge) this.drawBridgeTiles(this.editor.bridgeTiles(...this.selectedBridge, this.selectedBridgeSide), SELECT);
+    else if (bridge) this.drawBridgeTiles(this.editor.bridgeTiles(...bridge.tile, bridge.side), VALID);
     else if (hover) this.highlight(hover, VALID);
     else this.hideOverlay();
+  }
+
+  private bridgePlane(y: number) {
+    if (!this.pointer) return null;
+    this.rig.ray(this.pointer.x, this.pointer.y, this.ray);
+    return this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), new THREE.Vector3());
+  }
+
+  private pickBridge(): { tile: BridgeTile; point: THREE.Vector3; side?: number } | null {
+    if (!this.pointer) return null;
+    this.rig.ray(this.pointer.x, this.pointer.y, this.ray);
+    const { origin: o, direction: d } = this.ray.ray;
+    const hit = pickDeck(this.world, this.features.bridgeElevations, o.x, o.y, o.z, d.x, d.y, d.z);
+    if (!hit) return null;
+    const { tile } = hit, code = deckCode(this.world, ...tile);
+    const x = hit.x - (tile[0] - HALF + 0.5), z = hit.z - (tile[1] - HALF + 0.5);
+    // At a bend or junction, the arm under the cursor picks which span is meant.
+    let side: number | undefined, nearest = -Infinity;
+    if (!straightDeck(code)) DIRS.forEach(([dx, dz], direction) => {
+      const toward = x * dx + z * dz;
+      if ((code & linkBit(direction)) && toward > nearest) { nearest = toward; side = direction; }
+    });
+    return { tile, point: new THREE.Vector3(hit.x, hit.y, hit.z), side };
+  }
+
+  private drawBridgeTiles(tiles: [number, number][], color: THREE.Color) {
+    this.drawTiles(tiles, color);
+    this.ring.visible = false;
+    const level = Math.max(0, ...tiles.flatMap(([x, z]) => [[x, z], [x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]]
+      .filter(([tx, tz]) => this.world.hasLand(tx, tz)).map(([tx, tz]) => this.world.topY(tx, tz)))) + 0.7;
+    for (let i = 0; i < Math.min(tiles.length, this.tiles.length); i++) this.tiles[i].position.y = level;
+  }
+
+  private releaseBridge(cancel = false) {
+    const g = this.bridgeGrab!;
+    this.bridgeGrab = null;
+    this.features.clearBridgePreview();
+    this.showTip('');
+    if (!cancel && g.moving && (g.dx || g.dz)) {
+      const before = this.world.snapshot();
+      const removed = this.editor.moveBridge(...g.tile, g.dx, g.dz, g.side);
+      if (removed) {
+        this.selectedBridge = [g.tile[0] + g.dx, g.tile[1] + g.dz];
+        this.history.record({ add: [], remove: removed, world: { before, after: this.world.snapshot() } });
+        this.onWorld?.();
+      }
+    }
+    this.el.classList.remove('grabbing');
+    this.onChange?.();
   }
 
   /** Drop a held object: commit the move if the spot is valid, otherwise it snaps back. */
@@ -342,6 +589,13 @@ export class Tools {
   }
 
   private deleteSelected() {
+    if (this.selectedBridge) {
+      const [x, z] = this.selectedBridge, before = this.world.snapshot();
+      this.editor.eraseBridge(x, z, this.selectedBridgeSide);
+      this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } });
+      this.selectedBridge = null; this.onWorld?.(); this.onChange?.();
+      return;
+    }
     this.history.do({ add: [], remove: [this.selected!] });
     this.selected = null;
     this.onChange?.();
@@ -349,15 +603,119 @@ export class Tools {
 
   /** After undo/redo the selected record may be gone or replaced. */
   private validateSelection() {
+    if (this.selectedBridge && !this.editor.bridgeTiles(...this.selectedBridge, this.selectedBridgeSide).length) { this.selectedBridge = null; this.onChange?.(); }
     if (this.selected && !this.objects.has(this.selected.id)) { this.selected = null; this.onChange?.(); }
     else if (this.selected) this.selected = this.objects.get(this.selected.id) ?? null;
   }
 
   // ---------- place / paint / delete ----------
+  /** Larger eraser sizes follow the same rounded tile footprint as the terrain brushes. */
+  private eraseWithBrush(center: BridgeTile, bridgeSide?: number) {
+    const W = this.world, E = this.editor, stroke = this.wstroke;
+    const tiles = E.eraseTiles(...center, this.brush);
+    this.ring.visible = false;
+    this.drawTiles(tiles, INVALID);
+    tiles.forEach(([x, z], i) => {
+      const deck = this.features.bridgeElevations.get(W.idx(x, z));
+      if (deck && i < this.tiles.length) this.tiles[i].position.y = deck.center + 0.05;
+    });
+    if (!this.down || !stroke) return;
+
+    const [cx, cz] = center;
+    const pending = new Map<number, BridgeTile>();
+    for (const { x, z } of stroke.grid.feed(cx - HALF + 0.5, cz - HALF + 0.5)) {
+      for (const tile of E.eraseTiles(x, z, this.brush)) {
+        const id = W.idx(...tile);
+        if (!stroke.erasedTiles?.has(id)) pending.set(id, tile);
+      }
+    }
+    // A size change can expose more tiles even when the cursor hasn't moved.
+    for (const tile of tiles) {
+      const id = W.idx(...tile);
+      if (!stroke.erasedTiles?.has(id)) pending.set(id, tile);
+    }
+    if (!pending.size) return;
+
+    const objects = new Map<number, Rec[]>();
+    for (const rec of this.objects.records) {
+      const footprint = ITEMS[rec.item].grid ? Objects.footprint(rec.item, rec.x, rec.z, rec.rot) : [W.tileAt(rec.x, rec.z)];
+      for (const [x, z] of footprint) {
+        if (!W.inBounds(x, z)) continue;
+        const id = W.idx(x, z);
+        if (!pending.has(id)) continue;
+        const occupants = objects.get(id);
+        if (occupants) occupants.push(rec);
+        else objects.set(id, [rec]);
+      }
+    }
+
+    let changed = false;
+    // Give a deck junction's raycast direction priority over the other tiles in the brush.
+    for (const [x, z] of [center, ...pending.values()]) {
+      const id = W.idx(x, z);
+      if (!pending.has(id) || !this.canEraseTile(x, z)) continue;
+      if (deckCode(W, x, z)) {
+        const side = x === cx && z === cz ? bridgeSide : undefined;
+        const span = E.bridgeTiles(x, z, side);
+        E.eraseBridge(x, z, side);
+        for (const tile of span) stroke.erasedTiles?.add(W.idx(...tile));
+        changed = true;
+        continue;
+      }
+      const occupants = objects.get(id);
+      if (occupants?.length) {
+        for (const rec of occupants) {
+          if (!this.objects.has(rec.id)) continue;
+          this.objects.remove(rec.id);
+          stroke.removed.push(rec);
+          changed = true;
+        }
+        continue;
+      }
+      if (E.erase(x - HALF + 0.5, z - HALF + 0.5)) changed = true;
+    }
+    if (changed) this.onWorld?.();
+  }
+
+  private updateDelete(hit: THREE.Vector3) {
+    this.showGhost(null);
+    const bridge = this.pickBridge();
+    if (this.brush > 0) {
+      this.eraseWithBrush(bridge?.tile ?? [...this.world.tileAt(hit.x, hit.z)], bridge?.side);
+      return;
+    }
+
+    if (bridge) {
+      const tiles = this.editor.bridgeTiles(...bridge.tile, bridge.side);
+      if (this.canEraseTile(...bridge.tile)) {
+        this.editor.eraseBridge(...bridge.tile, bridge.side);
+        for (const [x, z] of tiles) this.wstroke?.erasedTiles?.add(this.world.idx(x, z));
+        this.onWorld?.();
+      }
+      this.drawBridgeTiles(tiles, INVALID);
+      return;
+    }
+    const target = this.objects.pick(this.ray, hit);
+    if (target && this.stroke && this.canEraseTile(...this.world.tileAt(hit.x, hit.z))) {
+      this.objects.remove(target.id); this.stroke.remove.push(target); this.hideOverlay(); return;
+    }
+    if (target) { this.highlight(target, INVALID); return; }
+    // no object: a land feature (fence, bridge, path, water)
+    const kind = this.editor.erase(hit.x, hit.z, true);
+    if (kind && this.canEraseTile(...this.world.tileAt(hit.x, hit.z))) { this.editor.erase(hit.x, hit.z); this.onWorld?.(); }
+    this.hideOverlay();
+    if (kind) this.drawTiles([this.world.tileAt(hit.x, hit.z) as [number, number]], INVALID);
+  }
+
   private begin() {
     const t = this.tool, hit = this.groundHit();
     if (!t || !hit) return;
-    if (t === 'delete') { this.stroke = { add: [], remove: [] }; this.wstroke = { before: this.world.snapshot(), removed: [], grid: new GridStroke(false) }; return; }
+    if (t === 'delete') {
+      this.stroke = { add: [], remove: [] };
+      this.wstroke = { before: this.world.snapshot(), removed: [], grid: new GridStroke(false), erasedTiles: new Set() };
+      this.updateDelete(hit);
+      return;
+    }
     if (isWorldTool(t)) { this.beginWorld(t, hit); return; }
     const def = ITEMS[t];
     if (def.grid) {
@@ -402,7 +760,15 @@ export class Tools {
   }
 
   private deleteOnce() {
-    if (this.grab) return;
+    if (this.grab || this.bridgeGrab) return;
+    const bridge = this.pickBridge();
+    if (bridge) {
+      const before = this.world.snapshot();
+      this.editor.eraseBridge(...bridge.tile, bridge.side);
+      this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } });
+      this.selectedBridge = null; this.onWorld?.(); this.onChange?.();
+      return;
+    }
     const hit = this.groundHit(), target = this.objects.pick(this.ray, hit);
     if (!target) {
       if (!hit) return;
@@ -419,14 +785,44 @@ export class Tools {
   private groundHit() {
     if (!this.pointer) return null;
     this.rig.ray(this.pointer.x, this.pointer.y, this.ray);
+    if (this.tool === 'bridge') {
+      const deck = this.pickBridge();
+      if (deck) return new THREE.Vector3(deck.tile[0] - HALF + 0.5, deck.point.y, deck.tile[1] - HALF + 0.5);
+    }
     // Aim at the land as it was when the drag began, so removing tiles cannot lose the cursor.
-    if (isWorldTool(this.tool)) return this.fieldHit(this.wstroke?.before.h ?? this.world.h, this.wstroke?.before.land ?? this.world.land);
+    if (isWorldTool(this.tool)) {
+      const ground = this.fieldHit(this.wstroke?.before.h ?? this.world.h, this.wstroke?.before.land ?? this.world.land,
+        this.tool === 'restoreLand' || this.tool === 'bridge', this.wstroke?.emptyLevel);
+      return this.tool === 'dirtPath' || this.tool === 'stonePath' ? this.pathHit(ground) : ground;
+    }
+    if (this.tool === 'delete') {
+      const bridge = this.fieldHit(this.world.h, this.world.land, true);
+      if (bridge) {
+        const [bx, bz] = this.world.tileAt(bridge.x, bridge.z);
+        if (deckCode(this.world, bx, bz)) return bridge;
+      }
+    }
     const { origin: o, direction: d } = this.ray.ray, h = this.world.rayHit(o.x, o.y, o.z, d.x, d.y, d.z);
-    return h ? new THREE.Vector3(h[0], h[1] - 0.02, h[2]) : null;
+    return h ? new THREE.Vector3(h[0], h[1] - 0.02, h[2]) :
+      this.tool === 'delete' ? this.fieldHit(this.world.h, this.world.land, true) : null;
+  }
+
+  private pathHit(ground: THREE.Vector3 | null) {
+    const W = this.world, picked = this.pickBridge();
+    const profile = picked && this.features.bridgeElevations.get(W.idx(...picked.tile));
+    const dry = ground && !W.isWater(...W.tileAt(ground.x, ground.z));
+    const underpass = profile && bridgeUnderpass(W, profile);
+    // Continue an established lower stroke past the visible railings, even when a
+    // railing lies over the neighbouring void rather than over the ground hit.
+    const followsGround = dry && profile && this.wstroke?.pathGround === ground.y && profile.center - ground.y >= LH;
+    if (picked && !underpass && !followsGround && (!ground || ground.y <= picked.point.y)) {
+      return new THREE.Vector3(picked.tile[0] - HALF + 0.5, picked.point.y, picked.tile[1] - HALF + 0.5);
+    }
+    return ground;
   }
 
   /** March the cursor ray over a heightfield of tile levels; the first tile it dips into (top or side). */
-  private fieldHit(h: Int8Array, land: Uint8Array) {
+  private fieldHit(h: Int8Array, land: Uint8Array, includeEmpty = false, emptyLevel?: number) {
     const { origin: o, direction: d } = this.ray.ray;
     if (d.y >= -1e-4) return null;
     const t0 = (MAX_LEVEL * LH + 0.01 - o.y) / d.y, t1 = (MIN_LEVEL * LH - 0.01 - o.y) / d.y;
@@ -434,8 +830,9 @@ export class Tools {
     for (let i = 0; i <= n; i++) {
       const t = t0 + (t1 - t0) * i / n, x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
       const tx = Math.floor(x + HALF), tz = Math.floor(z + HALF);
-      if (tx < 0 || tz < 0 || tx >= N || tz >= N || !land[tz * N + tx]) continue;
-      const top = h[tz * N + tx] * LH;
+      if (tx < 0 || tz < 0 || tx >= N || tz >= N || (!includeEmpty && !land[tz * N + tx])) continue;
+      const index = tz * N + tx;
+      const top = (!land[index] && emptyLevel !== undefined ? emptyLevel : h[index]) * LH;
       if (y <= top) return new THREE.Vector3(x, top, z);
     }
     return null;
@@ -496,6 +893,7 @@ export class Tools {
       const mat = m.material as THREE.MeshBasicMaterial;
       mat.color.copy(t[2]); mat.opacity = t[2] === INVALID ? 0.45 : t[2] === WATER ? 0.42 : 0.32;
       const inside = this.world.inBounds(t[0], t[1]);
+      m.scale.setScalar(1);
       m.position.set(t[0] - HALF + 0.5, inside ? this.world.topY(t[0], t[1]) + this.world.hillRange(t[0], t[1], t[0], t[1])[1] + 0.01 : 0.01, t[1] - HALF + 0.5);
     });
   }
@@ -514,7 +912,7 @@ export class Tools {
     m.color.copy(color); m.opacity = color === INVALID ? 0.75 : 0.6;
     this.ring.visible = true;
     this.ring.scale.setScalar(r);
-    this.ring.position.set(at.x, (this.world.inBounds(tx, tz) ? this.world.heightAt(at.x, at.z) : 0) + 0.02, at.z);
+    this.ring.position.set(at.x, (this.world.inBounds(tx, tz) ? this.world.groundAt(at.x, at.z) : 0) + 0.02, at.z);
   }
 
   private hideOverlay() { this.tiles.forEach((m) => (m.visible = false)); this.ring.visible = false }

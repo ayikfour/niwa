@@ -2,12 +2,13 @@ import { ITEMS, type ItemId } from '../objects/catalog';
 import type { Rec } from './objects';
 import { SEASON_ORDER, type SeasonName } from './seasons';
 import { WEATHER_ORDER, type WeatherKind } from './weather';
+import { migrateBridges } from './bridges';
 import { HN, K, N, World, type Snap } from './world';
 
 const HILL_Q = 1024;
 
-/** The single autosave slot. Bump VERSION when the format changes; older saves are then ignored. */
-const KEY = 'niwa:save', VERSION = 1;
+/** The single autosave slot. Older versions are read through their migrations. */
+const KEY = 'niwa:save', VERSION = 2;
 
 /** What a save holds besides the land and objects. */
 export interface SaveMeta { hour: number; day: number; speed: 1 | 4; playing: boolean; season: SeasonName; letChange: boolean; weather: WeatherKind; autoWeather: boolean }
@@ -39,7 +40,7 @@ export function readSave(): Save | null {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
     const d = JSON.parse(raw);
-    if (d?.v !== VERSION) return null;
+    if (d?.v !== 1 && d?.v !== VERSION) return null;
     const land = { flow: new Int8Array(N * N).fill(-1) } as Snap;
     // a save from a smaller island (32 tiles) is set in the middle of this one: tile arrays shift by `o`,
     // world positions (objects) stay as they were, and the new rim around it is flat meadow
@@ -53,6 +54,7 @@ export function readSave(): Save | null {
       for (let z = 0; z < sz; z++) out.set(src.subarray(z * sz, (z + 1) * sz), (z + o) * N + o);
       land[k] = out as never;
     }
+    if (d.v === 1) migrateBridges(land.bridge, land.land, land.h, land.surf);
     land.hill = new Float32Array(HN * HN);
     if (typeof d.land.hill === 'string') {
       const bytes = unb64(d.land.hill), mh = sz * K + 1, oh = o * K;

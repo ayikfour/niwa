@@ -6,7 +6,7 @@ const CONTROLS: [string, string][] = [
   ['Q / E', 'Turn the view 90°'],
   ['W A S D', 'Pan'],
   ['R', 'Rotate before placing, or the selected thing'],
-  ['[ ]', 'Brush size / water width'],
+  ['[ ]', 'Brush size (including Delete) / water width'],
   ['Right-click, X', 'Delete'],
   ['⌘Z / ⇧⌘Z', 'Undo / redo'],
   ['Esc', 'Done / deselect'],

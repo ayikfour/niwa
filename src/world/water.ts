@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { NOISE, toonMat, U } from '../render/shared';
+import type { TileRect } from './regions';
 import { DEPTH, DIRS, GN, HALF, K2, N, World } from './world';
 
 
@@ -40,24 +41,49 @@ const sprayMat = new THREE.ShaderMaterial({
 interface Fall { x: number; z: number; d: number; dx: number; dz: number; top: number; bottom: number; rim: boolean; a0: number; a1: number }
 /** How far a sheet hangs past the tile edge; free ends stop short of the tile corner by INSET. */
 const OUT = 0.03, INSET = 0.06;
+const SURFACE_CHUNK = 12, SURFACE_COLS = Math.ceil(N / SURFACE_CHUNK);
 
 /** Water surfaces, and waterfalls wherever water pours over a drop or the island edge. */
 export class Water {
   readonly group = new THREE.Group();
   private readonly mat = toonMat({ water: true });
+  private readonly surfaces = new Map<number, THREE.Mesh>();
+  private fallMesh: THREE.Mesh | null = null;
   private falls: Fall[] = [];
   private spray: { pts: THREE.Points; state: { l: number; f: number; u: number; s: number }[] } | null = null;
 
   constructor(private world: World) { this.build(); }
 
-  build() {
-    this.group.traverse((o) => { if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose(); });
-    this.group.clear();
-    this.spray = null;
-    const surf = this.buildSurface();
-    if (surf) this.group.add(surf);
-    const falls = this.buildFalls();
-    if (falls) this.group.add(falls);
+  build(areas?: readonly TileRect[]) {
+    const chunks = new Set<number>();
+    let rebuildFalls = !areas;
+    areas ??= [[0, 0, N - 1, N - 1]];
+    for (const [x0, z0, x1, z1] of areas) {
+      for (let z = Math.floor(z0 / SURFACE_CHUNK); z <= Math.floor(z1 / SURFACE_CHUNK); z++) {
+        for (let x = Math.floor(x0 / SURFACE_CHUNK); x <= Math.floor(x1 / SURFACE_CHUNK); x++) {
+          chunks.add(z * SURFACE_COLS + x);
+        }
+      }
+      for (let z = z0; z <= z1 && !rebuildFalls; z++) for (let x = x0; x <= x1; x++) {
+        if (this.world.hasLand(x, z) && DIRS.some(([dx, dz]) => !this.world.hasLand(x + dx, z + dz))) {
+          rebuildFalls = true;
+          break;
+        }
+      }
+    }
+    for (const chunk of chunks) {
+      const old = this.surfaces.get(chunk);
+      if (old) { this.group.remove(old); old.geometry.dispose(); this.surfaces.delete(chunk); }
+      const x = (chunk % SURFACE_COLS) * SURFACE_CHUNK, z = Math.floor(chunk / SURFACE_COLS) * SURFACE_CHUNK;
+      const mesh = this.buildSurface([x, z, Math.min(x + SURFACE_CHUNK, N) - 1, Math.min(z + SURFACE_CHUNK, N) - 1]);
+      if (mesh) { this.surfaces.set(chunk, mesh); this.group.add(mesh); }
+    }
+    if (rebuildFalls) {
+      if (this.fallMesh) { this.group.remove(this.fallMesh); this.fallMesh.geometry.dispose(); }
+      if (this.spray) { this.group.remove(this.spray.pts); this.spray.pts.geometry.dispose(); this.spray = null; }
+      this.fallMesh = this.buildFalls();
+      if (this.fallMesh) this.group.add(this.fallMesh);
+    }
   }
 
   /**
@@ -65,7 +91,7 @@ export class Water {
    * sloping streams, steep falls). It reaches a little past the shore; the ground hides what lies above it, so
    * the shoreline is wherever water meets land. Depth (to the carved bed) drives shallow and foam colours.
    */
-  private buildSurface() {
+  private buildSurface([x0, z0, x1, z1]: TileRect) {
     const W = this.world, pos: number[] = [], shore: number[] = [], flow: number[] = [], steep: number[] = [], foot: number[] = [], idx: number[] = [];
     const S = W.ws, G = W.G, M = W.wmask;
     /** Surface steepness at a sample (rise per unit), 0 where undefined. */
@@ -74,7 +100,7 @@ export class Water {
       const sx = S[gz * GN + nx] - S[gz * GN + px], sz = S[nz * GN + gx] - S[pz * GN + gx];
       return Number.isNaN(sx + sz) ? 0 : Math.hypot(sx, sz) * K2 / 2;
     };
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    for (let tz = z0; tz <= z1; tz++) for (let tx = x0; tx <= x1; tx++) {
       let any = false;
       for (let j = 0; j <= K2 && !any; j += 2) for (let i = 0; i <= K2; i += 2) if (M[(tz * K2 + j) * GN + tx * K2 + i] > 0.02 && !Number.isNaN(S[(tz * K2 + j) * GN + tx * K2 + i])) { any = true; break; }
       if (!any || !W.hasLand(tx, tz)) continue;

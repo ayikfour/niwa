@@ -40,6 +40,7 @@ export const MAX_LAMPS = 32;
 
 // ---------- uniforms shared by every toon material ----------
 export const U = {
+  uEditorGrid: { value: 0 },
   uTime: { value: 0 }, uSway: { value: 0 }, uTreeSway: { value: 1 }, uGrassSway: { value: 1 },
   // weather: how wet the ground is (rain darkens up-facing surfaces)
   uWet: { value: 0 },
@@ -246,9 +247,11 @@ export interface ToonOpts {
   snowMix?: number;
   /** Ground: snow depth comes from the island's snow map. */
   ground?: boolean;
+  /** Draw the editor grid from tile-aligned UVs. The value is the number of tiles per side. */
+  gridTiles?: number;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0 }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
@@ -270,13 +273,24 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow; vSteep = aSteep; vFoot = aFoot;');
     if (clumps) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
+    if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
     if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
     if (rock) fs = 'uniform sampler2D uRockMap;\nvarying float vLip;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + ROCK_BODY);
     if (clumps) fs = 'uniform vec3 uAccent; uniform float uAccentShare; uniform float uAccentOn;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + CLUMP_BODY);
+    if (gridTiles) {
+      s.uniforms.uGridTiles = { value: gridTiles };
+      fs = 'varying vec2 vGridUV;\nuniform float uGridTiles;\nuniform float uEditorGrid;\n' + fs.replace('#include <opaque_fragment>', `
+  vec2 tile = vGridUV * uGridTiles;
+  vec2 pixel = max(fwidth(tile), vec2(0.0001));
+  vec2 line = 1.0 - smoothstep(vec2(0.15), vec2(0.85), abs(fract(tile + 0.5) - 0.5) / pixel);
+  float grid = max(line.x, line.y) * smoothstep(0.25, 0.65, normalize(vWNrm).y);
+  outgoingLight *= 1.0 - 0.22 * grid * uEditorGrid;
+  #include <opaque_fragment>`);
+    }
     s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${!!rock}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${!!rock}-${!!gridTiles}`;
   return m;
 }

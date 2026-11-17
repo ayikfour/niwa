@@ -1,3 +1,4 @@
+import { linkBit } from './bridges';
 import { TUNE } from '../tune';
 import { DIRS, GN, HALF, K2, N, Surface, vnoise, type World } from './world';
 
@@ -199,9 +200,11 @@ export function settle(W: World): [number, number, number, number] | null {
   for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
     const t = tz * N + tx;
     if (!W.bridge[t] || !wet[t]) continue;
-    for (const [dx, dz] of DIRS) {
+    for (let d = 0; d < DIRS.length; d++) {
+      if (!(W.bridge[t] & linkBit(d))) continue;
+      const [dx, dz] = DIRS[d];
       const nx = tx + dx, nz = tz + dz;
-      if (!W.inBounds(nx, nz) || wet[nz * N + nx] || W.level(nx, nz) !== W.level(tx, tz)) continue;
+      if (!W.hasLand(nx, nz) || wet[W.idx(nx, nz)] || W.bridge[W.idx(nx, nz)]) continue;
       // the shared edge's midpoint, in samples
       const ex = (tx + 0.5 + dx * 0.5) * K2, ez = (tz + 0.5 + dz * 0.5) * K2, R = 1.4 * K2;
       for (let gz = Math.max(0, Math.floor(ez - R)); gz <= Math.min(GN - 1, Math.ceil(ez + R)); gz++)

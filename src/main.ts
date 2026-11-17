@@ -18,6 +18,8 @@ import { STROKE } from './tools/gridStroke';
 import { Objects } from './world/objects';
 import { loadStarter, starterLand } from './world/starterScene';
 import { Editor } from './world/edit';
+import { bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
+import { markTiles, tileRegions, type TileRect } from './world/regions';
 import { Features } from './world/features';
 import { Water } from './world/water';
 import { Grass } from './world/grass';
@@ -64,7 +66,7 @@ let season: SeasonName = saved?.meta.season ?? 'spring';
 /** The season as drawn right now (part-way between two during the ~1 s crossfade). */
 let cur: Season = SEASONS[season], fadeFrom: Season = cur, fadeT = 1;
 const world = World.starter();
-const terrain = new Terrain(world, cur.ground);
+const terrain = new Terrain(world, cur.ground, undefined, true);
 scene.add(terrain.group);
 const objects = new Objects(world, cur);
 scene.add(objects.group);
@@ -74,7 +76,7 @@ starterLand(new Editor(world, objects));
 world.updatePlateau(); // objects are placed (and checked against slopes) on the land as it now is
 loadStarter(objects);
 if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
-const water = new Water(world), features = new Features(world), ambient = new Ambient(world);
+const water = new Water(world), features = new Features(world, true), ambient = new Ambient(world);
 scene.add(water.group, features.group, ambient.group);
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
@@ -105,29 +107,36 @@ function refreshWorld() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), pinned: world.pinned.slice(), hill: world.hill.slice(), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 type Rect = [number, number, number, number];
-const grow = (r: Rect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
-const join = (a: Rect | null, b: Rect | null): Rect | null => !a ? b : !b ? a : [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
-const worldBox = (r: Rect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[3] + 1 - HALF] as const;
+const grow = (r: TileRect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
+const worldBox = (r: TileRect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[3] + 1 - HALF] as const;
 /** Is there water (painted or derived) on any tile of a block? */
-const waterIn = (r: Rect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r[0]; x <= r[2]; x++) if (world.isWater(x, z) || world.isPainted(x, z)) return true; return false; };
+const waterIn = (r: TileRect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r[0]; x <= r[2]; x++) if (world.isWater(x, z) || world.isPainted(x, z)) return true; return false; };
 
 function refreshEdits() {
   worldDirty = false;
   const was = drawn, now = landState();
   // Adding or removing terrain changes the mesh index buffer and creates new island walls.
   if (was.land.some((v, i) => v !== now.land[i])) { refreshWorld(); return; }
-  let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null, fenceChanged = false, onlyPinned = true;
+  let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
+  let fenceChanged = false, bridgeChanged = false, pinned = false, onlyPinned = true;
+  const banks = new Uint8Array(N * N), outlines = new Uint8Array(N * N), repaint = new Uint8Array(N * N);
   const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone;
   const mark = (r: Rect | null, x: number, z: number): Rect => r ? [Math.min(r[0], x), Math.min(r[1], z), Math.max(r[2], x), Math.max(r[3], z)] : [x, z, x, z];
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
-    if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.pinned[t] !== now.pinned[t] || was.bridge[t] !== now.bridge[t]) {
+    const leveled = was.h[t] !== now.h[t], surfaced = was.surf[t] !== now.surf[t], padChanged = was.pinned[t] !== now.pinned[t];
+    if (leveled || surfaced || padChanged) {
       land = mark(land, x, z);
-      if (was.h[t] !== now.h[t] || was.surf[t] !== now.surf[t] || was.bridge[t] !== now.bridge[t]) onlyPinned = false;
-      if (pathy(was.surf[t]) || pathy(now.surf[t]) || was.bridge[t] !== now.bridge[t]) paths = mark(paths, x, z); // paths join bridges
+      if (leveled || surfaced) onlyPinned = false;
+      if (pathy(was.surf[t]) || pathy(now.surf[t])) paths = mark(paths, x, z);
+      pinned ||= padChanged;
+    }
+    if (was.bridge[t] !== now.bridge[t]) {
+      bridgeChanged = true;
+      if (pathy(was.surf[t]) || pathy(now.surf[t])) markTiles(repaint, [x, z, x, z], 3);
     }
     if (was.fence[t] !== now.fence[t]) fenceChanged = true;
     if (was.fence[t] !== now.fence[t] || was.occ[t] !== now.occ[t]) deco = mark(deco, x, z); // grass only grows around these
@@ -137,38 +146,72 @@ function refreshEdits() {
     const gx = i % HN, gz = (i / HN) | 0;
     land = mark(mark(land, Math.min(N - 1, Math.floor(gx / K)), Math.min(N - 1, Math.floor(gz / K))), Math.max(0, Math.ceil(gx / K) - 1), Math.max(0, Math.ceil(gz / K) - 1));
   }
+  // Compare the actual landings, including neighbouring lanes whose shared height
+  // changed. The span itself can change without touching ground, grass or water.
+  const changedLandings = (old: Map<number, number>, next: Map<number, number>, dirty = banks) => {
+    for (const face of new Set([...old.keys(), ...next.keys()])) {
+      if (old.get(face) === next.get(face)) continue;
+      const id = Math.floor(face / 4), tile: [number, number] = [id % N, Math.floor(id / N)];
+      const [x, z] = offsetTile(tile, face % 4);
+      dirty[world.idx(x, z)] = 1;
+      markTiles(repaint, [x, z, x, z], 3);
+      if (bridgeChanged || old.has(face) !== next.has(face)) markTiles(outlines, [x, z, x, z], 2);
+    }
+  };
+  changedLandings(was.landings, now.landings);
   drawn = now;
-  let pinned = false; // a building's pad came or went: its walls change
-  for (let t = 0; t < N * N && !pinned; t++) pinned = was.pinned[t] !== now.pinned[t];
-  if (!land) {
-    if (deco) { if (fenceChanged) features.build(false); grass.rebuild(grow(deco, 1)); snowDirty = true; }
+  if (paths) markTiles(repaint, paths, 3);
+  const pathRepaints = () => tileRegions(repaint);
+  const ground = banks.slice();
+  if (land) markTiles(ground, land, 1);
+  const groundAreas = tileRegions(ground);
+  if (!groundAreas.length) {
+    const repaints = pathRepaints();
+    if (fenceChanged || repaints.length) features.build(repaints);
+    else if (bridgeChanged) features.rebuildBridges();
+    if (deco) { grass.rebuild(grow(deco, 1)); snowDirty = true; }
     return;
   }
+
   waterTiles = -1;
-  // ramps and path edges reach one tile out; water within reach has to re-settle
-  const r = grow(land, 1);
-  world.updatePlateau(r[0], r[1], r[2], r[3]);
-  const wet = waterIn(grow(land, onlyPinned ? 1 : 3)) ? world.resettle() : null;
-  const all = join(r, wet)!;
-  terrain.updateHeights(worldBox(join(land, wet)!), pinned); // Terrain adds its own one-tile normal margin.
-  if (wet) water.build();
-  // A building pad often changes only empty ground. Re-lay features only when one touches the edited area.
-  const featureArea = grow(all, 1);
-  let nearFeature = fenceChanged || !!paths;
-  for (let z = featureArea[1]; z <= featureArea[3] && !nearFeature; z++) for (let x = featureArea[0]; x <= featureArea[2]; x++) {
-    const t = z * N + x;
-    if (world.isPath(x, z) || was.fence[t] || now.fence[t] || was.bridge[t] || now.bridge[t]) { nearFeature = true; break; }
+  for (const area of groundAreas) world.updatePlateau(...area);
+  const wet = groundAreas.some(area => waterIn(grow(area, onlyPinned && !bridgeChanged ? 1 : 3))) ? world.resettle() : null;
+  if (wet) {
+    const settledLandings = bridgeLandingState(world);
+    const settledBanks = new Uint8Array(N * N);
+    changedLandings(now.landings, settledLandings, settledBanks);
+    for (const area of tileRegions(settledBanks)) {
+      world.updatePlateau(...area);
+      markTiles(banks, area);
+    }
+    drawn.landings = settledLandings;
   }
-  if (nearFeature) features.build(paths ? grow(paths, 3) : false); // a ribbon bends by its neighbours' links
-  grass.rebuild(grow(all, 1));
-  objects.reposition(worldBox(grow(all, 1)));
+  const updated = new Uint8Array(N * N);
+  for (const area of [...groundAreas, ...tileRegions(banks), ...(wet ? tileRegions(wet) : [])]) markTiles(updated, area, 1);
+  for (let i = 0; i < updated.length; i++) updated[i] ||= outlines[i];
+  const updatedAreas = tileRegions(updated);
+  terrain.updateHeights(updatedAreas, outlines, pinned);
+  if (wet) water.build(updatedAreas);
+  // Only repaint the path image where links or surfaces changed. Rebuild its mesh
+  // when any path, stairs or fence could have moved with the ground.
+  const repaints = pathRepaints();
+  const groundedFeatures = updated.some((dirty, t) => dirty && (pathy(now.surf[t]) || was.fence[t] || now.fence[t] ||
+    bankMouths(world, t % N, Math.floor(t / N)).length));
+  if (fenceChanged || repaints.length || groundedFeatures) features.build(repaints);
+  else if (bridgeChanged || wet || updated.some((dirty, t) => dirty && now.bridge[t])) features.rebuildBridges();
+
+  const grassTiles = updated.slice();
+  for (const area of updatedAreas) markTiles(grassTiles, area, 1);
+  if (deco) markTiles(grassTiles, deco, 1);
+  grass.rebuildAreas(tileRegions(grassTiles));
+  for (const area of updatedAreas) objects.reposition(worldBox(area));
   ambient.placeFlies();
   snowDirty = true;
 }
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
 const history = new History(objects, world, () => { worldDirty = true; });
-const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur);
+const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
@@ -183,7 +226,7 @@ const buildMenu = createBuildMenu({
   redo: () => history.redo(),
   reset: () => {
     // a total reset: empty, flat meadow. One undo step brings everything back.
-    tools.setTool(null); tools.selected = null;
+    tools.setTool(null); tools.selected = null; tools.selectedBridge = null;
     history.do({ add: [], remove: objects.records, world: { before: world.snapshot(), after: new World().snapshot() } });
     saveNow();
   },
@@ -191,7 +234,9 @@ const buildMenu = createBuildMenu({
   cancelThumbs: () => thumbs?.cancel(),
 });
 const syncToolbar = () => {
-  buildMenu.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo, tools.selected ? ITEMS[tools.selected.item].label : null);
+  U.uEditorGrid.value = tools.tool || tools.selected || tools.selectedBridge ? 1 : 0;
+  buildMenu.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo,
+    tools.selected ? ITEMS[tools.selected.item].label : tools.selectedBridge ? 'Bridge' : null);
   renderer.domElement.classList.toggle('tool', tools.tool !== null);
 };
 tools.onChange = syncToolbar; history.onChange = () => { syncToolbar(); scheduleSave(); snowDirty = true; }; syncToolbar();
@@ -282,8 +327,8 @@ function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWo
   if (gp.perTile !== g.perTile || gp.tallShare !== g.tallShare) { Object.assign(g, gp); grass.build(); }
   else if (gp.bladeTone !== g.bladeTone) { g.bladeTone = gp.bladeTone; grass.recolor(cur.ground); }
   if (groups.has('terrain') || groups.has('water') || groups.has('islandEdge')) refreshWorld(); // plateaus, shores, water and everything on them
-  else if (groups.has('debris')) terrain.rebuildFragments();
   else if (groups.has('paths')) features.build(true);
+  else if (groups.has('bridges')) features.rebuildBridges();
   if (groups.has('trees')) { objects.rebuild((i) => TREES.has(i)); invalidateThumbs(); }
   if (groups.has('buildings')) { objects.rebuild((i) => BUILDINGS.has(i)); NIGHT_GLASS.set(TUNE.buildings.windowGlow); invalidateThumbs(); }
 }
@@ -327,7 +372,7 @@ addEventListener('keydown', (e) => {
   if (k === 'escape') {
     // close the controls card, then (with nothing to cancel) the build menu
     if (hud.closeHelp()) return;
-    if (!tools.tool && !tools.selected && buildMenu.open) { buildMenu.setOpen(false); return; }
+    if (!tools.tool && !tools.selected && !tools.selectedBridge && buildMenu.open) { buildMenu.setOpen(false); return; }
   }
   if (tools.key(e)) return;
   if (e.key === '`' && import.meta.env.DEV) { hud.toggleStats(); return; }

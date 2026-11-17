@@ -30,12 +30,13 @@ export function starterLand(ed: Editor) {
   for (let z = 8 + O; z < N; z++) ed.water(7 + O, z, dirIndex(0, 1));
   ed.paint(21 + O, 9 + O, 1);
   ed.world.solveWater(); // paths crossing the new stream must become bridges
-  for (let x = 2 + O; x <= 11 + O; x++) ed.path(x, 22 + O, false, 1);
-  for (let z = 20 + O; z <= 22 + O; z++) ed.path(11 + O, z, false, 2);
-  for (let x = 12 + O; x <= 24 + O; x++) ed.path(x, 21 + O, x >= 13 + O, 1);
-  for (let z = 16 + O; z <= 20 + O; z++) ed.path(24 + O, z, true, 2);
-  for (let x = 25 + O; x <= 27 + O; x++) ed.path(x, 16 + O, true, 1);
-  for (let z = 14 + O; z <= 16 + O; z++) ed.path(27 + O, z, true, 2);
+  for (let x = 2 + O; x <= 11 + O; x++) ed.path(x, 22 + O, false);
+  ed.bridge([[6 + O, 22 + O], [7 + O, 22 + O], [8 + O, 22 + O]], true);
+  for (let z = 20 + O; z <= 22 + O; z++) ed.path(11 + O, z, false);
+  for (let x = 12 + O; x <= 24 + O; x++) ed.path(x, 21 + O, x >= 13 + O);
+  for (let z = 16 + O; z <= 20 + O; z++) ed.path(24 + O, z, true);
+  for (let x = 25 + O; x <= 27 + O; x++) ed.path(x, 16 + O, true);
+  for (let z = 14 + O; z <= 16 + O; z++) ed.path(27 + O, z, true);
   for (let x = 13 + O; x <= 18 + O; x++) ed.fence(x, 25 + O);
   for (let z = 22 + O; z <= 24 + O; z++) ed.fence(13 + O, z);
   ed.world.solveWater();

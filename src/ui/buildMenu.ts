@@ -1,4 +1,4 @@
-import { ITEM_IDS, ITEMS } from '../objects/catalog';
+import { ITEMS } from '../objects/catalog';
 import { THUMB, type ThumbId } from '../render/thumbs';
 import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 
@@ -12,7 +12,7 @@ export interface BuildHandlers {
   cancelThumbs(): void;
 }
 
-const CATEGORIES = ['Nature', 'Buildings', 'House', 'Shrine', 'Paths', 'Water & land', 'Decor'] as const;
+const CATEGORIES = ['Paths', 'Water & land'] as const;
 type Cat = typeof CATEGORIES[number];
 
 const svg = (d: string) => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -66,7 +66,6 @@ export function createBuildMenu(h: BuildHandlers) {
   const grid = document.createElement('div'); grid.className = 'items';
   panel.append(side, grid);
   const entries: { id: Exclude<ToolId, null | 'delete'>; label: string; cat: Cat }[] = [
-    ...ITEM_IDS.map((id) => ({ id, label: ITEMS[id].label, cat: ITEMS[id].category as Cat })),
     ...WORLD_TOOLS.map((w) => ({ id: w.id, label: w.label, cat: w.category as Cat })),
   ];
   const canvases = new Map<Cat, Map<ThumbId, HTMLCanvasElement>>(CATEGORIES.map(c => [c, new Map()]));
@@ -88,7 +87,7 @@ export function createBuildMenu(h: BuildHandlers) {
     tiles.set(e.id, t); catGrids.get(e.cat)!.append(t);
   }
 
-  let cat: Cat = 'Nature';
+  let cat: Cat = 'Paths';
   const stale = new Set<Cat>(CATEGORIES);
   const drawCurrent = () => {
     if (panel.hidden) return;
@@ -131,7 +130,7 @@ export function createBuildMenu(h: BuildHandlers) {
       if (e && e.cat !== cat) showCat(e.cat);
       let text = '';
       if (tool === null && selected) text = `${selected} · Drag: move · R: rotate · Delete: remove · Esc: deselect`;
-      else if (tool === 'delete') text = 'Click or drag over things to remove them · Esc: done';
+      else if (tool === 'delete') text = `Delete (brush ${brush + 1}/4) · Click or drag to erase · [ ]: brush size · Esc: done`;
       else if (tool && !(tool in ITEMS)) {
         const w = WORLD_TOOLS.find((x) => x.id === tool)!;
         text = `${w.label}${tool === 'water' ? ` (width ${brush + 1})` : ''} · ${w.hint} · Esc: done`;
