@@ -80,6 +80,12 @@ export const TUNE = {
     pebbles: 1,
     grassClumps: 1,
   },
+  ecology: {
+    /** How strongly moisture, shade, exposure and wear tint the ground (0 = one even green). */
+    tint: 1,
+    /** How much they change what grows: clover, wildflowers, ferns, moss, dry grass (0 = grass only). */
+    variety: 1,
+  },
   bridges: {
     /** Longest stretch of a straight span without a support under it (tiles). */
     maxSpan: 3,

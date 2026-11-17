@@ -101,7 +101,105 @@ export const atlas = pixelCanvas(ATW, ATH, (put) => {
     }
     put(ox + 3, 36, 224, 199, 110); put(ox + 4, 36, 232, 220, 169);
   }
+  drawGroundCover(put);
 });
+
+/**
+ * Ground cover chosen by growing conditions (world/ecology): the 8×8 row at y 24 and the 8×16 cells from x 80
+ * on the bottom row. Greyscale sprites take the ground's colour; coloured ones keep their own. Its own random
+ * stream, so every texture drawn after the atlas keeps its look.
+ */
+function drawGroundCover(put: Put) {
+  const r = makeRng(911), clampX = (x: number) => Math.max(0, Math.min(7, x));
+  const col = (ox: number, x: number, y: number, c: readonly number[]) => put(ox + clampX(x), y, c[0], c[1], c[2]);
+  // clover: a low mat of three-lobed leaves, one variant with a pink head
+  for (let v = 0; v < 2; v++) {
+    const ox = v * 8, head = [232, 172, 192];
+    for (const [cx, cy] of v ? [[2, 30], [5, 31], [6, 29]] : [[1, 31], [4, 30], [6, 31]]) {
+      col(ox, cx - 1, cy, [86, 134, 62]); col(ox, cx + 1, cy, [86, 134, 62]);
+      col(ox, cx, cy, [104, 156, 72]); col(ox, cx, cy - 1, [126, 176, 88]);
+    }
+    // Most clover shows only leaves; the second variant carries a pink head.
+    if (!v) continue;
+    for (const y of [27, 28]) col(ox, 4, y, [92, 140, 64]);
+    for (const [x, y] of [[3, 25], [4, 25], [5, 25], [3, 26], [5, 26], [4, 24]]) col(ox, x, y, head);
+    col(ox, 4, 26, [250, 244, 220]);
+  }
+  // dry grass: thin splayed blades with pale seed tips
+  for (let v = 0; v < 2; v++) {
+    const ox = 16 + v * 8;
+    for (let b = 0, n = 4 + Math.floor(r() * 2); b < n; b++) {
+      const x0 = 1 + Math.floor(r() * 6), h = 4 + Math.floor(r() * 4), lean = r() < 0.5 ? -1 : 1;
+      for (let k = 0; k < h; k++) { const s = k === h - 1 ? 250 : 170 + k * 11; put(ox + clampX(x0 + Math.round(k * lean * 0.35)), 31 - k, s, s, s); }
+    }
+  }
+  // moss: a low speckled mound
+  for (let v = 0; v < 2; v++) {
+    const ox = 32 + v * 8, widths = v ? [3.2, 2.6, 1.4] : [3.4, 2.2, 1.1];
+    widths.forEach((hw, row) => {
+      const y = 31 - row;
+      for (let x = 0; x < 8; x++) {
+        if (Math.abs(x + 0.5 - 4) >= hw) continue;
+        const s = row === widths.length - 1 || Math.abs(x + 0.5 - 4) >= hw - 1 && row > 0 ? 235 : r() < 0.3 ? 165 : 195;
+        put(ox + x, y, s, s, s);
+      }
+    });
+  }
+  // mushrooms: cream stems under a red, white-spotted cap, or a pair of brown ones
+  for (let v = 0; v < 2; v++) {
+    const ox = 48 + v * 8, cap = v ? [150, 104, 70] : [182, 72, 54], lit = v ? [176, 128, 88] : [206, 96, 72];
+    for (const y of [30, 31]) { col(ox, 3, y, [226, 214, 190]); col(ox, 4, y, [206, 192, 168]); }
+    for (let x = 1; x <= 6; x++) col(ox, x, 29, cap);
+    for (let x = 2; x <= 5; x++) col(ox, x, 28, lit);
+    if (!v) { col(ox, 2, 29, [240, 232, 220]); col(ox, 5, 28, [240, 232, 220]); }
+    else { col(ox, 6, 31, [226, 214, 190]); for (const x of [5, 6, 7]) col(ox, x, 30, cap); }
+  }
+  // pebbles: two or three small stones, lit from above
+  for (let v = 0; v < 2; v++) {
+    const ox = 64 + v * 8;
+    for (const [cx, w] of v ? [[2, 2], [5, 1]] : [[1, 1], [4, 2], [7, 0]]) {
+      for (let x = cx - w; x <= cx + w; x++) { col(ox, x, 31, [112, 110, 102]); col(ox, x, 30, [150, 148, 138]); }
+      if (w > 0) for (let x = cx - w + 1; x <= cx + w - 1; x++) col(ox, x, 29, [184, 182, 170]);
+    }
+  }
+  // wildflower clusters: a few stems with small heads (white, yellow, lilac, pink)
+  [[238, 234, 220], [236, 206, 90], [176, 140, 206], [230, 156, 176]].forEach((c, i) => {
+    const ox = 80 + i * 8;
+    for (const x of [1, 3, 5, 6].filter(() => r() < 0.8)) {
+      const h = 3 + Math.floor(r() * 4);
+      for (let k = 0; k < h; k++) col(ox, x, 31 - k, k < 2 ? [74, 116, 54] : [92, 138, 64]);
+      col(ox, x, 31 - h, c); if (r() < 0.6) col(ox, x + 1, 31 - h, c);
+      if (i === 0) col(ox, x, 31 - h, [250, 232, 150]);
+    }
+  });
+  // ferns: arching fronds with leaflets on the outer side
+  for (let v = 0; v < 2; v++) {
+    const ox = 80 + v * 8;
+    for (const [dir, len] of v ? [[-1, 12], [1, 10], [1, 13]] : [[-1, 13], [1, 11], [-1, 9]]) {
+      for (let k = 0; k < len; k++) {
+        const x = Math.round(3.5 + dir * (k * k) / (len * 3.2)), y = 47 - Math.round(k * 0.95), s = 165 + Math.min(80, k * 7);
+        put(ox + clampX(x), y, s, s, s);
+        if (k > 2 && k % 2 === 0) put(ox + clampX(x + dir), y, s - 25, s - 25, s - 25);
+      }
+    }
+  }
+  // seed-head grass: tall thin stalks topped with oat-like heads
+  for (let v = 0; v < 2; v++) {
+    const ox = 96 + v * 8;
+    for (const x of v ? [2, 5] : [1, 4, 6]) {
+      const h = 10 + Math.floor(r() * 5);
+      for (let k = 0; k < h; k++) { const s = k > h - 5 ? 245 : 175 + k * 4; put(ox + x, 47 - k, s, s, s); }
+      for (let k = h - 5; k < h - 1; k += 2) put(ox + clampX(x + (k % 4 ? 1 : -1)), 47 - k, 225, 225, 225);
+    }
+  }
+  // tall wildflowers: a stem with stacked bell blooms (lilac, white)
+  [[164, 128, 198], [236, 232, 222]].forEach((c, v) => {
+    const ox = 112 + v * 8;
+    for (let y = 34; y <= 47; y++) col(ox, 3, y, y > 42 ? [74, 116, 54] : [92, 138, 64]);
+    for (const [x, y] of [[2, 44], [4, 41], [1, 43], [5, 40]]) col(ox, x, y, [102, 150, 70]);
+    for (const [x, y] of [[2, 39], [4, 38], [2, 37], [4, 36], [3, 35], [3, 34]]) col(ox, x, y, c);
+  });
+}
 /** UV rect [u0, v0, u1, v1] of an atlas cell given in pixels. */
 export const cell = (x: number, y: number, w: number, h: number): [number, number, number, number] => [x / ATW, 1 - (y + h) / ATH, (x + w) / ATW, 1 - y / ATH];
 export const CELLS = {
@@ -111,6 +209,16 @@ export const CELLS = {
   irises: [cell(64, 32, 8, 16), cell(72, 32, 8, 16)],
   sprout: cell(80, 16, 8, 8),
   reeds: [cell(48, 32, 8, 16), cell(56, 32, 8, 16)],
+  // ground cover chosen by growing conditions (see drawGroundCover)
+  clover: [cell(0, 24, 8, 8), cell(8, 24, 8, 8)],
+  dry: [cell(16, 24, 8, 8), cell(24, 24, 8, 8)],
+  moss: [cell(32, 24, 8, 8), cell(40, 24, 8, 8)],
+  mushrooms: [cell(48, 24, 8, 8), cell(56, 24, 8, 8)],
+  pebbles: [cell(64, 24, 8, 8), cell(72, 24, 8, 8)],
+  wildflowers: [80, 88, 96, 104].map(x => cell(x, 24, 8, 8)),
+  ferns: [cell(80, 32, 8, 16), cell(88, 32, 8, 16)],
+  seedHeads: [cell(96, 32, 8, 16), cell(104, 32, 8, 16)],
+  tallFlowers: [cell(112, 32, 8, 16), cell(120, 32, 8, 16)],
 };
 
 // ---------- texture helpers ----------

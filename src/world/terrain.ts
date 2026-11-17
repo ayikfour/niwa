@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, toonMat } from '../render/shared';
 import { CARVE } from './hydro';
+import { ecologyTint, type Conditions, type Ecology } from './ecology';
 import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
 
 /** Ground vertices per tile edge: one per plateau-field sample, so cliff faces have shape. */
@@ -17,12 +18,31 @@ const FOOT_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0
 /** River bed (where the carve is deep) and the sandy band along the shore. */
 const BED = new THREE.Color(), SAND = new THREE.Color(); // set from TUNE.water on each recolour
 const SOIL = new THREE.Color('#84725b');
+/** Exposed ground leans toward this golden multiple of its green. */
+const DRY_TINT = new THREE.Color(1.2, 1.07, 0.74);
 const ROCK_TOP = new THREE.Color('#b5b4a4'), ROCK_MID = new THREE.Color('#787a72');
 const ROCK_BOTTOM = new THREE.Color('#2b3549'), ROCK_PAD = new THREE.Color('#826e58');
 const cliffMat = toonMat({ vertexColors: true, side: THREE.DoubleSide });
 const screeMat = toonMat({ vertexColors: true, flat: true });
 /** Cliffs at least this many levels high shed a few loose rocks at their foot. */
 const SCREE_MIN = 2;
+/** Edge walls and scree are built in square chunks of this many tiles. */
+const CHUNK = 8, CHUNKS = Math.ceil(N / CHUNK);
+/** One chunk's wall and scree meshes, with the walls' untinted rock colour and grass share per vertex. */
+interface Chunk { walls: THREE.Mesh | null; scree: THREE.Mesh | null; rock: Float32Array; grass: Float32Array }
+
+/** Index entries per tile: two triangles per cell of its (SUB+1)² vertex patch. */
+const TILE_INDICES = SUB * SUB * 6;
+/** Fill one tile's slice of the ground index: its triangles where there is land, else all collapsed onto one vertex. */
+function writeTileIndex(index: Uint32Array, slot: number, land: boolean) {
+  const base = slot * (SUB + 1) * (SUB + 1);
+  let k = slot * TILE_INDICES;
+  if (!land) { index.fill(base, k, k + TILE_INDICES); return; }
+  for (let j = 0; j < SUB; j++) for (let i = 0; i < SUB; i++) {
+    const a = base + j * (SUB + 1) + i, b = a + 1, c = a + SUB + 1, d = c + 1;
+    index[k++] = a; index[k++] = c; index[k++] = b; index[k++] = b; index[k++] = c; index[k++] = d;
+  }
+}
 
 /** Ground-colour variation, banded so the toon shading turns it into soft patches (from the lab). */
 const groundFactor = (x: number, z: number) => {
@@ -57,8 +77,8 @@ const rockShade = (along: number, y: number) => {
 export class Terrain {
   readonly group = new THREE.Group();
   private top!: THREE.Mesh;
-  private walls!: THREE.Mesh;
-  private scree: THREE.Mesh | null = null;
+  /** Edge walls and scree, in square chunks of tiles so an edit rebuilds only the chunks it touches. */
+  private chunks = new Map<number, Chunk>();
   private factor: number[] = [];
   private edgeRock: number[] = [];
   private tileOf: number[] = [];
@@ -67,10 +87,12 @@ export class Terrain {
   /** Slope and curvature shade is shared by vertices that use the same ground sample. */
   private shade = new Float32Array(0);
   private soil = new Float32Array(0);
-  /** Untinted wall colours and the grass share at each final wall vertex. */
-  private wallRock = new Float32Array(0);
-  private wallGrass = new Float32Array(0);
   private ground = '#7aa648';
+  /** Growing conditions that tint the ground; set by main once the island's trees are known. */
+  ecology?: Ecology;
+  /** Per vertex: moisture, shade, exposure and wear, sampled from the ecology. */
+  private eco = new Float32Array(0);
+  private conditions: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
 
   constructor(private world: World, ground: string, private region?: readonly [number, number, number, number],
     private showGrid = false) { this.build(ground); }
@@ -78,13 +100,16 @@ export class Terrain {
   build(ground: string) {
     if (this.region) this.world.updatePlateau(...this.region);
     else this.world.updatePlateau();
-    this.top?.geometry.dispose(); this.walls?.geometry.dispose();
+    this.top?.geometry.dispose();
+    for (const chunk of this.chunks.values()) this.disposeChunk(chunk);
+    this.chunks.clear();
     this.group.clear();
     this.ground = ground;
     this.top = this.buildTop();
-    this.walls = this.buildWalls();
-    this.group.add(this.top, this.walls);
-    this.rebuildScree();
+    this.group.add(this.top);
+    const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
+    for (let cz = Math.floor(tz0 / CHUNK); cz <= Math.floor(tz1 / CHUNK); cz++)
+      for (let cx = Math.floor(tx0 / CHUNK); cx <= Math.floor(tx1 / CHUNK); cx++) this.rebuildChunk(cz * CHUNKS + cx, true);
     this.recolor(ground);
   }
 
@@ -92,7 +117,7 @@ export class Terrain {
   recolor(ground: string, from = 0, to = -1) {
     this.ground = ground;
     const W = this.world, col = this.top.geometry.attributes.color as THREE.BufferAttribute;
-    const g = new THREE.Color(ground), c = new THREE.Color();
+    const g = new THREE.Color(ground), c = new THREE.Color(), dry = new THREE.Color();
     SAND.set(TUNE.water.sand); BED.set(TUNE.water.bed);
     for (let i = from; i < (to < 0 ? col.count : to); i++) {
       const si = this.sampleOf[i], m = W.wmask[si];
@@ -100,6 +125,15 @@ export class Terrain {
       // Higher ground a little lighter and warmer, sunken ground darker and cooler, by the smooth height so slopes blend.
       const lift = TUNE.terrain.heightTint * Math.max(-3, Math.min(5, W.G[si] / LH));
       c.setRGB(c.r * (1 + lift * 1.15), c.g * (1 + lift), c.b * (1 + lift * 0.5));
+      if (this.eco.length) {
+        // Damp ground deepens to a cooler green, exposed ground dries toward gold, shade darkens, wear browns.
+        const k = i * 4, t = ecologyTint();
+        const wet = this.eco[k] * t, shaded = this.eco[k + 1] * t, exposed = this.eco[k + 2] * t, worn = this.eco[k + 3] * t;
+        c.setRGB(c.r * (1 - 0.16 * wet), c.g * (1 - 0.03 * wet), c.b * (1 - 0.07 * wet));
+        c.lerp(dry.copy(c).multiply(DRY_TINT), Math.min(1, exposed * 0.5));
+        c.setRGB(c.r * (1 - 0.1 * shaded), c.g * (1 - 0.05 * shaded), c.b * (1 - 0.03 * shaded));
+        c.lerp(SOIL, Math.min(1, worn * 0.2));
+      }
       // Interior level changes expose earth. The rocky island shell uses its own wall texture.
       c.lerp(SOIL, this.soil[si]);
       const edge = this.edgeRock[i];
@@ -116,16 +150,63 @@ export class Terrain {
     }
     if (from === 0 && to < 0) col.clearUpdateRanges(); // all of it goes up, whatever ranges an edit queued
     col.needsUpdate = true;
-    if (from === 0 && to < 0) this.recolorWalls(g);
+    if (from === 0 && to < 0) for (const chunk of this.chunks.values()) this.recolorWalls(g, chunk);
   }
 
-  private recolorWalls(grass: THREE.Color, geometry = this.walls.geometry) {
-    const c = geometry.attributes.color as THREE.BufferAttribute;
+  /** Read the growing conditions at vertices [from, to) into the per-vertex cache. */
+  private sampleEco(g: THREE.BufferGeometry, from: number, to: number) {
+    if (!this.ecology || !this.eco.length) return;
+    const P = g.attributes.position.array as Float32Array, c = this.conditions;
+    for (let v = from; v < to; v++) {
+      this.ecology.sample(P[v * 3], P[v * 3 + 2], c);
+      this.eco[v * 4] = c.moisture; this.eco[v * 4 + 1] = c.shade; this.eco[v * 4 + 2] = c.exposure; this.eco[v * 4 + 3] = c.wear;
+    }
+  }
+
+  /** The growing conditions changed over these tiles (all of the island when omitted): retint the ground there. */
+  retint(areas?: readonly TileRect[]) {
+    const g = this.top.geometry, col = g.attributes.color as THREE.BufferAttribute, per = (SUB + 1) * (SUB + 1);
+    if (!this.ecology) return;
+    if (this.eco.length !== g.attributes.position.count * 4) this.eco = new Float32Array(g.attributes.position.count * 4);
+    if (!areas || this.region) { this.sampleEco(g, 0, g.attributes.position.count); this.recolor(this.ground); return; }
+    for (const [tx0, tz0, tx1, tz1] of areas) for (let tz = tz0; tz <= tz1; tz++) {
+      const first = (tz * N + tx0) * per, end = (tz * N + tx1 + 1) * per;
+      this.sampleEco(g, first, end);
+      this.recolor(this.ground, first, end);
+      col.addUpdateRange(first * 3, (end - first) * 3);
+    }
+    col.needsUpdate = true;
+  }
+
+  private recolorWalls(grass: THREE.Color, chunk: Pick<Chunk, 'walls' | 'rock' | 'grass'>) {
+    if (!chunk.walls) return;
+    const c = chunk.walls.geometry.attributes.color as THREE.BufferAttribute;
     for (let i = 0; i < c.count; i++) {
-      const j = i * 3, w = this.wallGrass[i];
-      c.setXYZ(i, this.wallRock[j] + grass.r * w, this.wallRock[j + 1] + grass.g * w, this.wallRock[j + 2] + grass.b * w);
+      const j = i * 3, w = chunk.grass[i];
+      c.setXYZ(i, chunk.rock[j] + grass.r * w, chunk.rock[j + 1] + grass.g * w, chunk.rock[j + 2] + grass.b * w);
     }
     c.needsUpdate = true;
+  }
+
+  private disposeChunk(chunk: Chunk) {
+    for (const mesh of [chunk.walls, chunk.scree]) if (mesh) { this.group.remove(mesh); mesh.geometry.dispose(); }
+  }
+
+  /** Rebuild one chunk's scree, and its walls when `walls` is set (or it has none yet). */
+  private rebuildChunk(id: number, walls: boolean) {
+    const cx = id % CHUNKS, cz = Math.floor(id / CHUNKS), [rx0, rz0, rx1, rz1] = this.region ?? [0, 0, N - 1, N - 1];
+    const rect: TileRect = [Math.max(rx0, cx * CHUNK), Math.max(rz0, cz * CHUNK), Math.min(rx1, cx * CHUNK + CHUNK - 1), Math.min(rz1, cz * CHUNK + CHUNK - 1)];
+    const old = this.chunks.get(id);
+    const chunk: Chunk = old ?? { walls: null, scree: null, rock: new Float32Array(0), grass: new Float32Array(0) };
+    if (walls || !old) {
+      if (chunk.walls) { this.group.remove(chunk.walls); chunk.walls.geometry.dispose(); }
+      Object.assign(chunk, this.buildWalls(rect));
+      if (chunk.walls) this.group.add(chunk.walls);
+    }
+    if (chunk.scree) { this.group.remove(chunk.scree); chunk.scree.geometry.dispose(); }
+    chunk.scree = this.buildScree(rect);
+    if (chunk.scree) this.group.add(chunk.scree);
+    this.chunks.set(id, chunk);
   }
 
   /**
@@ -163,6 +244,7 @@ export class Terrain {
     const W = this.world, g = this.top.geometry;
     const p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute;
     const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array;
+    const index = g.index!, I = index.array as Uint32Array;
     for (const [tx0, tz0, tx1, tz1] of areas) {
       this.updateShade(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
       for (let tz = tz0; tz <= tz1; tz++) {
@@ -173,16 +255,23 @@ export class Terrain {
             const local = v - v0, i = local % (SUB + 1), j = Math.floor(local / (SUB + 1));
             let x = P[v * 3], z = P[v * 3 + 2];
             if (outlines[tile]) {
-              [x, z] = W.edgePoint(tx - HALF + i / SUB, tz - HALF + j / SUB);
+              const sx = tx - HALF + i / SUB, sz = tz - HALF + j / SUB;
+              [x, z] = W.edgePoint(sx, sz);
               P[v * 3] = x; P[v * 3 + 2] = z;
               this.factor[v] = groundFactor(x, z);
+              this.edgeRock[v] = this.edgeRockAt(tx, tz, sx, sz);
             }
             P[v * 3 + 1] = W.groundVertexY(tx, tz, i, j, x, z);
             L[v] = W.lip[this.sampleOf[v]] + W.hillAt(x, z);
           }
           if (!walls) walls = this.hasWall(tx, tz);
+          // Land may have come or gone here.
+          writeTileIndex(I, tile, W.hasLand(tx, tz));
         }
+        index.addUpdateRange((tz * N + tx0) * TILE_INDICES, (tx1 - tx0 + 1) * TILE_INDICES);
+        index.needsUpdate = true;
         this.writeNormals(g, first, end);
+        this.sampleEco(g, first, end);
         this.recolor(this.ground, first, end);
         for (const [att, size] of [[p, 3], [lip, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
           (att as THREE.BufferAttribute).addUpdateRange(first * size, (end - first) * size);
@@ -190,19 +279,19 @@ export class Terrain {
         }
       }
     }
-    if (walls) {
-      this.group.remove(this.walls); this.walls.geometry.dispose();
-      this.walls = this.buildWalls();
-      this.group.add(this.walls);
+    // Only the chunks the edit reached: their scree always, their walls when the edit reached a wall.
+    const dirty = new Set<number>();
+    for (const [tx0, tz0, tx1, tz1] of areas) {
+      for (let cz = Math.floor(tz0 / CHUNK); cz <= Math.floor(tz1 / CHUNK); cz++)
+        for (let cx = Math.floor(tx0 / CHUNK); cx <= Math.floor(tx1 / CHUNK); cx++) dirty.add(cz * CHUNKS + cx);
     }
-    this.rebuildScree();
+    // A chunk that has walls is rebuilt too: restoring the land around a hole leaves no wall to flag it.
+    for (const id of dirty) this.rebuildChunk(id, walls || !!this.chunks.get(id)?.walls);
   }
 
-  /** Loose rocks at the foot of tall interior cliffs. Cheap enough to redo for the whole island after any edit. */
-  private rebuildScree() {
-    if (this.scree) { this.group.remove(this.scree); this.scree.geometry.dispose(); this.scree = null; }
+  /** Loose rocks at the foot of tall interior cliffs, for the tiles of one chunk. */
+  private buildScree([tx0, tz0, tx1, tz1]: TileRect) {
     const W = this.world, parts: THREE.BufferGeometry[] = [], tint = new THREE.Color();
-    const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       if (!W.hasLand(tx, tz) || W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPath(tx, tz) ||
           W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz)) continue;
@@ -238,11 +327,11 @@ export class Terrain {
         }
       });
     }
-    if (!parts.length) return;
-    this.scree = new THREE.Mesh(mergeGeometries(parts), screeMat);
+    if (!parts.length) return null;
+    const scree = new THREE.Mesh(mergeGeometries(parts), screeMat);
     parts.forEach(g => g.dispose());
-    this.scree.castShadow = this.scree.receiveShadow = true;
-    this.group.add(this.scree);
+    scree.castShadow = scree.receiveShadow = true;
+    return scree;
   }
 
   /** Could a wall stand on one of this tile's edges? Only at the island rim and around a building's exact pad. */
@@ -255,6 +344,16 @@ export class Terrain {
       if (!W.hasLand(nx, nz) || W.pinned[W.idx(nx, nz)]) return true;
     }
     return false;
+  }
+
+  /** How much exposed rock shows through the grass near an island edge, at a ground sample. */
+  private edgeRockAt(tx: number, tz: number, sx: number, sz: number) {
+    const E = TUNE.islandEdge, d = this.rimDistance(tx, tz, sx, sz);
+    const patch = 0.65 * vnoise(sx * 0.95, sz * 0.95, 221) + 0.35 * vnoise(sx * 2.7, sz * 2.7, 222);
+    const patchStrength = Math.min(1, Math.max(0, (patch - E.patchThreshold + 0.1) / 0.28));
+    const patchSoft = patchStrength * patchStrength * (3 - 2 * patchStrength);
+    const edge = E.exposedWidth > 0 ? Math.max(0, 1 - d / E.exposedWidth) : 0;
+    return edge * edge * (3 - 2 * edge) * patchSoft;
   }
 
   private rimDistance(tx: number, tz: number, x: number, z: number) {
@@ -289,31 +388,25 @@ export class Terrain {
   }
 
   private buildTop() {
-    const W = this.world, pos: number[] = [], lip: number[] = [], idx: number[] = [], uv: number[] = [];
+    const W = this.world, pos: number[] = [], lip: number[] = [], uv: number[] = [];
     this.factor = []; this.edgeRock = []; this.tileOf = []; this.sampleOf = [];
     const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
+    // Every tile keeps its slice of the index, so adding or removing land only rewrites that slice
+    // (see writeTileIndex) instead of rebuilding the mesh.
+    const index = new Uint32Array((tx1 - tx0 + 1) * (tz1 - tz0 + 1) * TILE_INDICES);
+    let slot = 0;
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
-      const base = pos.length / 3, x0 = tx - HALF, z0 = tz - HALF;
+      const x0 = tx - HALF, z0 = tz - HALF;
       for (let j = 0; j <= SUB; j++) for (let i = 0; i <= SUB; i++) {
         const sx = x0 + i / SUB, sz = z0 + j / SUB, [x, z] = W.edgePoint(sx, sz), si = (tz * K2 + j) * GN + tx * K2 + i;
         this.sampleOf.push(si);
         this.tileOf.push(W.idx(tx, tz));
         pos.push(x, W.groundVertexY(tx, tz, i, j, x, z), z); this.factor.push(groundFactor(x, z));
         if (this.showGrid) uv.push((tx + i / SUB) / N, 1 - (tz + j / SUB) / N);
-        const d = this.rimDistance(tx, tz, sx, sz);
-        const patch = 0.65 * vnoise(sx * 0.95, sz * 0.95, 221) + 0.35 * vnoise(sx * 2.7, sz * 2.7, 222);
-        const E = TUNE.islandEdge;
-        const patchStrength = Math.min(1, Math.max(0, (patch - E.patchThreshold + 0.1) / 0.28));
-        const patchSoft = patchStrength * patchStrength * (3 - 2 * patchStrength);
-        const edge = E.exposedWidth > 0 ? Math.max(0, 1 - d / E.exposedWidth) : 0;
-        this.edgeRock.push(edge * edge * (3 - 2 * edge) * patchSoft);
+        this.edgeRock.push(this.edgeRockAt(tx, tz, sx, sz));
         lip.push(W.lipAt(x, z) + W.hillAt(x, z));
       }
-      if (!W.hasLand(tx, tz)) continue;
-      for (let j = 0; j < SUB; j++) for (let i = 0; i < SUB; i++) {
-        const a = base + j * (SUB + 1) + i, b = a + 1, c = a + SUB + 1, d = c + 1;
-        idx.push(a, c, b, b, c, d);
-      }
+      writeTileIndex(index, slot++, W.hasLand(tx, tz));
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -321,7 +414,9 @@ export class Terrain {
     g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     g.setAttribute('aLip', new THREE.Float32BufferAttribute(lip, 1));
     if (this.showGrid) g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.setIndex(idx);
+    g.setIndex(new THREE.BufferAttribute(index, 1));
+    this.eco = new Float32Array(this.ecology ? pos.length / 3 * 4 : 0);
+    this.sampleEco(g, 0, pos.length / 3);
     this.writeNormals(g);
     this.shade = new Float32Array(W.G.length);
     this.soil = new Float32Array(W.G.length);
@@ -341,9 +436,8 @@ export class Terrain {
    * to its ragged underside, and exact steps at a building's pad. Soft plateau edges, banks and river beds are
    * one continuous surface, so they need none.
    */
-  private buildWalls() {
+  private buildWalls([tx0, tz0, tx1, tz1]: TileRect): Pick<Chunk, 'walls' | 'rock' | 'grass'> {
     const W = this.world, pos: number[] = [], normal: number[] = [], color: number[] = [], grassShare: number[] = [], idx: number[] = [];
-    const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       if (!this.hasWall(tx, tz)) continue;
       DIRS.forEach(([dx, dz]) => {
@@ -413,6 +507,7 @@ export class Terrain {
         }
       });
     }
+    if (!idx.length) return { walls: null, rock: new Float32Array(0), grass: new Float32Array(0) };
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
@@ -425,8 +520,7 @@ export class Terrain {
     const n = faceted.attributes.normal as THREE.BufferAttribute;
     const c = faceted.attributes.color as THREE.BufferAttribute;
     const shares = faceted.attributes.grassShare as THREE.BufferAttribute;
-    this.wallRock = new Float32Array(c.count * 3);
-    this.wallGrass = new Float32Array(c.count);
+    const wallRock = new Float32Array(c.count * 3), wallGrass = new Float32Array(c.count);
     for (let i = 0; i < p.count; i += 3) {
       const along = Math.abs(n.getX(i)) > Math.abs(n.getZ(i))
         ? (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3
@@ -435,16 +529,17 @@ export class Terrain {
       const shade = rockShade(along, y);
       for (let j = i; j < i + 3; j++) {
         const share = shares.getX(j), k = j * 3;
-        this.wallRock[k] = c.getX(j) * shade * (1 - share);
-        this.wallRock[k + 1] = c.getY(j) * shade * (1 - share);
-        this.wallRock[k + 2] = c.getZ(j) * shade * (1 - share);
-        this.wallGrass[j] = shade * share;
+        wallRock[k] = c.getX(j) * shade * (1 - share);
+        wallRock[k + 1] = c.getY(j) * shade * (1 - share);
+        wallRock[k + 2] = c.getZ(j) * shade * (1 - share);
+        wallGrass[j] = shade * share;
       }
     }
     faceted.deleteAttribute('grassShare');
-    this.recolorWalls(new THREE.Color(this.ground), faceted);
     const m = new THREE.Mesh(faceted, cliffMat);
     m.receiveShadow = true; m.castShadow = true;
-    return m;
+    const built = { walls: m, rock: wallRock, grass: wallGrass };
+    this.recolorWalls(new THREE.Color(this.ground), built);
+    return built;
   }
 }

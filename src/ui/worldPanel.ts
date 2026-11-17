@@ -51,6 +51,7 @@ const WORLD = {
     dirtDark: col(T.paths.dirtDark), dirtMid: col(T.paths.dirtMid), dirtLight: col(T.paths.dirtLight),
     pebbles: [T.paths.pebbles, 0, 3, 0.1], grassClumps: [T.paths.grassClumps, 0, 2, 0.1],
   },
+  ecology: { _collapsed: true, tint: [T.ecology.tint, 0, 2, 0.05], variety: [T.ecology.variety, 0, 2, 0.05] },
   bridges: { _collapsed: true, maxSpan: [T.bridges.maxSpan, 1.5, 6, 0.25], arch: [T.bridges.arch, 0, 2, 0.05] },
   rendering: { _collapsed: true, pixelsPerTile: { type: 'select' as const, options: ['16', '32'], default: String(PPU) } },
 };

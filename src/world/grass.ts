@@ -3,14 +3,22 @@ import * as THREE from 'three';
 import { hash3, makeRng, SPRITE, SPRITE_COUNT, toonMat } from '../render/shared';
 import { atlas, CELLS } from '../render/textures';
 import { LANDING, LANDING_APRON, bankMouths, landingApronWidth, landingCoords } from './bridges';
-import { DIRS, HALF, N, Surface, World } from './world';
+import { ecologyVariety, type Conditions, type Ecology } from './ecology';
+import { DIRS, HALF, N, Surface, vnoise, World } from './world';
 
-interface Tuft { x: number; z: number; tall: boolean; v: number; sway: number; cell: [number, number, number, number]; reed?: boolean }
+/** How a sprite takes its colour: grass tinted by the ground (plain, lush, dry or mossy), reeds, or its own colours. */
+type Mode = 'blade' | 'lush' | 'dry' | 'moss' | 'reed' | 'own';
+interface Tuft { x: number; z: number; tall: boolean; v: number; sway: number; cell: [number, number, number, number]; reed?: boolean; mode?: Mode }
 export interface GrassParams { perTile: number; tallShare: number; bladeTone: number; }
 export const DEFAULT_GRASS: GrassParams = { perTile: 3, tallShare: 0.35, bladeTone: 0.88 };
 /** Winter reeds, dried out. */
 const STRAW = new THREE.Color('#b59d68');
+/** Tints toward which dry grass and moss lean, from the season's ground colour. */
+const DRY = new THREE.Color('#c4b273'), MOSS = new THREE.Color('#58763f');
+/** Damp ground grows a deeper, cooler green. */
+const LUSH = new THREE.Color(0.84, 0.96, 0.86);
 const MAX_PER_TILE = 40;
+const pickCell = <T>(cells: readonly T[], r: number) => cells[Math.min(cells.length - 1, Math.floor(r * cells.length))];
 /** Grass tufts along each tile edge where the ground drops to a lower level. */
 const FRINGE_PER_EDGE = Math.round(4 * SPRITE_COUNT);
 const CHUNK = 12;
@@ -33,6 +41,10 @@ export class Grass {
   get count() { return this.tuftCount; }
   /** Tiles where no tufts grow (under buildings). */
   blocked?: (tx: number, tz: number) => boolean;
+  /** Growing conditions; without them every tuft is plain grass. */
+  ecology?: Ecology;
+  /** Wildflowers are out (spring and summer). */
+  private flowering = true;
 
   constructor(private world: World, private parent: THREE.Object3D, private ground: string) {}
 
@@ -133,8 +145,10 @@ export class Grass {
       const tall = rand() < this.params.tallShare && !W.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
       if (inEntrance(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
           (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
-      out.push({ x, z, tall, v, sway: tall ? 1.4 : 1, cell: tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)] });
+      out.push({ x, z, tall, v, sway: tall ? 1.4 : 1, cell: tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
+        mode: this.bladeMode(x, z, hash3(tx, tz, k, 62)) });
     }
+    if (this.ecology && !this.buried) this.growCover(tx, tz, out, (x, z) => inEntrance(x, z));
     // A fringe of grass along the lip where this tile drops to a lower level, so the top edge of a rise reads
     // as a ragged line. Its own hashes, so the tufts above never shift.
     const lowered = DIRS.some(([dx, dz]) => W.hasLand(tx + dx, tz + dz) && W.level(tx + dx, tz + dz) < W.level(tx, tz));
@@ -173,6 +187,56 @@ export class Grass {
     return out;
   }
 
+  /** Plain grass leans lush where it's damp and dry where it's exposed. */
+  private bladeMode(x: number, z: number, r: number): Mode {
+    if (!this.ecology) return 'blade';
+    const c = this.ecology.sample(x, z, this.conditions), variety = ecologyVariety();
+    if (c.exposure * variety > 0.35 + r * 0.4) return 'dry';
+    if (c.moisture * variety > 0.3 + r * 0.4) return 'lush';
+    return 'blade';
+  }
+  private conditions: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
+
+  /**
+   * Ground cover chosen by growing conditions, on top of the tufts: tall lush grass, ferns and reeds' companions
+   * where it's damp; ferns, moss and mushrooms in shade; clover and wildflower patches in open sun; dry grass and
+   * seed heads where it's exposed; pebbles where feet wear the grass thin. Its own random stream per tile.
+   */
+  private growCover(tx: number, tz: number, out: Tuft[], inEntrance: (x: number, z: number) => boolean) {
+    const W = this.world, eco = this.ecology!, variety = ecologyVariety(), c = this.conditions;
+    if (!variety) return;
+    const rand = makeRng(5003 + (tz * N + tx) * 131);
+    eco.sample(tx - HALF + 0.5, tz - HALF + 0.5, c);
+    // Flower and clover meadows gather in broad patches rather than spreading evenly.
+    const meadow = vnoise((tx + 0.5) * 0.28, (tz + 0.5) * 0.28, 701);
+    const patch = meadow > 0.6 ? 1 : meadow > 0.5 ? 0.3 : 0.04;
+    const cover = 1.5 * c.moisture + 1.6 * c.shade + 1.0 * c.exposure + 0.8 * c.wear + 1.8 * patch * (1 - c.shade) * (1 - c.wear);
+    const n = Math.min(MAX_PER_TILE, Math.round(variety * SPRITE_COUNT * cover + rand()));
+    for (let k = 0; k < n; k++) {
+      const x = tx - HALF + 0.05 + rand() * 0.9, z = tz - HALF + 0.05 + rand() * 0.9, v = rand(), pick = rand(), choose = rand();
+      if (inEntrance(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE) continue;
+      eco.sample(x, z, c);
+      const sun = 1 - c.shade, open = sun * (1 - c.wear) * (1 - 0.6 * c.moisture);
+      const flowers = this.flowering ? 1 : 0;
+      const weights: [number, () => Tuft][] = [
+        [1.2 * c.moisture, () => ({ x, z, tall: true, v, sway: 1.4, mode: 'lush', cell: pickCell(CELLS.tall, pick) })],
+        [1.4 * c.shade * (0.4 + 0.6 * c.moisture), () => ({ x, z, tall: true, v, sway: 1.1, mode: 'lush', cell: pickCell(CELLS.ferns, pick) })],
+        [1.1 * c.shade + 0.3 * c.moisture, () => ({ x, z, tall: false, v, sway: 0, mode: 'moss', cell: pickCell(CELLS.moss, pick) })],
+        [0.22 * c.shade, () => ({ x, z, tall: false, v, sway: 0, mode: 'own', cell: pickCell(CELLS.mushrooms, pick) })],
+        [0.9 * open * patch, () => ({ x, z, tall: false, v, sway: 0.6, mode: 'own', cell: pickCell(CELLS.clover, pick) })],
+        [0.9 * flowers * open * patch, () => ({ x, z, tall: false, v, sway: 1, mode: 'own', cell: pickCell(CELLS.wildflowers, pick) })],
+        [0.4 * flowers * sun * (0.3 + c.moisture) * patch, () => ({ x, z, tall: true, v, sway: 1.2, mode: 'own', cell: pickCell(CELLS.tallFlowers, pick) })],
+        [1.2 * c.exposure, () => ({ x, z, tall: false, v, sway: 0.8, mode: 'dry', cell: pickCell(CELLS.dry, pick) })],
+        [0.7 * c.exposure * (1 - c.wear), () => ({ x, z, tall: true, v, sway: 1.4, mode: 'dry', cell: pickCell(CELLS.seedHeads, pick) })],
+        [1.0 * c.wear + 0.3 * c.exposure, () => ({ x, z, tall: false, v, sway: 0, mode: 'own', cell: pickCell(CELLS.pebbles, pick) })],
+      ];
+      const total = weights.reduce((sum, [w]) => sum + w, 0);
+      if (total < 0.05) continue;
+      let at = choose * total;
+      for (const [w, make] of weights) { if ((at -= w) <= 0) { out.push(make()); break; } }
+    }
+  }
+
   /** The ground moved inside `area` ([x0, z0, x1, z1]): slide the tufts there onto it (no rebuild). */
   reseat(area: readonly [number, number, number, number]) {
     for (const mesh of this.meshes) {
@@ -194,10 +258,10 @@ export class Grass {
    * Tufts are a shade of the ground. Under snow most are buried (the tufts are rebuilt once the snow
    * settles); the few left keep the meadow's green. Reeds dry to straw.
    */
-  recolor(ground: string, snow = this.snow) {
-    const wasBuried = this.buried;
-    this.ground = ground; this.snow = snow;
-    if (this.buried !== wasBuried) { this.build(); return; }
+  recolor(ground: string, snow = this.snow, flowering = this.flowering) {
+    const wasBuried = this.buried, wasFlowering = this.flowering;
+    this.ground = ground; this.snow = snow; this.flowering = flowering;
+    if (this.buried !== wasBuried || this.flowering !== wasFlowering) { this.build(); return; }
     for (let i = 0; i < this.meshes.length; i++) this.recolorChunk(i);
   }
 
@@ -207,7 +271,14 @@ export class Grass {
     const g = new THREE.Color(this.ground), reed = new THREE.Color(this.ground).lerp(STRAW, this.snow);
     const col = mesh.geometry.attributes.color as THREE.BufferAttribute, a = col.array as Float32Array, c = new THREE.Color();
     this.quads[i].forEach((m, k) => {
-      c.copy(m.reed ? reed : g).multiplyScalar(this.params.bladeTone + m.v * 0.12 + (m.v > 0.85 ? 0.3 : 0));
+      const tone = this.params.bladeTone + m.v * 0.12 + (m.v > 0.85 ? 0.3 : 0);
+      switch (m.mode) {
+        case 'own': c.setScalar(0.9 + m.v * 0.12); break;
+        case 'lush': c.copy(g).multiply(LUSH).multiplyScalar(tone); break;
+        case 'dry': c.copy(g).lerp(DRY, 0.55).multiplyScalar(tone); break;
+        case 'moss': c.copy(g).lerp(MOSS, 0.5).multiplyScalar(tone * 0.92); break;
+        default: c.copy(m.reed ? reed : g).multiplyScalar(tone);
+      }
       for (let v = k * 4; v < k * 4 + 4; v++) { a[v * 3] = c.r; a[v * 3 + 1] = c.g; a[v * 3 + 2] = c.b; }
     });
     col.needsUpdate = true;

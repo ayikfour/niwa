@@ -23,6 +23,7 @@ import { markTiles, tileRegions, type TileRect } from './world/regions';
 import { Features, lanternPaper } from './world/features';
 import { Water } from './world/water';
 import { Grass } from './world/grass';
+import { Ecology, canopiesOf, type Canopy } from './world/ecology';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
 import { Clock, skyAt, type Sky } from './world/sky';
 import { Ambient } from './world/ambient';
@@ -80,6 +81,28 @@ const water = new Water(world), features = new Features(world, true), ambient = 
 scene.add(water.group, features.group, ambient.group);
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
+// Growing conditions (moisture, shade, exposure, wear) tint the ground and choose what grows on it.
+const ecology = new Ecology(world);
+const crownsOf = () => canopiesOf(objects.records, (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
+const crownKey = (list: readonly Canopy[]) => list.map((c) => `${c.x.toFixed(2)},${c.z.toFixed(2)},${c.r.toFixed(2)}`).sort().join(';');
+let crowns = '';
+/** Take the trees' crowns as they are now; returns the tiles whose shade changed (all of them on the first call). */
+function updateCrowns() {
+  const list = crownsOf(), key = crownKey(list);
+  if (key === crowns) return [];
+  const before = new Set(crowns ? crowns.split(';') : []), after = new Set(key ? key.split(';') : []);
+  crowns = key;
+  ecology.setCanopies(list);
+  const mask = new Uint8Array(N * N);
+  for (const k of [...before].filter((c) => !after.has(c)).concat([...after].filter((c) => !before.has(c)))) {
+    const [x, z, r] = k.split(',').map(Number), reach = r * 1.2;
+    markTiles(mask, [Math.floor(x - reach + HALF), Math.floor(z - reach + HALF), Math.floor(x + reach + HALF), Math.floor(z + reach + HALF)]);
+  }
+  return tileRegions(mask);
+}
+updateCrowns();
+ecology.refresh();
+terrain.ecology = ecology; grass.ecology = ecology;
 terrain.build(cur.ground);
 objects.reposition();
 grass.build();
@@ -96,6 +119,9 @@ function refreshWorld() {
   worldDirty = false; grassDirty = false; waterTiles = -1;
   world.solveWater();
   terrain.build(cur.ground);
+  updateCrowns();
+  ecology.refresh();
+  terrain.retint();
   water.build();
   features.build();
   grass.build();
@@ -118,8 +144,6 @@ const waterIn = (r: TileRect) => { for (let z = r[1]; z <= r[3]; z++) for (let x
 function refreshEdits() {
   worldDirty = false;
   const was = drawn, now = landState();
-  // Adding or removing terrain changes the mesh index buffer and creates new island walls.
-  if (was.land.some((v, i) => v !== now.land[i])) { refreshWorld(); return; }
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
   let fenceChanged = false, bridgeChanged = false, pinned = false, onlyPinned = true;
   const banks = new Uint8Array(N * N), outlines = new Uint8Array(N * N), repaint = new Uint8Array(N * N);
@@ -128,9 +152,12 @@ function refreshEdits() {
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
     const leveled = was.h[t] !== now.h[t], surfaced = was.surf[t] !== now.surf[t], padChanged = was.pinned[t] !== now.pinned[t];
-    if (leveled || surfaced || padChanged) {
+    // Land added or removed moves the island outline, whose displacement reaches about two tiles around it.
+    const landed = was.land[t] !== now.land[t];
+    if (landed) markTiles(outlines, [x, z, x, z], 3);
+    if (leveled || surfaced || padChanged || landed) {
       land = mark(land, x, z);
-      if (leveled || surfaced) onlyPinned = false;
+      if (leveled || surfaced || landed) onlyPinned = false;
       if (pathy(was.surf[t]) || pathy(now.surf[t])) paths = mark(paths, x, z);
       pinned ||= padChanged;
     }
@@ -169,7 +196,12 @@ function refreshEdits() {
     const repaints = pathRepaints();
     if (fenceChanged || repaints.length) features.build(repaints);
     else if (bridgeChanged) features.rebuildBridges();
-    if (deco) { grass.rebuild(grow(deco, 1)); snowDirty = true; }
+    if (deco) {
+      // A building pad or fence came or went: the wear around it changes too.
+      const area = grow(deco, 2);
+      ecology.refresh([area]); terrain.retint([area]);
+      grass.rebuild(area); snowDirty = true;
+    }
     return;
   }
 
@@ -190,7 +222,14 @@ function refreshEdits() {
   for (const area of [...groundAreas, ...tileRegions(banks), ...(wet ? tileRegions(wet) : [])]) markTiles(updated, area, 1);
   for (let i = 0; i < updated.length; i++) updated[i] ||= outlines[i];
   const updatedAreas = tileRegions(updated);
+  // Moisture is felt about two tiles from water and wear beside paths and pads: refresh the conditions that far out.
+  const ecoTiles = updated.slice();
+  for (const area of updatedAreas) markTiles(ecoTiles, area, 2);
+  if (deco) markTiles(ecoTiles, deco, 2);
+  const ecoAreas = tileRegions(ecoTiles);
+  ecology.refresh(ecoAreas);
   terrain.updateHeights(updatedAreas, outlines, pinned);
+  terrain.retint(ecoAreas);
   if (wet) water.build(updatedAreas);
   // Only repaint the path image where links or surfaces changed. Rebuild its mesh
   // when any path, stairs or fence could have moved with the ground.
@@ -202,6 +241,7 @@ function refreshEdits() {
 
   const grassTiles = updated.slice();
   for (const area of updatedAreas) markTiles(grassTiles, area, 1);
+  for (let i = 0; i < grassTiles.length; i++) grassTiles[i] ||= ecoTiles[i];
   if (deco) markTiles(grassTiles, deco, 1);
   grass.rebuildAreas(tileRegions(grassTiles));
   for (const area of updatedAreas) objects.reposition(worldBox(area));
@@ -239,7 +279,13 @@ const syncToolbar = () => {
     tools.selected ? ITEMS[tools.selected.item].label : tools.selectedBridge ? 'Bridge' : null);
   renderer.domElement.classList.toggle('tool', tools.tool !== null);
 };
-tools.onChange = syncToolbar; history.onChange = () => { syncToolbar(); scheduleSave(); snowDirty = true; }; syncToolbar();
+/** Trees were placed, moved or removed: refresh the shade under their crowns, then the ground and grass there. */
+function refreshShade() {
+  const areas = updateCrowns();
+  if (!areas.length) return;
+  ecology.refresh(areas); terrain.retint(areas); grass.rebuildAreas(areas);
+}
+tools.onChange = syncToolbar; history.onChange = () => { syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); }; syncToolbar();
 
 // ---------- autosave ----------
 let saveTimer = 0;
@@ -291,7 +337,7 @@ let letChange = saved?.meta.letChange ?? false;
 if (saved) Object.assign(clock, { hour: saved.meta.hour, day: saved.meta.day, speed: saved.meta.speed, playing: saved.meta.playing });
 /** Paint the land and everything on it in a season (or a blend of two). */
 function applySeason(S: Season) {
-  terrain.recolor(S.ground); grass.recolor(S.ground, S.snow); objects.setSeason(S); tools.setSeason(S);
+  terrain.recolor(S.ground); grass.recolor(S.ground, S.snow, S.flowers); objects.setSeason(S); tools.setSeason(S);
   U.uIce.value = S.ice; U.uSnow.value = S.snow;
   setAccent(S);
 }
@@ -327,7 +373,8 @@ function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWo
   const g = grass.params;
   if (gp.perTile !== g.perTile || gp.tallShare !== g.tallShare) { Object.assign(g, gp); grass.build(); }
   else if (gp.bladeTone !== g.bladeTone) { g.bladeTone = gp.bladeTone; grass.recolor(cur.ground); }
-  if (groups.has('terrain') || groups.has('water') || groups.has('islandEdge')) refreshWorld(); // plateaus, shores, water and everything on them
+  if (groups.has('terrain') || groups.has('water') || groups.has('islandEdge')) refreshWorld();
+  else if (groups.has('ecology')) { terrain.recolor(cur.ground); grass.build(); } // plateaus, shores, water and everything on them
   else if (groups.has('paths')) features.build(true);
   else if (groups.has('bridges')) features.rebuildBridges();
   if (groups.has('trees')) { objects.rebuild((i) => TREES.has(i)); invalidateThumbs(); }
