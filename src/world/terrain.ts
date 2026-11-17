@@ -1,6 +1,7 @@
 import type { TileRect } from './regions';
 import { TUNE } from '../tune';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, toonMat } from '../render/shared';
 import { CARVE } from './hydro';
 import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
@@ -11,12 +12,17 @@ const SUB = K2;
 const CURVE = 0.12, STEEP = 0.08;
 /** Form light on the ground (see uFormDir): how much slopes facing toward / away from the sun shift. */
 const FORM = 0.45;
+/** Directions sampled for the shade at the foot of a rise. */
+const FOOT_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]] as const;
 /** River bed (where the carve is deep) and the sandy band along the shore. */
 const BED = new THREE.Color(), SAND = new THREE.Color(); // set from TUNE.water on each recolour
 const SOIL = new THREE.Color('#84725b');
 const ROCK_TOP = new THREE.Color('#b5b4a4'), ROCK_MID = new THREE.Color('#787a72');
 const ROCK_BOTTOM = new THREE.Color('#2b3549'), ROCK_PAD = new THREE.Color('#826e58');
 const cliffMat = toonMat({ vertexColors: true, side: THREE.DoubleSide });
+const screeMat = toonMat({ vertexColors: true, flat: true });
+/** Cliffs at least this many levels high shed a few loose rocks at their foot. */
+const SCREE_MIN = 2;
 
 /** Ground-colour variation, banded so the toon shading turns it into soft patches (from the lab). */
 const groundFactor = (x: number, z: number) => {
@@ -52,6 +58,7 @@ export class Terrain {
   readonly group = new THREE.Group();
   private top!: THREE.Mesh;
   private walls!: THREE.Mesh;
+  private scree: THREE.Mesh | null = null;
   private factor: number[] = [];
   private edgeRock: number[] = [];
   private tileOf: number[] = [];
@@ -77,6 +84,7 @@ export class Terrain {
     this.top = this.buildTop();
     this.walls = this.buildWalls();
     this.group.add(this.top, this.walls);
+    this.rebuildScree();
     this.recolor(ground);
   }
 
@@ -89,6 +97,9 @@ export class Terrain {
     for (let i = from; i < (to < 0 ? col.count : to); i++) {
       const si = this.sampleOf[i], m = W.wmask[si];
       c.copy(g).multiplyScalar(this.factor[i] * this.shade[si]);
+      // Higher ground a little lighter and warmer, sunken ground darker and cooler, by the smooth height so slopes blend.
+      const lift = TUNE.terrain.heightTint * Math.max(-3, Math.min(5, W.G[si] / LH));
+      c.setRGB(c.r * (1 + lift * 1.15), c.g * (1 + lift), c.b * (1 + lift * 0.5));
       // Interior level changes expose earth. The rocky island shell uses its own wall texture.
       c.lerp(SOIL, this.soil[si]);
       const edge = this.edgeRock[i];
@@ -129,7 +140,14 @@ export class Terrain {
     const slope = Math.hypot(h(1, 0) - h(-1, 0), h(0, 1) - h(0, -1)) / e;
     this.soil[si] = Math.min(1, Math.max(0, (slope - 0.65) / 1.0));
     const t = Math.min(1, Math.max(0, (slope - 0.25) / 0.75));
-    return 1 - CURVE * Math.max(-1, Math.min(1, lap / 1.5)) - STEEP * t * t * (3 - 2 * t);
+    // The foot of a rise sits in its shade: compare against the highest ground within about three quarters of a tile.
+    let rise = 0;
+    for (const r of [2, 4, 6]) {
+      const falloff = 1 - r / 8;
+      for (const [dx, dz] of FOOT_DIRS) rise = Math.max(rise, (h(Math.round(dx * r), Math.round(dz * r)) - c) * falloff);
+    }
+    const foot = TUNE.terrain.footShadow * Math.min(1, Math.max(0, (rise - 0.15) / LH));
+    return (1 - CURVE * Math.max(-1, Math.min(1, lap / 1.5)) - STEEP * t * t * (3 - 2 * t)) * (1 - foot);
   }
 
   private updateShade(gx0: number, gz0: number, gx1: number, gz1: number) {
@@ -177,6 +195,54 @@ export class Terrain {
       this.walls = this.buildWalls();
       this.group.add(this.walls);
     }
+    this.rebuildScree();
+  }
+
+  /** Loose rocks at the foot of tall interior cliffs. Cheap enough to redo for the whole island after any edit. */
+  private rebuildScree() {
+    if (this.scree) { this.group.remove(this.scree); this.scree.geometry.dispose(); this.scree = null; }
+    const W = this.world, parts: THREE.BufferGeometry[] = [], tint = new THREE.Color();
+    const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
+    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
+      if (!W.hasLand(tx, tz) || W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPath(tx, tz) ||
+          W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz)) continue;
+      DIRS.forEach(([dx, dz], d) => {
+        const drop = W.hasLand(tx + dx, tz + dz) ? W.level(tx + dx, tz + dz) - W.level(tx, tz) : 0;
+        if (drop < SCREE_MIN) return;
+        const count = Math.min(4, drop - 1 + Math.floor(hash3(tx, tz, d, 301) * 2));
+        for (let k = 0; k < count; k++) {
+          const r = (salt: number) => hash3(tx, tz, d * 8 + k, salt);
+          // From a point on the shared edge, walk away from the cliff to where its face meets this tile's ground.
+          const t = 0.12 + 0.76 * r(302) - 0.5;
+          const ex = tx - HALF + 0.5 + dx * 0.5 + Math.abs(dz) * t, ez = tz - HALF + 0.5 + dz * 0.5 + Math.abs(dx) * t;
+          let x = ex, z = ez, found = false;
+          for (let step = 0; step <= 0.75 && !found; step += 1 / 16) {
+            x = ex - dx * step; z = ez - dz * step;
+            found = W.groundAt(x, z) < W.topY(tx, tz) + W.hillAt(x, z) + 0.06;
+          }
+          if (!found) continue;
+          const out = 0.03 + 0.12 * r(303);
+          x -= dx * out; z -= dz * out;
+          const [fx, fz] = W.tileAt(x, z);
+          if (!W.hasLand(fx, fz) || W.isPath(fx, fz) || W.wetAt(x, z) > 0.2) continue;
+          const size = (0.055 + 0.075 * r(304)) * (drop >= 3 ? 1.25 : 1);
+          const g = new THREE.IcosahedronGeometry(1, 0);
+          g.scale(size, size * (0.55 + 0.25 * r(305)), size * (0.8 + 0.3 * r(306)));
+          g.rotateY(r(307) * Math.PI * 2);
+          g.translate(x, W.groundAt(x, z) + size * 0.2, z);
+          tint.copy(ROCK_MID).lerp(ROCK_TOP, r(308) * 0.6).multiplyScalar(0.9 + 0.2 * r(309));
+          const colors = new Float32Array(g.attributes.position.count * 3);
+          for (let i = 0; i < colors.length; i += 3) { colors[i] = tint.r; colors[i + 1] = tint.g; colors[i + 2] = tint.b; }
+          g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+          parts.push(g);
+        }
+      });
+    }
+    if (!parts.length) return;
+    this.scree = new THREE.Mesh(mergeGeometries(parts), screeMat);
+    parts.forEach(g => g.dispose());
+    this.scree.castShadow = this.scree.receiveShadow = true;
+    this.group.add(this.scree);
   }
 
   /** Could a wall stand on one of this tile's edges? Only at the island rim and around a building's exact pad. */
@@ -265,7 +331,7 @@ export class Terrain {
       new THREE.Vector3(tx0 - HALF - 0.6, MIN_LEVEL * LH - CARVE + HILL_MIN, tz0 - HALF - 0.6),
       new THREE.Vector3(tx1 + 1 - HALF + 0.6, MAX_LEVEL * LH + HILL_MAX, tz1 + 1 - HALF + 0.6));
     g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
-    const m = new THREE.Mesh(g, toonMat({ vertexColors: true, ground: true, form: FORM, gridTiles: this.showGrid ? N : 0 }));
+    const m = new THREE.Mesh(g, toonMat({ vertexColors: true, ground: true, form: FORM, gridTiles: this.showGrid ? N : 0, strata: LH }));
     m.receiveShadow = true; m.castShadow = true;
     return m;
   }

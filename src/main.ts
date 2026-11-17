@@ -322,6 +322,7 @@ const FOG_DAY = srgb('#aab9c6'), FOG_NIGHT = srgb('#455269');
 // ---------- nature, world & building tuning ----------
 const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', 'lantern', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || id.startsWith('house'))]);
 function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWorldPanels>[0]>) {
+  U.uStrata.value = TUNE.terrain.strata;
   if (groups.has('wind')) { U.uTreeSway.value = TUNE.wind.treeSway; U.uGrassSway.value = TUNE.wind.grassSway; }
   const g = grass.params;
   if (gp.perTile !== g.perTile || gp.tallShare !== g.tallShare) { Object.assign(g, gp); grass.build(); }

@@ -31,7 +31,7 @@ const CONFIG = {
   edges: {
     _collapsed: true,
     edges: L.edges, edgeThreshold: [L.edgeThreshold, 0.05, 2, 0.01], rim: [L.rim, 0, 0.6, 0.01], rimColor: col(L.rimColor),
-    outline: [L.outline, 0, 1, 0.01], outlineColor: col(L.outlineColor),
+    outline: [L.outline, 0, 1, 0.01], topOutline: [L.topOutline, 0, 1, 0.01], outlineColor: col(L.outlineColor),
   },
   atmosphere: {
     _collapsed: true,

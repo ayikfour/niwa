@@ -11,6 +11,8 @@ export const DEFAULT_GRASS: GrassParams = { perTile: 3, tallShare: 0.35, bladeTo
 /** Winter reeds, dried out. */
 const STRAW = new THREE.Color('#b59d68');
 const MAX_PER_TILE = 40;
+/** Grass tufts along each tile edge where the ground drops to a lower level. */
+const FRINGE_PER_EDGE = Math.round(4 * SPRITE_COUNT);
 const CHUNK = 12;
 const CHUNKS = Math.ceil(N / CHUNK);
 /** Steeper than this (rise per unit) is a cliff face: bare rock, no tufts. */
@@ -133,6 +135,30 @@ export class Grass {
           (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
       out.push({ x, z, tall, v, sway: tall ? 1.4 : 1, cell: tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)] });
     }
+    // A fringe of grass along the lip where this tile drops to a lower level, so the top edge of a rise reads
+    // as a ragged line. Its own hashes, so the tufts above never shift.
+    const lowered = DIRS.some(([dx, dz]) => W.hasLand(tx + dx, tz + dz) && W.level(tx + dx, tz + dz) < W.level(tx, tz));
+    if (lowered && !W.isWater(tx, tz)) DIRS.forEach(([dx, dz], d) => {
+      if (!W.hasLand(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) >= W.level(tx, tz)) return;
+      for (let k = 0; k < FRINGE_PER_EDGE; k++) {
+        const r = (salt: number) => hash3(tx, tz, d * 16 + k, salt);
+        if (this.buried && r(71) > 0.3) continue;
+        const t = (k + 0.15 + r(72) * 0.7) / FRINGE_PER_EDGE - 0.5;
+        const cx = tx - HALF + 0.5 + Math.abs(dz) * t, cz = tz - HALF + 0.5 + Math.abs(dx) * t;
+        // Walk toward the drop; the lip is the last point still at this tile's top.
+        let lip = -1;
+        for (let step = 0.2; step <= 0.66; step += 1 / 32) {
+          const x = cx + dx * step, z = cz + dz * step;
+          if (W.groundAt(x, z) < W.topY(tx, tz) + W.hillAt(x, z) - 0.05) break;
+          lip = step;
+        }
+        if (lip < 0) continue;
+        const x = cx + dx * (lip + 0.015), z = cz + dz * (lip + 0.015);
+        if (inEntrance(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3) continue;
+        const tall = r(73) < this.params.tallShare * 0.6 && !W.hasFence(tx, tz), cells = tall ? CELLS.tall : CELLS.tufts;
+        out.push({ x, z, tall, v: r(74), sway: tall ? 1.4 : 1, cell: cells[Math.floor(r(75) * cells.length)] });
+      }
+    });
     // reeds along river banks and pond shores
     DIRS.forEach(([dx, dz], d) => {
       if (!W.isWater(tx + dx, tz + dz)) return;

@@ -8,6 +8,8 @@ export interface Look {
   shadowBand: number; halfBand: number; highlightBand: number; halfMix: number;
   shadowColor: string; highlightColor: string; highlightBoost: number; dither: number;
   edges: boolean; edgeThreshold: number; rim: number; rimColor: string; outline: number; outlineColor: string;
+  /** Outline along top silhouettes too (a plateau's far edge, a roof against the ground behind it), 0 = off. */
+  topOutline: number;
   shafts: number; shaftAngle: number; shaftWidth: number; shaftSpeed: number;
   clouds: number; cloudScale: number; cloudSpeed: number;
   exposure: number; saturation: number; contrast: number; gain: string; lift: string; posterize: number; background: string;
@@ -26,7 +28,7 @@ export const DEFAULT_LOOK: Look = {
   sunAzimuth: 120, sunElevation: 55, sunIntensity: 1.25, ambient: 0.42, shadows: true, shadowSoftness: 22,
   shadowBand: 0.72, halfBand: 1.10, highlightBand: 1.60, halfMix: 0.55,
   shadowColor: '#8ea3c6', highlightColor: '#fff3cc', highlightBoost: 1.18, dither: 0.22,
-  edges: true, edgeThreshold: 0.35, rim: 0, rimColor: '#ffffe6', outline: 0.8, outlineColor: '#6f7590',
+  edges: true, edgeThreshold: 0.35, rim: 0, rimColor: '#ffffe6', outline: 0.8, outlineColor: '#6f7590', topOutline: 0.6,
   shafts: 0.15, shaftAngle: 62, shaftWidth: 26, shaftSpeed: 0.25,
   clouds: 0.3, cloudScale: 0.12, cloudSpeed: 0.35,
   exposure: 0.94, saturation: 0.9, contrast: 1.04, gain: '#fffbea', lift: '#06090a', posterize: 0, background: '#15191a',
@@ -47,7 +49,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       tColor: { value: rt.texture }, tDepth: { value: rt.depthTexture }, uRes: { value: new THREE.Vector2() }, uScreen: { value: new THREE.Vector2() },
       uOffset: { value: new THREE.Vector2() }, uScale: { value: 4 }, uDpr: { value: 1 }, uTime: U.uTime,
       uEdges: { value: 1 }, uEdge: { value: 0.35 / 300 }, uRim: { value: 0.15 }, uRimColor: { value: new THREE.Vector3(1, 1, 0.9) },
-      uOutline: { value: 1 }, uOutlineColor: { value: new THREE.Vector3(0.66, 0.68, 0.76) },
+      uOutline: { value: 1 }, uTopOutline: { value: 0.6 }, uOutlineColor: { value: new THREE.Vector3(0.66, 0.68, 0.76) },
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
       uExposure: { value: 1 }, uSat: { value: 1 }, uContrast: { value: 1 }, uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
       uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() }, uBgAlpha: { value: 1 },
@@ -59,7 +61,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
     fragmentShader: `${NOISE}
       uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 uRes; uniform vec2 uScreen; uniform vec2 uOffset;
       uniform float uScale; uniform float uDpr; uniform float uTime;
-      uniform float uEdges; uniform float uEdge; uniform float uRim; uniform vec3 uRimColor; uniform float uOutline; uniform vec3 uOutlineColor;
+      uniform float uEdges; uniform float uEdge; uniform float uRim; uniform vec3 uRimColor; uniform float uOutline; uniform float uTopOutline; uniform vec3 uOutlineColor;
       uniform float uShafts; uniform vec2 uShaftDir; uniform float uShaftWidth; uniform float uShaftSpeed;
       uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg; uniform float uBgAlpha;
       uniform float uFogOn; uniform float uFogY; uniform mat4 uFogInvVP; uniform vec3 uFogColor;
@@ -103,7 +105,8 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
         if (uEdges > 0.5) {
           float d = D(px);
           float dUp = D(px + vec2(0.0, 1.0)), dDn = D(px - vec2(0.0, 1.0)), dL = D(px - vec2(1.0, 0.0)), dR = D(px + vec2(1.0, 0.0));
-          if (dUp - d > uEdge) c = c * (1.0 + uRim * uRimColor) + uRim * 0.15;
+          // A surface farther away just above: a top silhouette, like a plateau's far edge against the land behind.
+          if (dUp - d > uEdge) c = (c * (1.0 + uRim * uRimColor) + uRim * 0.15) * mix(vec3(1.0), uOutlineColor, uTopOutline);
           else if (max(max(dDn, dL), dR) - d > uEdge) c *= mix(vec3(1.0), uOutlineColor, uOutline);
         }
         if (uShafts > 0.0) {
@@ -184,7 +187,7 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   U.uWaterDeep.value.copy(lin(P.waterDeep)); U.uWaterMid.value.copy(lin(P.waterMid)); U.uWaterShallow.value.copy(lin(P.waterShallow)); U.uFoamColor.value.copy(lin(P.foamColor));
   U.uShoreBands.value.set(P.shoreBand1, P.shoreBand2); U.uRipples.value = P.ripples; U.uFoam.value = P.foam; U.uFlowSpeed.value = P.flowSpeed;
   u.uEdges.value = P.edges ? 1 : 0; u.uEdge.value = P.edgeThreshold / 300; u.uRim.value = P.rim; u.uRimColor.value.copy(srgb(P.rimColor));
-  u.uOutline.value = P.outline; u.uOutlineColor.value.copy(srgb(P.outlineColor));
+  u.uOutline.value = P.outline; u.uTopOutline.value = P.topOutline ?? DEFAULT_LOOK.topOutline; u.uOutlineColor.value.copy(srgb(P.outlineColor));
   const sa = THREE.MathUtils.degToRad(P.shaftAngle);
   u.uShafts.value = P.shafts; u.uShaftDir.value.set(Math.cos(sa), Math.sin(sa)); u.uShaftWidth.value = P.shaftWidth; u.uShaftSpeed.value = P.shaftSpeed;
   u.uExposure.value = P.exposure; u.uSat.value = P.saturation; u.uContrast.value = P.contrast;

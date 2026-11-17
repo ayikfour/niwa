@@ -29,11 +29,12 @@ const WORLD = {
   terrain: {
     edgeWander: [T.terrain.edgeWander, 0, 0.55, 0.01], edgeSoftness: [T.terrain.edgeSoftness, 0.1, 0.45, 0.01],
     faceSlope: [T.terrain.faceSlope, 0.05, 0.5, 0.01], faceRoughness: [T.terrain.faceRoughness, 0, 0.25, 0.01],
+    heightTint: [T.terrain.heightTint, 0, 0.1, 0.005], footShadow: [T.terrain.footShadow, 0, 0.5, 0.01], strata: [T.terrain.strata, 0, 1.5, 0.05],
   },
   islandEdge: {
     _collapsed: true,
     outlineWander: [T.islandEdge.outlineWander, 0, 0.12, 0.01], outlineDetail: [T.islandEdge.outlineDetail, 0, 0.02, 0.005],
-    cornerRound: [T.islandEdge.cornerRound, 0, 0.18, 0.01],
+    cornerRound: [T.islandEdge.cornerRound, 0, 0.18, 0.01], outlineMeander: [T.islandEdge.outlineMeander, 0, 0.3, 0.01],
     shoulderWidth: [T.islandEdge.shoulderWidth, 0, 0.95, 0.01], shoulderDrop: [T.islandEdge.shoulderDrop, 0, 0.45, 0.005],
     lipRelief: [T.islandEdge.lipRelief, 0, 0.35, 0.005],
     exposedWidth: [T.islandEdge.exposedWidth, 0, 0.85, 0.01], exposedAmount: [T.islandEdge.exposedAmount, 0, 1, 0.01],

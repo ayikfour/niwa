@@ -112,7 +112,9 @@ export class World {
       const t = Math.max(0, 1 - distance / reach);
       return t * t * (3 - 2 * t);
     };
+    // A slow meander over several tiles breaks up long straight rims; the faster terms add the small wander.
     const wobble = (along: number, salt: number) =>
+      E.outlineMeander * (vnoise(along * 0.16, salt, 93) - 0.5) * 2 +
       Math.min(0.12, E.outlineWander) * (vnoise(along * 0.54, salt, 91) - 0.5) * 2 +
       Math.min(0.02, E.outlineDetail) * (vnoise(along * 1.35, salt, 92) - 0.5) * 2;
     const vertical = (line: number, row: number) => this.hasLand(line - 1, row) !== this.hasLand(line, row);

@@ -32,11 +32,19 @@ export const TUNE = {
     faceSlope: 0.25,
     /** Bumps on cliff faces (world units). */
     faceRoughness: 0.08,
+    /** Ground lightens per level of height (and darkens when sunken), so raised land stands apart from the land behind. */
+    heightTint: 0.04,
+    /** Darkening on lower ground at the foot of a rise, like the shade a cliff throws on what's below it. */
+    footShadow: 0.2,
+    /** Faint ledge lines on steep faces at every level, so a cliff's height can be counted. */
+    strata: 1,
   },
   islandEdge: {
     /** Wander of the exposed island outline (tiles), distinct from plateau level transitions. */
     outlineWander: 0.12,
     outlineDetail: 0.02,
+    /** Slow meander of long rims over several tiles (tiles). */
+    outlineMeander: 0.16,
     /** Pull exposed grid corners toward the land to soften headlands and notches. */
     cornerRound: 0.18,
     /** How far the dry grass rounds down toward the cliff face. */

@@ -41,6 +41,8 @@ export const MAX_LAMPS = 32;
 // ---------- uniforms shared by every toon material ----------
 export const U = {
   uEditorGrid: { value: 0 },
+  /** Strength of the ledge lines on steep ground at every level (TUNE.terrain.strata). */
+  uStrata: { value: 1 },
   uTime: { value: 0 }, uSway: { value: 0 }, uTreeSway: { value: 1 }, uGrassSway: { value: 1 },
   // weather: how wet the ground is (rain darkens up-facing surfaces)
   uWet: { value: 0 },
@@ -249,9 +251,11 @@ export interface ToonOpts {
   ground?: boolean;
   /** Draw the editor grid from tile-aligned UVs. The value is the number of tiles per side. */
   gridTiles?: number;
+  /** Ground: faint ledge lines across steep faces at every multiple of this height (the level height), 0 = none. */
+  strata?: number;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0 }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0 }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
@@ -289,8 +293,23 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
   outgoingLight *= 1.0 - 0.22 * grid * uEditorGrid;
   #include <opaque_fragment>`);
     }
+    if (strata) {
+      // Steep faces show a thin lit ledge at every level with a shadow line just under it, so a cliff's height
+      // in levels can be counted. World height, so the lines stay crisp however few vertices the face has.
+      const LH = strata.toFixed(4);
+      fs = 'uniform float uStrata;\n' + fs.replace('#include <color_fragment>', `#include <color_fragment>
+  {
+    float steepness = smoothstep(0.35, 0.6, 1.0 - normalize(vWNrm).y);
+    if (steepness > 0.0 && uStrata > 0.0) {
+      float above = fract(vWPos.y / ${LH}) * ${LH};
+      float ledge = 1.0 - smoothstep(0.02, 0.045, above);
+      float under = 1.0 - smoothstep(0.03, 0.07, ${LH} - above);
+      diffuseColor.rgb *= 1.0 + uStrata * steepness * (0.26 * ledge - 0.5 * under);
+    }
+  }`);
+    }
     s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${!!rock}-${!!gridTiles}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${!!rock}-${!!gridTiles}-${strata}`;
   return m;
 }
