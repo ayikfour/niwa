@@ -30,6 +30,8 @@ import { Ambient } from './world/ambient';
 import { SnowMap } from './world/snowMap';
 import { Weather, type WeatherKind } from './world/weather';
 import { Precip } from './world/precip';
+import { ReflectMap, mirroredTrees } from './world/reflectMap';
+import { WaterLife } from './world/waterLife';
 import { glassMat } from './objects/build';
 import { createClockPanel } from './ui/clockPanel';
 import { DEFAULT_LOOK } from './render/post';
@@ -78,7 +80,9 @@ world.updatePlateau(); // objects are placed (and checked against slopes) on the
 loadStarter(objects);
 if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
 const water = new Water(world), features = new Features(world, true), ambient = new Ambient(world);
-scene.add(water.group, features.group, ambient.group);
+// what lives on the water, and the heights its reflections are traced over
+const life = new WaterLife(world), reflectMap = new ReflectMap();
+scene.add(water.group, features.group, ambient.group, life.group);
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
 // Growing conditions (moisture, shade, exposure, wear) tint the ground and choose what grows on it.
@@ -108,6 +112,7 @@ objects.reposition();
 grass.build();
 grassDirty = false;
 ambient.placeFlies();
+refreshWaterLife();
 
 // how deep the snow lies on the ground: rebuilt (only while there's snow) when the land or objects change
 const snowMap = new SnowMap();
@@ -127,8 +132,17 @@ function refreshWorld() {
   grass.build();
   objects.reposition();
   ambient.placeFlies();
+  refreshWaterLife();
   snowDirty = true;
   drawn = landState();
+}
+
+/** Re-read the water, banks and trees for the reflections and the life on the water. */
+function refreshWaterLife() {
+  const trees = mirroredTrees(objects.records, (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
+  reflectMap.build(world, trees);
+  life.build(trees);
+  life.setPosts(features.wetPosts);
 }
 
 // ---------- local refresh after an edit ----------
@@ -141,7 +155,8 @@ const worldBox = (r: TileRect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[
 /** Is there water (painted or derived) on any tile of a block? */
 const waterIn = (r: TileRect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r[0]; x <= r[2]; x++) if (world.isWater(x, z) || world.isPainted(x, z)) return true; return false; };
 
-function refreshEdits() {
+function refreshEdits() { refreshLand(); refreshWaterLife(); }
+function refreshLand() {
   worldDirty = false;
   const was = drawn, now = landState();
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
@@ -339,6 +354,11 @@ if (saved) Object.assign(clock, { hour: saved.meta.hour, day: saved.meta.day, sp
 function applySeason(S: Season) {
   terrain.recolor(S.ground); grass.recolor(S.ground, S.snow, S.flowers); objects.setSeason(S); tools.setSeason(S);
   U.uIce.value = S.ice; U.uSnow.value = S.snow;
+  life.setSeason(S);
+  // what the water mirrors: the season's grass on the banks and its tree colours, all a little darker
+  const rc = (hex: string, out: THREE.Vector3, k: number) => { const c = new THREE.Color(hex); out.set(c.r * k, c.g * k, c.b * k); };
+  rc(S.ground, U.uReflGround.value, 0.62);
+  [S.oak, S.pine, S.maple, S.bush].forEach((hex, i) => rc(hex, U.uReflTrees.value[i], 0.7));
   setAccent(S);
 }
 /** The season's accent (blossom, autumn reds) as flecks on tree canopies. */
@@ -410,7 +430,15 @@ function updateSky(dt: number) {
   U.uLampCount.value = features.lights(U.uLamps.value, objects.lights(U.uLamps.value));
   ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind);
   precip.update(dt, rig.target, weather.rain, weather.snow, weather.wind, rig.k);
+  life.update(dt, weather.wind, weather.rain, rig.k);
+  // the sky in the water: pale by day, greyer under cloud (the time of day tints it like everything else)
+  U.uSkyRefl.value.copy(SKY_CLEAR).lerp(SKY_GREY, oc);
+  // the reflections are traced away from the camera, rising at its elevation
+  rig.renderCam.getWorldDirection(tmpV);
+  const flat = Math.hypot(tmpV.x, tmpV.z) || 1;
+  U.uViewDir.value.set(tmpV.x / flat, tmpV.z / flat); U.uViewTan.value = -tmpV.y / flat;
 }
+const SKY_CLEAR = new THREE.Vector3(0.62, 0.78, 0.86), SKY_GREY = new THREE.Vector3(0.5, 0.54, 0.58);
 
 // ---------- keys ----------
 const keys = new Set<string>();
@@ -488,4 +516,4 @@ function frame(now: number) {
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
-Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

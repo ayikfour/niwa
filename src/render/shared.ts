@@ -37,6 +37,8 @@ export const sstep = (a: number, b: number, x: number) => { const t = Math.max(0
 
 /** Lamps and lit windows that cast light pools at night (nearest to the camera's view win). */
 export const MAX_LAMPS = 32;
+/** Rings spreading on the water at once (koi rising, things dropping in). */
+export const MAX_RINGS = 8;
 
 // ---------- uniforms shared by every toon material ----------
 export const U = {
@@ -53,6 +55,14 @@ export const U = {
   uFormDir: { value: new THREE.Vector2(0, 1) },
   uWaterDeep: { value: new THREE.Vector3() }, uWaterMid: { value: new THREE.Vector3() }, uWaterShallow: { value: new THREE.Vector3() }, uFoamColor: { value: new THREE.Vector3(1, 1, 1) },
   uShoreBands: { value: new THREE.Vector2(0.45, 0.8) }, uRipples: { value: 0.05 }, uFoam: { value: 0.6 }, uFlowSpeed: { value: 0.5 }, uIce: { value: 0 },
+  // rain on the water (rings), and rings where a koi rose or something touched the surface: x, z, start time, size
+  uRain: { value: 0 }, uRings: { value: Array.from({ length: MAX_RINGS }, () => new THREE.Vector4(0, 0, -99, 0)) },
+  // reflections: the island's heights (ground, tree crowns and their kind; world/reflectMap) traced along the
+  // view, the horizontal direction away from the camera and the tangent of its elevation, and what they show
+  uHeightMap: { value: null as THREE.Texture | null }, uMapXf: { value: new THREE.Vector2(0, 0) },
+  uViewDir: { value: new THREE.Vector2(0, -1) }, uViewTan: { value: 0.577 }, uReflect: { value: 1 },
+  uSkyRefl: { value: new THREE.Vector3(0.5, 0.65, 0.75) }, uReflGround: { value: new THREE.Vector3(0.1, 0.16, 0.08) },
+  uReflTrees: { value: Array.from({ length: 4 }, () => new THREE.Vector3(0.1, 0.2, 0.1)) },
   // time of day: a tint over every lit surface, and warm light pools around lamps and windows at night
   uTint: { value: new THREE.Vector3(1, 1, 1) }, uNight: { value: 0 },
   uLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uLampCount: { value: 0 },
@@ -161,6 +171,9 @@ const WATER_VHEAD = 'attribute float aShore;\nattribute float aDepth;\nattribute
 const WATER_FHEAD = `varying float vShore; varying float vDepth; varying vec2 vFlow; varying float vSteep; varying float vFoot;
 uniform vec3 uWaterDeep; uniform vec3 uWaterMid; uniform vec3 uWaterShallow; uniform vec3 uFoamColor;
 uniform vec2 uShoreBands; uniform float uRipples; uniform float uFoam; uniform float uFlowSpeed; uniform float uIce;
+uniform float uRain; uniform vec4 uRings[${MAX_RINGS}];
+uniform sampler2D uHeightMap; uniform vec2 uMapXf; uniform vec2 uViewDir; uniform float uViewTan; uniform float uReflect;
+uniform vec3 uSkyRefl; uniform vec3 uReflGround; uniform vec3 uReflTrees[4];
 `;
 const WATER_BODY = `
 {
@@ -188,6 +201,32 @@ const WATER_BODY = `
     if (cs < 0.07 * shallow) wc = mix(wc, lite, 0.6);
   }
 
+  // reflections: what stands beyond the water (banks, tree crowns) mirrored in it, found by tracing the
+  // reflected view ray over the island's height map; where it meets nothing, the sky. Still water mirrors
+  // clearly with a slow shimmer at the edges; running water breaks the image into streaks along the flow.
+  if (uReflect > 0.0) {
+    float wob = (vnoise(ap * 2.4 + vec2(uTime * 0.37, -uTime * 0.29) - fd * uTime * 1.5 * moving) - 0.5) * (0.04 + 0.14 * moving);
+    vec2 o = vWPos.xz + fs * wob;
+    float kind = -1.0;
+    vec2 hit = o;
+    for (int i = 1; i <= 18; i++) {
+      float s = float(i) * 0.07;
+      hit = o + uViewDir * s;
+      vec3 hm = texture2D(uHeightMap, hit * uMapXf.x + uMapXf.y).rgb;
+      float rise = vWPos.y + s * uViewTan;
+      if (hm.g > 0.0 && hm.g * 10.0 - 2.0 > rise) { kind = floor(hm.b * 3.0 + 0.5); break; }
+      if (hm.r * 10.0 - 2.0 > rise) { kind = 4.0; break; }
+    }
+    float clear = (1.0 - moving * 0.55) * uReflect;
+    if (kind >= 0.0) {
+      vec3 rc = kind > 3.5 ? uReflGround : uReflTrees[int(kind)];
+      if (kind < 3.5) rc *= vnoise(hit * 7.0) > 0.58 ? 1.25 : 0.9; // leaf clumps
+      // running water: the image only shows in broken dashes along the current
+      float keep = moving > 0.0 ? hash2(vec2(floor(dot(ap, fs) * uPPU), floor((dot(ap, fd) - uTime * 0.6) * uPPU / 4.0))) : 1.0;
+      if (keep > moving * 0.6) wc = mix(wc, rc, 0.72 * clear);
+    } else wc = mix(wc, uSkyRefl, 0.1 * clear * (1.0 - shallow * 0.5));
+  }
+
   // running water: short light streaks scrolling downstream, in columns across the flow
   float u = dot(ap, fd), v = dot(ap, fs);
   float col = floor(v * uPPU);
@@ -202,6 +241,24 @@ const WATER_BODY = `
     float n = vnoise(ap * 0.8 + vec2(uTime * 0.035, uTime * 0.02));
     float w = fract(n * 5.0 + uTime * 0.06);
     if (w < 0.05 + uRipples && hash2(floor(ap * uPPU / 3.0)) > 0.3) wc = mix(wc, lite, 0.7);
+  }
+
+  // rings: a koi rising, a leaf landing; a thin ring spreads and fades, a smaller one following it
+  for (int i = 0; i < ${MAX_RINGS}; i++) {
+    vec4 r = uRings[i];
+    float age = (uTime - r.z) / 2.2;
+    if (age < 0.0 || age > 1.0) continue;
+    float d = length(ap - r.xy), R = r.w * sqrt(age);
+    float ring = max(1.0 - abs(d - R) * uPPU, age > 0.25 ? 1.0 - abs(d - R * 0.55) * uPPU : 0.0);
+    if (ring > 0.4 && hash2(floor(ap * uPPU) + floor(age * 6.0)) > age * 0.9) wc = mix(wc, lite, 0.85);
+  }
+  // rain: drops land all over, each a little ring that spreads and is gone within a second
+  if (uRain > 0.02) {
+    vec2 cc = floor(ap * 4.0);
+    float h0 = hash2(cc + 31.0), per = 0.7 + h0 * 0.6, n = floor(uTime / per + h0 * 7.0), ph = fract(uTime / per + h0 * 7.0);
+    vec2 ctr = (cc + 0.3 + 0.4 * vec2(hash2(cc + n * 1.7), hash2(cc + n * 2.3 + 5.0))) / 4.0;
+    float R = 0.015 + ph * 0.075;
+    if (hash2(cc + n * 0.91) < uRain * 0.7 && ph < 0.75 && abs(length(ap - ctr) - R) < 0.6 / uPPU) wc = mix(wc, lite, 0.7);
   }
 
   // glints: a few pixels twinkle in turn, drifting with the current

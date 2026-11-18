@@ -347,6 +347,9 @@ export class Features {
     this.rebuildBridges();
   }
 
+  /** Bridge posts standing in water (for the wakes around them), as of the last bridge build. */
+  wetPosts: { x: number; z: number }[] = [];
+
   rebuildBridges() {
     this.clearBridgePreview();
     for (const mesh of this.bridgeGroup.children) (mesh as THREE.Mesh).geometry.dispose();
@@ -610,9 +613,11 @@ export class Features {
     };
 
     for (const [a, b] of stringers) run(capWood, a, b, STRINGER.height, STRINGER.width);
+    this.wetPosts = [];
     for (const { legs, caps, sills, bolsters, braces, ties, pier } of towers) {
       if (pier) batch.add(pierStone, pierGeometry(pier));
       for (const { foot, top, plinthBase, bands } of legs) {
+        if (foot.y < W.waterAt(foot.x, foot.z)) this.wetPosts.push({ x: foot.x, z: foot.z });
         if (plinthBase !== undefined) batch.box(plinthStone, 0.25, foot.y - plinthBase, 0.25, foot.x, (foot.y + plinthBase) / 2, foot.z);
         beam(post, foot, top, 0.14);
         for (const y of bands) {
