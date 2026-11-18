@@ -157,33 +157,76 @@ const bbBody = (type: string) => `
   transformed.xz += vec2(sin(uTime * 1.7 + position.x * 0.9 + position.z * 0.7), cos(uTime * 1.3 + position.z)) * 0.045 * aSway * uSway * uGrassSway;`;
 
 // water: colour bands by distance to the shore, ripples drifting with the flow, shore foam, sparkles (from the lab)
-const WATER_VHEAD = 'attribute float aShore;\nattribute vec2 aFlow;\nattribute float aSteep;\nattribute float aFoot;\nvarying float vShore;\nvarying vec2 vFlow;\nvarying float vSteep;\nvarying float vFoot;\n';
-const WATER_FHEAD = `varying float vShore; varying vec2 vFlow; varying float vSteep; varying float vFoot;
+const WATER_VHEAD = 'attribute float aShore;\nattribute float aDepth;\nattribute vec2 aFlow;\nattribute float aSteep;\nattribute float aFoot;\nvarying float vShore;\nvarying float vDepth;\nvarying vec2 vFlow;\nvarying float vSteep;\nvarying float vFoot;\n';
+const WATER_FHEAD = `varying float vShore; varying float vDepth; varying vec2 vFlow; varying float vSteep; varying float vFoot;
 uniform vec3 uWaterDeep; uniform vec3 uWaterMid; uniform vec3 uWaterShallow; uniform vec3 uFoamColor;
 uniform vec2 uShoreBands; uniform float uRipples; uniform float uFoam; uniform float uFlowSpeed; uniform float uIce;
 `;
 const WATER_BODY = `
 {
-  float sh = vShore + (bayer4(gl_FragCoord.xy) - 0.5) * 0.16;
-  vec3 wc = sh < uShoreBands.x ? uWaterDeep : (sh < uShoreBands.y ? uWaterMid : uWaterShallow);
-  vec2 p = vWPos.xz - vFlow * uTime * uFlowSpeed;
-  if (hash2(floor(p * vec2(uPPU / 3.0, uPPU))) > 1.0 - uRipples) wc = mix(wc, uWaterShallow * 1.2 + 0.04, 0.75);
-  if (hash2(floor(vWPos.xz * uPPU) + floor(uTime * 2.0) * 13.1) > 0.996) wc = uFoamColor;
-  float fz = 1.0 - uFoam * 0.3 + (hash2(floor(vWPos.xz * uPPU) + floor(uTime * 3.0) * 7.3) - 0.5) * 0.14;
-  if (uFoam > 0.0 && vShore > fz) wc = uFoamColor;
-  // foot of a fall: the pool froths where the water lands, darker just beyond
-  if (vFoot > 0.0 && vSteep < 0.6) {
-    float fr = hash2(floor(vWPos.xz * uPPU * 0.5) + floor(uTime * 2.5) * 3.7);
-    if (fr < vFoot * 0.9) wc = uFoamColor; else if (vFoot > 0.2) wc = mix(wc, uWaterDeep, 0.35);
+  float dith = bayer4(gl_FragCoord.xy);
+  // everything below is worked out per art pixel, so the patterns stay crisp pixel art
+  vec2 ap = (floor(vWPos.xz * uPPU) + 0.5) / uPPU;
+  float fl = length(vFlow);
+  vec2 fd = fl > 0.01 ? vFlow / fl : vec2(0.7071, 0.7071), fs = vec2(-fd.y, fd.x);
+  float moving = smoothstep(0.25, 0.5, fl);
+  vec3 lite = uWaterShallow * 1.2 + 0.04;
+
+  // colour by depth: shallow at the banks, deepening toward the middle of wide water (dithered band edges)
+  float sh = vShore + (dith - 0.5) * 0.16;
+  float dp = 1.0 - clamp(vDepth / 0.62, 0.0, 1.0) + (dith - 0.5) * 0.12;
+  vec3 wc = dp < uShoreBands.x ? uWaterDeep : (dp < uShoreBands.y ? uWaterMid : uWaterShallow);
+
+  // the bed shows through the shallows: pebbles, and light rippling across them
+  float shallow = 1.0 - smoothstep(0.08, 0.26, vDepth);
+  if (shallow > 0.0) {
+    vec2 pc = floor(vWPos.xz * uPPU / 2.0);
+    float pb = hash2(pc + 17.0);
+    if (pb > 1.0 - 0.18 * shallow) wc *= pb > 0.97 ? 1.12 : 0.82;
+    vec2 cq = vWPos.xz * 2.6 - fd * uTime * 0.25 * moving;
+    float cs = abs(vnoise(cq + vec2(uTime * 0.31, uTime * 0.17)) - vnoise(cq * 1.3 + vec2(4.0 - uTime * 0.23, 1.0 + uTime * 0.29)));
+    if (cs < 0.07 * shallow) wc = mix(wc, lite, 0.6);
   }
-  // falls: where the surface pours down steeply it turns to bright streaks running down, with foam bands
+
+  // running water: short light streaks scrolling downstream, in columns across the flow
+  float u = dot(ap, fd), v = dot(ap, fs);
+  float col = floor(v * uPPU);
+  float sp = uFlowSpeed * (1.2 + 1.8 * fl) * (0.8 + 0.4 * hash2(vec2(col, 3.0)));
+  float seg = floor((u - uTime * sp) * uPPU / 6.0);
+  float streak = hash2(vec2(col, seg));
+  float density = (0.05 + 0.08 * fl + vFoot * 0.35 + uRipples) * moving;
+  if (streak > 1.0 - density) wc = streak > 1.0 - density * 0.12 && fl > 0.7 ? uFoamColor : mix(wc, lite, 0.75);
+
+  // still water: slow wave lines drifting across, broken into dashes
+  if (moving < 1.0 && dith >= moving) {
+    float n = vnoise(ap * 0.8 + vec2(uTime * 0.035, uTime * 0.02));
+    float w = fract(n * 5.0 + uTime * 0.06);
+    if (w < 0.05 + uRipples && hash2(floor(ap * uPPU / 3.0)) > 0.3) wc = mix(wc, lite, 0.7);
+  }
+
+  // glints: a few pixels twinkle in turn, drifting with the current
+  vec2 gc = floor((vWPos.xz - fd * uTime * sp * 0.4 * moving) * uPPU / 2.0);
+  float gh = hash2(gc + 5.3);
+  if (gh > 0.988 && sin(uTime * (1.2 + gh * 6.0) + hash2(gc) * 6.283) > 0.8) wc = uFoamColor;
+
+  // shore foam: a line along the bank that slowly creeps in and pulls back, with a wet line behind it
+  float breath = sin(uTime * 0.9 + vnoise(ap * 1.3) * 6.283) * 0.06;
+  float fz = 1.0 - uFoam * 0.3 + breath + (hash2(floor(ap * uPPU)) - 0.5) * 0.08;
+  if (uFoam > 0.0 && vShore > fz) wc = uFoamColor;
+  else if (uFoam > 0.0 && vShore > fz - 0.07 && breath < 0.0) wc = mix(wc, lite, 0.5);
+
+  // foot of a fall: white water churning away downstream, darker just beyond
+  if (vFoot > 0.0 && vSteep < 0.6) {
+    float fr = hash2(floor((vWPos.xz - fd * uTime * 0.7) * uPPU * 0.5) + floor(uTime * 4.0) * 3.7 * step(0.6, vFoot));
+    if (fr < vFoot * 0.85) wc = uFoamColor; else if (vFoot > 0.2) wc = mix(wc, uWaterDeep, 0.3);
+  }
+  // under a fall's sheet the steep surface is dark, wet rock with a few trickles (the sheet carries the water)
   if (vSteep > 0.6) {
-    vec2 fd = length(vFlow) > 0.01 ? normalize(vFlow) : vec2(0.0, 1.0);
-    float col = floor(dot(vWPos.xz, vec2(-fd.y, fd.x)) * uPPU);
-    float sp = 1.1 + hash2(vec2(col, 1.0)) * 0.6;
-    float seg = hash2(vec2(col, floor((vWPos.y + uTime * sp) * uPPU / 3.0)));
-    vec3 fc = seg > 0.62 ? uFoamColor : (seg > 0.28 ? uWaterShallow * 1.2 + 0.04 : uWaterMid);
-    if (bayer4(gl_FragCoord.xy) < smoothstep(0.6, 1.0, vSteep)) wc = fc;
+    vec3 rock = uWaterDeep * vec3(0.55, 0.6, 0.58);
+    float tc = floor(dot(vWPos.xz, fs) * uPPU);
+    float tr = hash2(vec2(tc, floor((vWPos.y + uTime * 1.4) * uPPU / 4.0)));
+    vec3 face = hash2(vec2(tc, 9.0)) > 0.8 && tr > 0.4 ? lite : rock;
+    if (dith < smoothstep(0.6, 1.0, vSteep)) wc = face;
   }
   if (uIce > 0.0) {
     // winter: moving water stays open (darker, cooler); ice shelves grow from the banks, wider on still
@@ -274,7 +317,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.uniforms.uSnowUp = { value: clumps ? (accent ? 0.7 : 0.86) : 0.45 }; // pines (no accent): just the tier tops
     let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
     if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
-    if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vFlow = aFlow; vSteep = aSteep; vFoot = aFoot;');
+    if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vDepth = aDepth; vFlow = aFlow; vSteep = aSteep; vFoot = aFoot;');
     if (clumps) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');

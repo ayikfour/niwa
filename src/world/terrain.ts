@@ -114,7 +114,9 @@ function blockGeometry(b: RimBlock) {
   const ring = (y: number, scale: number, slope = 0) => shape.map(([u, v]) => new THREE.Vector3(
     b.x + (b.ax * u + b.ox * v) * scale, y - slope * (v / b.across), b.z + (b.az * u + b.oz * v) * scale));
   const shade = 0.9 + 0.18 * b.seed;
-  return faceted([ring(b.bottom, 0.62), ring(b.top - bevel, 1), ring(b.top, 0.8, 0.06)], (n, c) => {
+  // A hanging block narrows in two steps to its point; the others stand on a narrower foot.
+  const sides = b.taper !== undefined ? [ring(b.bottom, b.taper), ring(b.bottom + h * 0.45, 0.62), ring(b.top - bevel, 1)] : [ring(b.bottom, 0.62), ring(b.top - bevel, 1)];
+  return faceted([...sides, ring(b.top, 0.8, 0.06)], (n, c) => {
     // Same ramp as the shell behind, by depth below the lip; tops catch a slightly paler bevel.
     const t = Math.max(0, b.lip - c.y) / (b.lip + DEPTH);
     shellRock(t, tint).multiplyScalar(shade * (n.y > 0.5 ? 1.08 : 1));
@@ -388,6 +390,7 @@ export class Terrain {
     for (const id of dirty) this.rebuildChunk(id, walls || !!this.chunks.get(id)?.walls);
   }
 
+
   /** Loose rocks at the foot of tall interior cliffs, for the tiles of one chunk. */
   private buildScree([tx0, tz0, tx1, tz1]: TileRect) {
     const W = this.world, parts: THREE.BufferGeometry[] = [], tint = new THREE.Color();
@@ -395,6 +398,35 @@ export class Terrain {
       // Sandstone blocks along a dry rim, and slabs through the turf beside it.
       for (const block of rimBlocks(W, tx, tz)) parts.push(blockGeometry(block));
       for (const slab of rimSlabs(W, tx, tz)) parts.push(slabGeometry(slab));
+      // Stones set around a fall within the island, as in a garden waterfall: one framing each end of the lip
+      // (where the bank beside is dry), and a receiving stone in the pool below that the water breaks on.
+      for (let d = 0; d < 4; d++) {
+        if (!W.dropsInto(tx, tz, d)) continue;
+        const [dx, dz] = DIRS[d], r = (salt: number) => hash3(tx, tz, d, salt);
+        const ex = tx - HALF + 0.5 + dx * 0.5, ez = tz - HALF + 0.5 + dz * 0.5, ax = Math.abs(dz), az = Math.abs(dx);
+        const stone = (x: number, z: number, y: number, size: number, tall: number, seed: number) => {
+          const g = new THREE.IcosahedronGeometry(1, 0);
+          g.scale(size, size * tall, size * (0.8 + 0.3 * hash3(seed, 1, 0, 311)));
+          g.rotateY(hash3(seed, 2, 0, 311) * Math.PI * 2);
+          g.translate(x, y, z);
+          tint.copy(ROCK_MID).lerp(ROCK_TOP, 0.3 * hash3(seed, 3, 0, 311)).lerp(WET_ROCK, 0.55).multiplyScalar(0.9 + 0.2 * hash3(seed, 4, 0, 311));
+          const colors = new Float32Array(g.attributes.position.count * 3);
+          for (let i = 0; i < colors.length; i += 3) { colors[i] = tint.r; colors[i + 1] = tint.g; colors[i + 2] = tint.b; }
+          g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+          parts.push(g);
+        };
+        for (const side of [-1, 1]) {
+          const sx = tx + ax * side, sz = tz + az * side;
+          if (W.dropsInto(sx, sz, d) || !W.hasLand(sx, sz) || W.isWater(sx, sz) || W.isPath(sx, sz) || W.pinned[W.idx(sx, sz)]) continue;
+          const size = 0.15 + 0.08 * r(320 + side), x = ex + ax * side * (0.5 + size * 0.6) - dx * 0.1, z = ez + az * side * (0.5 + size * 0.6) - dz * 0.1;
+          stone(x, z, W.groundAt(x, z) + size * 0.25, size, 0.85 + 0.3 * r(322 + side), tx * 7 + tz * 131 + d * 3 + side);
+        }
+        if (r(324) < 0.75) {
+          const size = 0.1 + 0.07 * r(325), along = (r(326) - 0.5) * 0.5, out = 0.3 + 0.15 * r(327);
+          const x = ex + dx * out + ax * along, z = ez + dz * out + az * along, wy = W.waterAt(x, z);
+          if (!Number.isNaN(wy)) stone(x, z, wy - size * 0.15, size, 0.6, tx * 11 + tz * 173 + d * 5);
+        }
+      }
       if (!W.hasLand(tx, tz) || W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPath(tx, tz) ||
           W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz)) continue;
       DIRS.forEach(([dx, dz], d) => {

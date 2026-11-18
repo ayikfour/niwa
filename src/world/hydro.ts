@@ -18,6 +18,10 @@ import { DIRS, GN, HALF, K2, N, Surface, vnoise, type World } from './world';
 
 /** Water surface below the surrounding land, and how deep the bed is carved (world units). */
 export const WATER_DROP = 0.12, CARVE = 0.42;
+/** Extra depth carved toward the middle of wide water, and how far from the shore it reaches full (samples). */
+const DEEP = 0.32, DEEP_REACH = 10;
+/** Flow strength of water that drains away over flat ground, and of a closed channel following its painted direction. */
+const DRAIN_FLOW = 0.6, HINT_FLOW = 0.5;
 /** Longest derived stream (tiles); how much lower a neighbour must be for water to run on to it. */
 const STREAM_MAX = 48, RUN_ON = 0.06;
 /** Shore outline: warp amplitude / frequency (tiles) and softening radius. */
@@ -79,7 +83,7 @@ function tileFloor(W: World, tx: number, tz: number) {
 let scratch: ReturnType<typeof makeScratch> | null = null;
 const makeScratch = () => ({
   floor: new Float32Array(N * N), body: new Int32Array(N * N), near: new Uint8Array(N * N),
-  lvl: new Float32Array(GN * GN), parent: new Int32Array(GN * GN), fx2: new Float32Array(GN * GN), fz2: new Float32Array(GN * GN),
+  lvl: new Float32Array(GN * GN), parent: new Int32Array(GN * GN), root: new Float32Array(GN * GN), dist: new Uint8Array(GN * GN), fx2: new Float32Array(GN * GN), fz2: new Float32Array(GN * GN),
   qa: new Int32Array(GN * GN), qb: new Int32Array(GN * GN), box: new Int32Array(GN * GN), heap: new Heap(),
 });
 
@@ -159,14 +163,14 @@ export function settle(W: World): [number, number, number, number] | null {
   let nx0 = N, nz0 = N, nx1 = -1, nz1 = -1;
   for (let t = 0; t < N * N; t++) if (near[t]) { const x = t % N, z = (t / N) | 0; nx0 = Math.min(nx0, x); nx1 = Math.max(nx1, x); nz0 = Math.min(nz0, z); nz1 = Math.max(nz1, z); }
   const B: [number, number, number, number] = nx1 < 0 ? [0, 0, -1, -1] : [nx0 * K2, nz0 * K2, Math.min(GN - 1, (nx1 + 1) * K2), Math.min(GN - 1, (nz1 + 1) * K2)];
-  const L = W.waterBox ?? [0, 0, GN - 1, GN - 1], S = W.ws, FX = W.wfx, FZ = W.wfz, C = W.carve, lvl = SCR.lvl, parent = SCR.parent;
+  const L = W.waterBox ?? [0, 0, GN - 1, GN - 1], S = W.ws, FX = W.wfx, FZ = W.wfz, C = W.carve, lvl = SCR.lvl, parent = SCR.parent, root = SCR.root, dist = SCR.dist;
   for (let gz = L[1]; gz <= L[3]; gz++) {
     const a = gz * GN + L[0], b = gz * GN + L[2] + 1;
     M.fill(0, a, b); S.fill(NaN, a, b); FX.fill(0, a, b); FZ.fill(0, a, b); C.fill(0, a, b);
   }
   for (let gz = B[1]; gz <= B[3]; gz++) {
     const a = gz * GN + B[0], b = gz * GN + B[2] + 1;
-    M.fill(0, a, b); S.fill(NaN, a, b); FX.fill(0, a, b); FZ.fill(0, a, b); C.fill(0, a, b); lvl.fill(NaN, a, b); parent.fill(-1, a, b);
+    M.fill(0, a, b); S.fill(NaN, a, b); FX.fill(0, a, b); FZ.fill(0, a, b); C.fill(0, a, b); lvl.fill(NaN, a, b); parent.fill(-1, a, b); dist.fill(255, a, b);
   }
   const changed: [number, number, number, number] | null = L[2] < 0 && B[2] < 0 ? null
     : L[2] < 0 ? [...B] : B[2] < 0 ? [...L] : [Math.min(L[0], B[0]), Math.min(L[1], B[1]), Math.max(L[2], B[2]), Math.max(L[3], B[3])];
@@ -230,8 +234,8 @@ export function settle(W: World): [number, number, number, number] | null {
     if (!core(i)) continue;
     const gx = i % GN, gz = (i / GN) | 0;
     // water at the island's edge pours off: it can drain to nothing
-    if (gx === 0 || gz === 0 || gx === GN - 1 || gz === GN - 1) { lvl[i] = G0[i]; heap.push(-Infinity, i); continue; }
-    for (const j of nb(i, tmp)) if (!core(j) && Number.isNaN(lvl[j])) { lvl[j] = G0[j]; heap.push(G0[j], j); }
+    if (gx === 0 || gz === 0 || gx === GN - 1 || gz === GN - 1) { lvl[i] = G0[i]; root[i] = -Infinity; heap.push(-Infinity, i); continue; }
+    for (const j of nb(i, tmp)) if (!core(j) && Number.isNaN(lvl[j])) { lvl[j] = G0[j]; root[j] = G0[j]; heap.push(G0[j], j); }
   }
   while (heap.size) {
     heap.pop();
@@ -239,7 +243,7 @@ export function settle(W: World): [number, number, number, number] | null {
     for (const j of nb(i, tmp)) {
       if (!core(j) || !Number.isNaN(lvl[j])) continue;
       lvl[j] = Math.max(G0[j], Number.isFinite(l) ? l : G0[j]);
-      parent[j] = i;
+      parent[j] = i; root[j] = root[i]; // where this water finally leaves (-Infinity: off the island)
       heap.push(lvl[j], j);
     }
   }
@@ -250,10 +254,15 @@ export function settle(W: World): [number, number, number, number] | null {
     S[i] = lvl[i] - WATER_DROP;
     const p = parent[i];
     if (p >= 0) {
-      // drains toward its parent; faster where the surface falls
+      // drains toward its parent; faster where the surface falls. Water whose way out lies lower runs on visibly
+      // even over flat stretches; water with no way out (a pond) barely drifts toward its shore.
       const dx = (p % GN) - (i % GN), dz = ((p / GN) | 0) - ((i / GN) | 0), fall = Math.max(0, lvl[i] - lvl[p]) * K2;
-      const s = Math.min(1, 0.15 + fall * 3);
+      const drains = root[i] < lvl[i] - 0.05;
+      const s = Math.min(1, (drains ? DRAIN_FLOW : 0.15) + fall * 3);
       FX[i] = dx * s; FZ[i] = dz * s;
+      // A still channel runs the way it was painted.
+      const t = Math.min(N - 1, ((i / GN) | 0) / K2 | 0) * N + Math.min(N - 1, (i % GN) / K2 | 0), hint = W.hint[t];
+      if (!drains && hint >= 0 && wet[t] === 1) { FX[i] = DIRS[hint][0] * HINT_FLOW; FZ[i] = DIRS[hint][1] * HINT_FLOW; }
     }
   }
   // smooth the flow a little (the flood's parents are axis-aligned)
@@ -282,9 +291,25 @@ export function settle(W: World): [number, number, number, number] | null {
   }
 
   // ---------- 4. carve the bed ----------
+  // Distance from the shore (in samples, capped), so wide water deepens toward its middle.
+  let nd = 0;
+  for (let q = 0; q < nbox; q++) {
+    const i = box[q];
+    if (!core(i)) continue;
+    for (const j of nb(i, tmp)) if (!core(j)) { dist[i] = 1; front[nd++] = i; break; }
+  }
+  for (let d = 1; d < DEEP_REACH + 2 && nd; d++) {
+    let nn = 0;
+    for (let q = 0; q < nd; q++) for (const j of nb(front[q], tmp)) {
+      if (!core(j) || dist[j] <= d + 1) continue;
+      dist[j] = d + 1; next[nn++] = j;
+    }
+    [front, next] = [next, front]; nd = nn;
+  }
   for (let q = 0; q < nbox; q++) {
     const i = box[q], t = Math.min(1, Math.max(0, (M[i] - 0.22) / 0.56)); // a gentle bank, not a cut
-    C[i] = CARVE * t * t * (3 - 2 * t);
+    const deep = core(i) && dist[i] < 255 ? Math.min(1, Math.max(0, (dist[i] - 2) / (DEEP_REACH - 2))) : 0;
+    C[i] = CARVE * t * t * (3 - 2 * t) + DEEP * deep * deep * (3 - 2 * deep);
   }
 
   // ---------- tile summaries: flow direction ----------

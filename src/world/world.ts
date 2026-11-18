@@ -200,6 +200,11 @@ export class World {
   isPath(x: number, z: number) { if (!this.hasLand(x, z)) return false; const s = this.surf[this.idx(x, z)]; return s === Surface.Dirt || s === Surface.Stone; }
   flowOf(x: number, z: number) { return this.flow[this.idx(x, z)]; }
   /** Water on (x, z) pours off the island over its side `d` (falls inside the island are part of the surface). */
+  /** Water on (x, z) drops over its side `d` into lower water inside the island (a fall within the island). */
+  dropsInto(x: number, z: number, d: number) {
+    const nx = x + DIRS[d][0], nz = z + DIRS[d][1];
+    return this.isWater(x, z) && this.isWater(nx, nz) && this.level(nx, nz) < this.level(x, z);
+  }
   spills(x: number, z: number, d: number) {
     return this.isWater(x, z) && !this.hasLand(x + DIRS[d][0], z + DIRS[d][1]);
   }

@@ -20,10 +20,12 @@ export interface RimBlock {
   x: number; z: number; ax: number; az: number; ox: number; oz: number;
   /** Half extents along the face and across it; top and bottom heights; the turf lip above; a per-block hash. */
   along: number; across: number; top: number; bottom: number; lip: number; seed: number;
-  /** 0 for a block whose top is the island's edge, 1 or 2 for the smaller ones stepped back below it. */
+  /** 0 for a block whose top is the island's edge, 1 or 2 for the smaller ones stepped back below it, 3 for one hanging below. */
   tier: number;
   /** How wet it is from a waterfall pouring off nearby (0..1). */
   wet: number;
+  /** Width of its foot relative to its top: a hanging block tapers almost to a point (default 0.62). */
+  taper?: number;
 }
 export interface RimSlab { x: number; z: number; y: number; r: number; angle: number; seed: number }
 
@@ -64,6 +66,12 @@ function tiers(first: RimBlock, key: number, out: RimBlock[]) {
     out.push(block);
     above = block;
   }
+  // Now and then a long block hangs below the rest, tapering to a point, like rock dripping off the shell.
+  const r = (salt: number) => hash3(key, 3, 0, salt);
+  if (r(437) > 0.28) return;
+  const along = above.along * (0.5 + 0.3 * r(438)), back = 0.06 + 0.08 * r(439), top = above.bottom + 0.08;
+  out.push({ ...above, along, across: above.across * 0.8, top, bottom: top - (1.2 + 1.6 * r(440)), tier: 3, taper: 0.14, seed: r(441),
+    x: above.x + above.ax * (r(442) - 0.5) * (above.along - along) - above.ox * back, z: above.z + above.az * (r(442) - 0.5) * (above.along - along) - above.oz * back });
 }
 
 /** The blocks this tile owns along its rim edges (and at its convex corners). */
