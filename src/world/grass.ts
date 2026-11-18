@@ -1,20 +1,27 @@
 import type { TileRect } from './regions';
 import * as THREE from 'three';
 import { hash3, makeRng, SPRITE, SPRITE_COUNT, toonMat } from '../render/shared';
+import { TUNE } from '../tune';
 import { atlas, CELLS } from '../render/textures';
 import { LANDING, LANDING_APRON, bankMouths, landingApronWidth, landingCoords } from './bridges';
 import { ecologyVariety, type Conditions, type Ecology } from './ecology';
+import { rimBlocks } from './rimRocks';
 import { DIRS, HALF, N, Surface, vnoise, World } from './world';
 
 /** How a sprite takes its colour: grass tinted by the ground (plain, lush, dry or mossy), reeds, or its own colours. */
-type Mode = 'blade' | 'lush' | 'dry' | 'moss' | 'reed' | 'own';
-interface Tuft { x: number; z: number; tall: boolean; v: number; sway: number; cell: [number, number, number, number]; reed?: boolean; mode?: Mode }
+type Mode = 'blade' | 'lush' | 'dry' | 'moss' | 'reed' | 'own' | 'vine';
+/** `y` pins a tuft to a height off the ground (the top of a rim rock); otherwise it stands on the ground. */
+/**
+ * `hang` draws the sprite downward from its anchor (a vine over a rock's edge), swaying at its tip; a long vine
+ * is a stack of them, each swaying `swayTop` at its upper end so the strand bends as one.
+ */
+interface Tuft { x: number; z: number; y?: number; hang?: boolean; swayTop?: number; tall: boolean; v: number; sway: number; cell: [number, number, number, number]; reed?: boolean; mode?: Mode }
 export interface GrassParams { perTile: number; tallShare: number; bladeTone: number; }
 export const DEFAULT_GRASS: GrassParams = { perTile: 3, tallShare: 0.35, bladeTone: 0.88 };
 /** Winter reeds, dried out. */
 const STRAW = new THREE.Color('#b59d68');
 /** Tints toward which dry grass and moss lean, from the season's ground colour. */
-const DRY = new THREE.Color('#c4b273'), MOSS = new THREE.Color('#58763f');
+const DRY = new THREE.Color('#c4b273'), MOSS = new THREE.Color('#58763f'), LEAF = new THREE.Color('#9cc256');
 /** Damp ground grows a deeper, cooler green. */
 const LUSH = new THREE.Color(0.84, 0.96, 0.86);
 const MAX_PER_TILE = 40;
@@ -98,13 +105,13 @@ export class Grass {
     const pos = new Float32Array(n * 12), corner = new Float32Array(n * 8), uv = new Float32Array(n * 8), nor = new Float32Array(n * 12);
     const sway = new Float32Array(n * 4), idx = new Uint32Array(n * 6);
     for (let k = 0; k < n; k++) {
-      const t = q[k], y = this.world.groundAt(t.x, t.z) - 0.02, h = t.tall ? SPRITE * 2 : SPRITE, w = SPRITE / 2, [u0, v0, u1, v1] = t.cell;
-      const xs = [-w, w, w, -w], ys = [0, 0, h, h], us = [u0, u1, u1, u0], vs = [v0, v0, v1, v1];
+      const t = q[k], y = t.y ?? this.world.groundAt(t.x, t.z) - 0.02, h = t.tall ? SPRITE * 2 : SPRITE, w = SPRITE / 2, [u0, v0, u1, v1] = t.cell;
+      const xs = [-w, w, w, -w], ys = t.hang ? [-h, -h, 0, 0] : [0, 0, h, h], us = [u0, u1, u1, u0], vs = [v0, v0, v1, v1];
       for (let c = 0; c < 4; c++) {
         const v = k * 4 + c;
         pos[v * 3] = t.x; pos[v * 3 + 1] = y; pos[v * 3 + 2] = t.z; nor[v * 3 + 1] = 1;
         corner[v * 2] = xs[c]; corner[v * 2 + 1] = ys[c]; uv[v * 2] = us[c]; uv[v * 2 + 1] = vs[c];
-        sway[v] = c >= 2 ? t.sway : 0;
+        sway[v] = t.hang ? (c < 2 ? t.sway : t.swayTop ?? 0) : c >= 2 ? t.sway : 0;
       }
       idx.set([k * 4, k * 4 + 1, k * 4 + 2, k * 4, k * 4 + 2, k * 4 + 3], k * 6);
     }
@@ -149,6 +156,50 @@ export class Grass {
         mode: this.bladeMode(x, z, hash3(tx, tz, k, 62)) });
     }
     if (this.ecology && !this.buried) this.growCover(tx, tz, out, (x, z) => inEntrance(x, z));
+    // Moss, tufts and the odd fern on the tops of the rim rocks, as on weathered stone.
+    if (!this.buried) for (const block of rimBlocks(W, tx, tz)) {
+      if (block.tier) continue; // only the tops that are the island's edge
+      // Two to five per block, gathered toward its outer edge where they show against the rock face.
+      const count = 2 + Math.floor(hash3(tx, tz, Math.round(block.seed * 1000), 81) * 4);
+      for (let k = 0; k < count; k++) {
+        const r = (salt: number) => hash3(Math.round(block.seed * 1000), k, 0, salt);
+        const u = (r(82) - 0.5) * 1.3 * block.along, v = (0.15 + 0.75 * r(83)) * block.across;
+        const x = block.x + block.ax * u + block.ox * v, z = block.z + block.az * u + block.oz * v;
+        const y = block.top - 0.06 * (v / block.across) - 0.01, kind = r(84), pick = r(85);
+        if (kind < 0.3) out.push({ x, z, y, tall: false, v: r(86), sway: 0, mode: 'moss', cell: CELLS.moss[Math.floor(pick * CELLS.moss.length)] });
+        else if (kind < 0.62) out.push({ x, z, y, tall: false, v: r(86), sway: 1, mode: 'lush', cell: CELLS.tufts[Math.floor(pick * CELLS.tufts.length)] });
+        else if (kind < 0.86) out.push({ x, z, y, tall: true, v: r(86), sway: 1.3, mode: 'lush', cell: CELLS.tall[Math.floor(pick * CELLS.tall.length)] });
+        else out.push({ x, z, y, tall: true, v: r(86), sway: 1.1, mode: 'lush', cell: CELLS.ferns[Math.floor(pick * CELLS.ferns.length)] });
+      }
+      // Curtains of vines spilling over the block's outer edge: a few strands side by side, each one to three
+      // sprites long (half a tile to a tile and a half), and a clump in the joint at each end now and then.
+      const seed = Math.round(block.seed * 1000), outer = block.across * 0.92 + 0.03;
+      for (let c = 0, curtains = Math.floor(hash3(seed, 7, 0, 91) * 2.4 * Math.min(1.5, TUNE.islandEdge.vines)); c < curtains; c++) {
+        const rc = (salt: number) => hash3(seed, c, 8, salt);
+        const strands = 2 + Math.floor(rc(90) * 3), spacing = 0.07 + 0.05 * rc(89);
+        const centre = (rc(92) - 0.5) * 1.6 * Math.max(0, block.along - spacing * strands / 2);
+        for (let k = 0; k < strands; k++) {
+          const r = (salt: number) => hash3(seed, c * 8 + k, 7, salt);
+          const u = centre + (k - (strands - 1) / 2) * spacing + (r(88) - 0.5) * 0.03;
+          // Middle strands hang longest; never past the block's foot.
+          const mid = 1 - Math.abs(k - (strands - 1) / 2) / strands;
+          const segments = Math.max(1, Math.min(Math.floor((block.top - block.bottom) / (SPRITE * 2)), Math.round(0.6 + 2.4 * mid * r(87) + 0.8 * r(86))));
+          const x = block.x + block.ax * u + block.ox * outer, z = block.z + block.az * u + block.oz * outer, tone = r(93);
+          for (let s = 0; s < segments; s++) {
+            const last = s === segments - 1;
+            out.push({ x, z, y: block.top - 0.07 - s * SPRITE * 2, hang: true, tall: true, v: tone, swayTop: s * 0.3, sway: (s + 1) * 0.3,
+              mode: 'vine', cell: last ? CELLS.vineTips[Math.floor(r(94 + s) * CELLS.vineTips.length)] : CELLS.vines[Math.floor(r(94 + s) * CELLS.vines.length)] });
+          }
+        }
+      }
+      for (const end of [-1, 1]) {
+        if (hash3(seed, end + 2, 0, 95) > 0.45) continue;
+        const u = end * block.along, v = block.across * 0.6;
+        out.push({ x: block.x + block.ax * u + block.ox * v, z: block.z + block.az * u + block.oz * v, y: block.lip - 0.04,
+          tall: hash3(seed, end + 2, 0, 96) < 0.5, v: hash3(seed, end + 2, 0, 97), sway: 1.2, mode: 'lush',
+          cell: hash3(seed, end + 2, 0, 96) < 0.5 ? CELLS.tall[Math.floor(hash3(seed, end, 0, 98) * CELLS.tall.length)] : CELLS.tufts[Math.floor(hash3(seed, end, 0, 98) * CELLS.tufts.length)] });
+      }
+    }
     // A fringe of grass along the lip where this tile drops to a lower level, so the top edge of a rise reads
     // as a ragged line. Its own hashes, so the tufts above never shift.
     const lowered = DIRS.some(([dx, dz]) => W.hasLand(tx + dx, tz + dz) && W.level(tx + dx, tz + dz) < W.level(tx, tz));
@@ -239,11 +290,12 @@ export class Grass {
 
   /** The ground moved inside `area` ([x0, z0, x1, z1]): slide the tufts there onto it (no rebuild). */
   reseat(area: readonly [number, number, number, number]) {
-    for (const mesh of this.meshes) {
-      if (!mesh) continue;
+    this.meshes.forEach((mesh, i) => {
+      if (!mesh) return;
       const p = mesh.geometry.attributes.position as THREE.BufferAttribute, a = p.array as Float32Array;
       let changed = false;
       for (let v = 0; v < p.count; v += 4) { // four corners per tuft share its anchor point
+        if (this.quads[i][v / 4]?.y !== undefined) continue; // on a rim rock, not the ground
         const x = a[v * 3], z = a[v * 3 + 2];
         if (x < area[0] || x > area[2] || z < area[1] || z > area[3]) continue;
         const y = this.world.groundAt(x, z) - 0.02;
@@ -251,7 +303,7 @@ export class Grass {
         changed = true;
       }
       if (changed) p.needsUpdate = true;
-    }
+    });
   }
 
   /**
@@ -277,6 +329,8 @@ export class Grass {
         case 'lush': c.copy(g).multiply(LUSH).multiplyScalar(tone); break;
         case 'dry': c.copy(g).lerp(DRY, 0.55).multiplyScalar(tone); break;
         case 'moss': c.copy(g).lerp(MOSS, 0.5).multiplyScalar(tone * 0.92); break;
+        // Vines are a fresher, lighter green than the turf, so they read against the grey rock below it.
+        case 'vine': c.copy(g).lerp(LEAF, 0.45).multiplyScalar(tone * 1.08); break;
         default: c.copy(m.reed ? reed : g).multiplyScalar(tone);
       }
       for (let v = k * 4; v < k * 4 + 4; v++) { a[v * 3] = c.r; a[v * 3 + 1] = c.g; a[v * 3 + 2] = c.b; }

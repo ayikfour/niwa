@@ -192,6 +192,32 @@ function drawGroundCover(put: Put) {
       for (let k = h - 5; k < h - 1; k += 2) put(ox + clampX(x + (k % 4 ? 1 : -1)), 47 - k, 225, 225, 225);
     }
   }
+  // hanging vines (top row, x 96..127), drawn grey so they take the ground's green. The first two cells are
+  // runs of a long strand (its stem enters and leaves at x = 3, so they stack end to end); the last two are its
+  // tip, wandering and thinning, one with a side strand. Leaves on alternate sides, lighter toward the end.
+  const leafy = (ox: number, x: number, y: number, k: number) => {
+    const side = k % 2 ? 1 : -1, leaf = 205 + Math.min(45, y * 3);
+    put(ox + clampX(x + side), y, leaf, leaf, leaf);
+    if (r() < 0.6) put(ox + clampX(x + side * 2), y + (r() < 0.5 ? 1 : 0), leaf - 25, leaf - 25, leaf - 25);
+  };
+  [0, 1, 2, 3].forEach(v => {
+    const ox = 96 + v * 8, tip = v >= 2, len = v === 2 ? 13 : v === 3 ? 10 : 16;
+    let x = 3;
+    for (let y = 0; y < len; y++) {
+      // runs bow out by a pixel and come back; tips wander off
+      if (!tip) x = y > 4 && y < 11 && v === 1 ? 4 : 3;
+      else if (y > 3 && r() < 0.3) x = clampX(x + (r() < 0.5 ? -1 : 1));
+      const s = tip ? 160 + y * 5 : 150;
+      put(ox + x, y, s, s, s);
+      if ((y + v) % 2 === 0) leafy(ox, x, y, (y >> 1) + v);
+    }
+    if (tip) put(ox + x, len, 235, 235, 235);
+    if (v === 3) for (let y = 3, bx = 5; y < 12; y++) {
+      if (y > 6 && r() < 0.3) bx = clampX(bx + 1);
+      put(ox + bx, y, 170 + y * 5, 170 + y * 5, 170 + y * 5);
+      if (y % 3 === 0) put(ox + clampX(bx + 1), y, 220, 220, 220);
+    }
+  });
   // tall wildflowers: a stem with stacked bell blooms (lilac, white)
   [[164, 128, 198], [236, 232, 222]].forEach((c, v) => {
     const ox = 112 + v * 8;
@@ -219,6 +245,10 @@ export const CELLS = {
   ferns: [cell(80, 32, 8, 16), cell(88, 32, 8, 16)],
   seedHeads: [cell(96, 32, 8, 16), cell(104, 32, 8, 16)],
   tallFlowers: [cell(112, 32, 8, 16), cell(120, 32, 8, 16)],
+  /** Vines hanging from their top edge (drawn top-down, anchored at the cell's top): runs of a strand that stack
+   * end to end, and the strand's tips. */
+  vines: [96, 104].map(x => cell(x, 0, 8, 16)),
+  vineTips: [112, 120].map(x => cell(x, 0, 8, 16)),
 };
 
 // ---------- texture helpers ----------

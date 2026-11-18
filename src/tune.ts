@@ -58,6 +58,10 @@ export const TUNE = {
     patchThreshold: 0.48,
     /** How much the rock shell recedes as it descends into the clouds. */
     faceInset: 0.78,
+    /** Sandstone blocks along dry rims and slabs through the turf beside them (0 = a smooth shell only). */
+    rocks: 1,
+    /** How many curtains of vines hang off the rim rocks. */
+    vines: 1,
   },
   water: {
     /** How far shorelines wander from the tile edges (tiles), and their softening radius. */

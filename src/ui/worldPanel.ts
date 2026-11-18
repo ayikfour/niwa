@@ -38,7 +38,7 @@ const WORLD = {
     shoulderWidth: [T.islandEdge.shoulderWidth, 0, 0.95, 0.01], shoulderDrop: [T.islandEdge.shoulderDrop, 0, 0.45, 0.005],
     lipRelief: [T.islandEdge.lipRelief, 0, 0.35, 0.005],
     exposedWidth: [T.islandEdge.exposedWidth, 0, 0.85, 0.01], exposedAmount: [T.islandEdge.exposedAmount, 0, 1, 0.01],
-    patchThreshold: [T.islandEdge.patchThreshold, 0.25, 0.7, 0.01], faceInset: [T.islandEdge.faceInset, 0.1, 1.25, 0.01],
+    patchThreshold: [T.islandEdge.patchThreshold, 0.25, 0.7, 0.01], faceInset: [T.islandEdge.faceInset, 0.1, 1.25, 0.01], rocks: [T.islandEdge.rocks, 0, 1.5, 0.05], vines: [T.islandEdge.vines, 0, 1.5, 0.05],
   },
   water: {
     _collapsed: true,

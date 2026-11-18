@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { hash3, toonMat } from '../render/shared';
 import { CARVE } from './hydro';
 import { ecologyTint, type Conditions, type Ecology } from './ecology';
+import { fallWetness, rimBlocks, rimSlabs, type RimBlock, type RimSlab } from './rimRocks';
 import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
 
 /** Ground vertices per tile edge: one per plateau-field sample, so cliff faces have shape. */
@@ -22,6 +23,10 @@ const SOIL = new THREE.Color('#84725b');
 const DRY_TINT = new THREE.Color(1.2, 1.07, 0.74);
 const ROCK_TOP = new THREE.Color('#b5b4a4'), ROCK_MID = new THREE.Color('#787a72');
 const ROCK_BOTTOM = new THREE.Color('#2b3549'), ROCK_PAD = new THREE.Color('#826e58');
+/** Rock darkened by spray where a waterfall pours off the rim, and the moss that grows on it near the top. */
+const WET_ROCK = new THREE.Color('#3f4f47'), WET_MOSS = new THREE.Color('#4f6e3c');
+/** Earth faces beside falling or running water: dark, with moss. */
+const WET_EARTH = new THREE.Color('#3b5733');
 const cliffMat = toonMat({ vertexColors: true, side: THREE.DoubleSide });
 const screeMat = toonMat({ vertexColors: true, flat: true });
 /** Cliffs at least this many levels high shed a few loose rocks at their foot. */
@@ -42,6 +47,95 @@ function writeTileIndex(index: Uint32Array, slot: number, land: boolean) {
     const a = base + j * (SUB + 1) + i, b = a + 1, c = a + SUB + 1, d = c + 1;
     index[k++] = a; index[k++] = c; index[k++] = b; index[k++] = b; index[k++] = c; index[k++] = d;
   }
+}
+
+/**
+ * The island shell's rock colour a fraction `t` of the way down its face, as the walls use it. Rim blocks share
+ * it, so they read as the same rock as the cliff, told apart only by their lit and shaded planes.
+ */
+function shellRock(t: number, out: THREE.Color) {
+  out.copy(ROCK_TOP).lerp(ROCK_MID, Math.min(1, t * 1.7));
+  if (t > 0.45) out.lerp(ROCK_BOTTOM, Math.min(1, (t - 0.45) / 0.55));
+  return out;
+}
+
+/**
+ * A faceted solid from stacked rings of points (same count each, bottom to top), closed with a cap on the top
+ * ring. Flat normals and a colour per face, chosen by `colour(normal, centroid)`; triangles are turned to face
+ * away from the solid's axis (sides) or upward (cap). Non-indexed, with uvs, like the other scree pieces.
+ */
+function faceted(rings: THREE.Vector3[][], colour: (n: THREE.Vector3, c: THREE.Vector3) => THREE.Color) {
+  const pos: number[] = [], nor: number[] = [], col: number[] = [];
+  const axis = rings.flat().reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(rings.flat().length);
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), n = new THREE.Vector3(), c = new THREE.Vector3();
+  const tri = (a: THREE.Vector3, b: THREE.Vector3, d: THREE.Vector3, cap: boolean) => {
+    n.crossVectors(e1.subVectors(b, a), e2.subVectors(d, a));
+    if (n.lengthSq() < 1e-12) return;
+    n.normalize();
+    c.copy(a).add(b).add(d).divideScalar(3);
+    const out = cap ? n.y < 0 : n.x * (c.x - axis.x) + n.z * (c.z - axis.z) < 0;
+    if (out) { [b, d] = [d, b]; n.negate(); }
+    const k = colour(n, c);
+    for (const p of [a, b, d]) { pos.push(p.x, p.y, p.z); nor.push(n.x, n.y, n.z); col.push(k.r, k.g, k.b); }
+  };
+  for (let r = 0; r + 1 < rings.length; r++) {
+    const lo = rings[r], hi = rings[r + 1];
+    for (let k = 0; k < lo.length; k++) {
+      const j = (k + 1) % lo.length;
+      tri(lo[k], lo[j], hi[j], false); tri(lo[k], hi[j], hi[k], false);
+    }
+  }
+  const top = rings[rings.length - 1];
+  for (let k = 1; k + 1 < top.length; k++) tri(top[0], top[k], top[k + 1], true);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(pos.length / 3 * 2), 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return g;
+}
+
+/** A rim block: an irregular six-sided column, narrower at its foot, with a bevelled top that slopes outward. */
+function blockGeometry(b: RimBlock) {
+  const h = b.top - b.bottom, bevel = Math.min(0.07, h * 0.1), tint = new THREE.Color(), q = (k: number, salt: number) => hash3(k, salt, 0, b.seed * 997);
+  // A roughly rectangular footprint (flat front, like split stone), its corners jittered, one sometimes chamfered,
+  // and turned a little off the edge.
+  const corners: [number, number][] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  const shape: [number, number][] = [];
+  corners.forEach(([cu, cv], k) => {
+    const u = cu * b.along * (0.85 + 0.2 * q(k, 0)), v = cv * b.across * (0.8 + 0.3 * q(k, 1));
+    if (q(k, 2) < 0.3) { shape.push([u * 0.7, v], [u, v * 0.6]); return; }
+    shape.push([u, v]);
+  });
+  // Keep the footprint convex and in order around its centre for the faceted solid.
+  shape.sort((p1, p2) => Math.atan2(p1[1], p1[0]) - Math.atan2(p2[1], p2[0]));
+  const turn = (q(9, 3) - 0.5) * 0.3, cos = Math.cos(turn), sin = Math.sin(turn);
+  for (const p of shape) { const [u, v] = p; p[0] = u * cos - v * sin; p[1] = u * sin + v * cos; }
+  const ring = (y: number, scale: number, slope = 0) => shape.map(([u, v]) => new THREE.Vector3(
+    b.x + (b.ax * u + b.ox * v) * scale, y - slope * (v / b.across), b.z + (b.az * u + b.oz * v) * scale));
+  const shade = 0.9 + 0.18 * b.seed;
+  return faceted([ring(b.bottom, 0.62), ring(b.top - bevel, 1), ring(b.top, 0.8, 0.06)], (n, c) => {
+    // Same ramp as the shell behind, by depth below the lip; tops catch a slightly paler bevel.
+    const t = Math.max(0, b.lip - c.y) / (b.lip + DEPTH);
+    shellRock(t, tint).multiplyScalar(shade * (n.y > 0.5 ? 1.08 : 1));
+    // Beside a waterfall the block is wet and dark, its top and upper faces mossy.
+    if (b.wet > 0) tint.lerp(WET_ROCK, b.wet * 0.8).lerp(WET_MOSS, b.wet * (n.y > 0.5 ? 0.85 : 0.3 + 0.4 * Math.max(0, 1 - t * 2)));
+    return tint;
+  });
+}
+
+/** A flat slab showing through the turf. */
+function slabGeometry(s: RimSlab) {
+  const sides = 6, tint = new THREE.Color();
+  const shape = Array.from({ length: sides }, (_, k) => {
+    const a = s.angle + (k / sides) * Math.PI * 2 + (hash3(k, 2, 0, s.seed * 997) - 0.5) * 0.6;
+    const r = s.r * (0.75 + 0.35 * hash3(k, 3, 0, s.seed * 997));
+    return [Math.cos(a) * r, Math.sin(a) * r * 0.75] as const;
+  });
+  const ring = (y: number, scale: number) => shape.map(([u, v]) => new THREE.Vector3(s.x + u * scale, y, s.z + v * scale));
+  const shade = 0.92 + 0.14 * s.seed;
+  return faceted([ring(s.y - 0.05, 1), ring(s.y + 0.035, 0.8)], (n) =>
+    shellRock(0, tint).multiplyScalar(shade * (n.y > 0.5 ? 1.06 : 0.86)));
 }
 
 /** Ground-colour variation, banded so the toon shading turns it into soft patches (from the lab). */
@@ -117,7 +211,7 @@ export class Terrain {
   recolor(ground: string, from = 0, to = -1) {
     this.ground = ground;
     const W = this.world, col = this.top.geometry.attributes.color as THREE.BufferAttribute;
-    const g = new THREE.Color(ground), c = new THREE.Color(), dry = new THREE.Color();
+    const g = new THREE.Color(ground), c = new THREE.Color(), dry = new THREE.Color(), earth = new THREE.Color();
     SAND.set(TUNE.water.sand); BED.set(TUNE.water.bed);
     for (let i = from; i < (to < 0 ? col.count : to); i++) {
       const si = this.sampleOf[i], m = W.wmask[si];
@@ -134,8 +228,13 @@ export class Terrain {
         c.setRGB(c.r * (1 - 0.1 * shaded), c.g * (1 - 0.05 * shaded), c.b * (1 - 0.03 * shaded));
         c.lerp(SOIL, Math.min(1, worn * 0.2));
       }
-      // Interior level changes expose earth. The rocky island shell uses its own wall texture.
-      c.lerp(SOIL, this.soil[si]);
+      // Interior level changes expose earth, dark and mossy where water falls or runs beside it. The rocky
+      // island shell uses its own wall texture.
+      const soil = this.soil[si];
+      if (soil > 0) {
+        const damp = this.eco.length ? Math.max(0, Math.min(1, (this.eco[i * 4] - 0.25) / 0.4)) : 0;
+        c.lerp(earth.copy(SOIL).lerp(WET_EARTH, damp), Math.min(1, soil * (1 + 0.5 * damp)));
+      }
       const edge = this.edgeRock[i];
       if (edge > 0) {
         const tile = this.tileOf[i];
@@ -293,6 +392,9 @@ export class Terrain {
   private buildScree([tx0, tz0, tx1, tz1]: TileRect) {
     const W = this.world, parts: THREE.BufferGeometry[] = [], tint = new THREE.Color();
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
+      // Sandstone blocks along a dry rim, and slabs through the turf beside it.
+      for (const block of rimBlocks(W, tx, tz)) parts.push(blockGeometry(block));
+      for (const slab of rimSlabs(W, tx, tz)) parts.push(slabGeometry(slab));
       if (!W.hasLand(tx, tz) || W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPath(tx, tz) ||
           W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz)) continue;
       DIRS.forEach(([dx, dz], d) => {
@@ -480,8 +582,10 @@ export class Terrain {
             const detail = vnoise(xs[s] * 1.2 + t * 0.8, zs[s] * 1.2 + t * 2.4, 62) * 2 - 1;
             const roll = Math.sin(Math.PI * Math.min(1, t * 2));
             const dryRim = rim && !W.isWater(tx, tz);
+            // Where rim rocks stand, the shell behind them is calmer, so the blocks form the face.
+            const calm = dryRim ? 1 - 0.65 * Math.min(1, Math.max(0, TUNE.islandEdge.rocks)) : 1;
             const inset = rim ? TUNE.islandEdge.faceInset * t ** 1.45 +
-              (dryRim ? -0.24 : 0.22) * roll + middle * (0.38 * broad + 0.1 * detail) : 0;
+              (dryRim ? -0.24 : 0.22) * roll * calm + middle * (0.38 * broad + 0.1 * detail) * calm : 0;
             const y = tops[s] + (bots[s] - tops[s]) * t + (rim ? 0.14 * broad * middle : 0);
             pos.push(xs[s] + inwardX * inset, y, zs[s] + inwardZ * inset);
             normal.push(dx, rim ? (dryRim && band <= 1 ? 0.4 : 0.13) : 0, dz);
@@ -492,6 +596,11 @@ export class Terrain {
             }
             const facet = 0.89 + 0.19 * vnoise(along * 0.46 + t * 0.2, t * 1.8 + along * 0.08, 64);
             rock.multiplyScalar(facet + (rim ? detail * 0.035 : 0));
+            if (rim) {
+              // Spray from a fall darkens the rock beside it, with moss on the upper face.
+              const wet = fallWetness(W, tx, tz, dx, dz, along);
+              if (wet > 0) rock.lerp(WET_ROCK, wet * 0.8).lerp(WET_MOSS, wet * (0.3 + 0.4 * Math.max(0, 1 - t * 2)));
+            }
             const blend = rim && W.surface(tx, tz) === Surface.Grass && !W.isWater(tx, tz)
               ? Math.max(0, 1 - (tops[s] - y) / 0.55) * 0.75 : 0;
             grassShare.push(blend);
