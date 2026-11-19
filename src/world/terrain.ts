@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, toonMat } from '../render/shared';
 import { CARVE } from './hydro';
+import { brinkOffset, steppedRows } from './water';
 import { ecologyTint, type Conditions, type Ecology } from './ecology';
 import { fallWetness, rimBlocks, rimSlabs, type RimBlock, type RimSlab } from './rimRocks';
 import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
@@ -421,9 +422,33 @@ export class Terrain {
           const size = 0.15 + 0.08 * r(320 + side), x = ex + ax * side * (0.5 + size * 0.6) - dx * 0.1, z = ez + az * side * (0.5 + size * 0.6) - dz * 0.1;
           stone(x, z, W.groundAt(x, z) + size * 0.25, size, 0.85 + 0.3 * r(322 + side), tx * 7 + tz * 131 + d * 3 + side);
         }
+        // Tsutai-ochi: a stair of wet rock blocks under a stepped fall, each ledge just under the water sliding
+        // across it, the lower ones standing further out (the same lips the water sheet is built on)
+        const steps = W.fallSteps(tx, tz, d), ob = brinkOffset(W, ex, ez, dx, dz);
+        if (steps > 1) {
+          const bx = ex + dx * ob, bz = ez + dz * ob;
+          const wy = W.waterAt(bx - dx * 0.1, bz - dz * 0.1), below = W.waterAt(bx + dx * 0.2, bz + dz * 0.2);
+          const top = (Number.isNaN(wy) ? W.heightAt(bx - dx * 0.05, bz - dz * 0.05) : wy) + 0.025;
+          const foot = Number.isNaN(below) ? W.heightAt(bx + dx * 0.2, bz + dz * 0.2) : below;
+          const rows = steppedRows(top, foot, steps);
+          for (let k = 1; k < steps; k++) {
+            const [y, o] = rows[k * 3];
+            for (const side of [-1, 1]) {
+              const t = side * (0.24 + 0.05 * (r(340 + k * 2 + side) - 0.5)), half = 0.25 + 0.04 * r(350 + k * 2 + side);
+              // under the sheet, at the brink where it actually is along this stretch of the edge
+              const at = brinkOffset(W, ex + ax * t, ez + az * t, dx, dz);
+              const [px, pz] = W.edgePoint(ex + ax * t + dx * at, ez + az * t + dz * at), back = 0.14;
+              parts.push(blockGeometry({
+                x: px + dx * (o - back) / 2, z: pz + dz * (o - back) / 2, ax, az, ox: dx, oz: dz,
+                along: half, across: (o + back) / 2 + 0.02, top: y - 0.015, bottom: foot - 0.25, lip: top,
+                seed: r(360 + k * 2 + side), tier: 1, wet: 1,
+              }));
+            }
+          }
+        }
         if (r(324) < 0.75) {
           const size = 0.1 + 0.07 * r(325), along = (r(326) - 0.5) * 0.5, out = 0.3 + 0.15 * r(327);
-          const x = ex + dx * out + ax * along, z = ez + dz * out + az * along, wy = W.waterAt(x, z);
+          const x = ex + dx * (ob + out + Math.max(0, steps - 1) * 0.2) + ax * along, z = ez + dz * (ob + out + Math.max(0, steps - 1) * 0.2) + az * along, wy = W.waterAt(x, z);
           if (!Number.isNaN(wy)) stone(x, z, wy - size * 0.15, size, 0.6, tx * 11 + tz * 173 + d * 5);
         }
       }

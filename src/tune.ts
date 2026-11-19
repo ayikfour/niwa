@@ -70,6 +70,8 @@ export const TUNE = {
     /** The sandy band along shores, and the bed under the water. */
     sand: '#b3a27a',
     bed: '#5f5340',
+    /** Suhama: how thickly rounded pebbles cover calm, gently sloping shores (0 = none). */
+    pebbles: 1,
   },
   paths: {
     /** Dirt path half-width (tiles), how much it varies along the path, and the edge's roughness (art px). */

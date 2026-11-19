@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MAX_RINGS, NOISE, U, hash3, toonMat } from '../render/shared';
+import { TUNE } from '../tune';
 import type { Mirrored } from './reflectMap';
 import type { Season } from './seasons';
 import { DIRS, GN, HALF, K2, N, type World } from './world';
@@ -83,6 +84,7 @@ const wakeMat = new THREE.ShaderMaterial({
       if (col.x < 0.0) discard;
       gl_FragColor = vec4(col * uTint, 1.0);
     }`,
+  side: THREE.DoubleSide,
 });
 
 interface Floater { x: number; z: number; life: number; max: number; kind: number; frame: number; ph: number; stuck: number }
@@ -111,11 +113,12 @@ export class WaterLife {
   private koi: Koi[] = [];
   private readonly koiMesh: THREE.InstancedMesh;
   private ringNext = 0;
-  private pads: THREE.Mesh | null = null; private lotus: THREE.Mesh | null = null; private iris: THREE.Mesh | null = null;
+  private pads: THREE.Mesh | null = null; private lotus: THREE.Mesh | null = null; private iris: THREE.Mesh | null = null; private pebbles: THREE.Mesh | null = null;
   private padCount = 0; private lotusRanks: number[] = []; private irisCount = 0;
   private wakes: THREE.Mesh | null = null;
   private readonly padMat = toonMat({ vertexColors: true });
   private readonly flowerMat = toonMat({ vertexColors: true, side: THREE.DoubleSide });
+  private readonly pebbleMat = toonMat({ vertexColors: true, flat: true });
 
   constructor(private world: World) {
     const g = new THREE.BufferGeometry();
@@ -219,8 +222,9 @@ export class WaterLife {
   // ---------- pads, lotus and irises ----------
   private buildPlants() {
     const W = this.world;
-    for (const m of [this.pads, this.lotus, this.iris]) if (m) { this.group.remove(m); m.geometry.dispose(); }
-    this.pads = this.lotus = this.iris = null;
+    for (const m of [this.pads, this.lotus, this.iris, this.pebbles]) if (m) { this.group.remove(m); m.geometry.dispose(); }
+    this.pads = this.lotus = this.iris = this.pebbles = null;
+    this.pebbles = this.buildPebbles();
     const padOk = (x: number, z: number) => {
       const y = W.waterAt(x, z);
       if (!Number.isFinite(y) || W.wetAt(x, z) < 0.95) return false;
@@ -312,8 +316,55 @@ export class WaterLife {
       }
     }
     if (ip.length) this.iris = plantMesh(ip, ic, inr, this.flowerMat);
-    for (const m of [this.pads, this.lotus, this.iris]) if (m) this.group.add(m);
+    for (const m of [this.pads, this.lotus, this.iris, this.pebbles]) if (m) this.group.add(m);
     this.showPlants();
+  }
+
+  /**
+   * Suhama: rounded pebbles laid along calm, gently sloping shores, as on the pebble beaches of stroll-garden
+   * ponds; thickest at the waterline, thinning up the bank and down into the shallows.
+   */
+  private buildPebbles() {
+    const W = this.world, S = W.ws, M = W.wmask, amount = Math.max(0, TUNE.water.pebbles);
+    if (!amount) return null;
+    const pos: number[] = [], col: number[] = [], nrm: number[] = [];
+    const tones = ['#c9c5b8', '#a8a59c', '#8d8b85', '#d9d4c5', '#b4aa98', '#77787a'].map((c) => new THREE.Color(c));
+    const ico = new THREE.IcosahedronGeometry(1, 0).toNonIndexed(), ip = ico.attributes.position, tmp = new THREE.Vector3(), n = new THREE.Vector3();
+    const box = W.waterBox;
+    if (!box || box[2] < box[0]) return null;
+    for (let gz = Math.max(2, box[1] - 4); gz <= Math.min(GN - 3, box[3] + 4); gz++) for (let gx = Math.max(2, box[0] - 4); gx <= Math.min(GN - 3, box[2] + 4); gx++) {
+      const i = gz * GN + gx, m = M[i];
+      if (m < 0.18 || m > 0.85) continue;
+      const tx = Math.min(N - 1, Math.floor(gx / K2)), tz = Math.min(N - 1, Math.floor(gz / K2)), t = W.idx(tx, tz);
+      if (!W.hasLand(tx, tz) || W.isPath(tx, tz) || W.pinned[t] || W.bridge[t]) continue;
+      // the water beside it: calm, and the bank rising gently out of it
+      let level = NaN, flow = 0;
+      for (let r = 1; r <= 3 && Number.isNaN(level); r++) for (const [dx, dz] of DIRS) {
+        const j = (gz + dz * r) * GN + gx + dx * r;
+        if (!Number.isNaN(S[j]) && M[j] > m) { level = S[j]; flow = Math.hypot(W.wfx[j], W.wfz[j]); break; }
+      }
+      if (Number.isNaN(level) || flow > 0.35 || W.G[i] - level > 0.16) continue;
+      const x0 = gx / K2 - HALF, z0 = gz / K2 - HALF;
+      if (W.slopeAt(x0, z0) > 0.7) continue;
+      // densest along the waterline itself
+      const near = 1 - Math.abs(m - 0.5) / 0.35;
+      for (let k = 0; k < 2; k++) {
+        const r = (salt: number) => hash3(gx, gz, k, 930 + salt);
+        if (r(0) > amount * (0.2 + 0.45 * near)) continue;
+        const x = x0 + (r(1) - 0.5) / K2, z = z0 + (r(2) - 0.5) / K2, size = 0.036 + 0.04 * r(3) * r(3), flat = 0.4 + 0.2 * r(4);
+        const y = W.groundAt(x, z) + size * flat * 0.3, c = tones[Math.floor(r(5) * tones.length)], tone = 0.92 + 0.16 * r(6);
+        const turn = r(7) * Math.PI, cs = Math.cos(turn), sn = Math.sin(turn), sx = size * (1 + 0.35 * r(8));
+        for (let v = 0; v < ip.count; v++) {
+          tmp.fromBufferAttribute(ip, v);
+          const lx = tmp.x * sx, lz = tmp.z * size;
+          pos.push(x + lx * cs - lz * sn, y + tmp.y * size * flat, z + lx * sn + lz * cs);
+          col.push(c.r * tone, c.g * tone, c.b * tone);
+          n.copy(tmp).normalize(); nrm.push(n.x, n.y, n.z);
+        }
+      }
+    }
+    ico.dispose();
+    return pos.length ? plantMesh(pos, col, nrm, this.pebbleMat) : null;
   }
 
   /** How many pads, lotus flowers and irises show: each list is in random order, so the season trims its tail. */

@@ -1,4 +1,4 @@
-import { ITEMS } from '../objects/catalog';
+import { ITEM_IDS, ITEMS } from '../objects/catalog';
 import { THUMB, type ThumbId } from '../render/thumbs';
 import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 
@@ -12,7 +12,7 @@ export interface BuildHandlers {
   cancelThumbs(): void;
 }
 
-const CATEGORIES = ['Paths', 'Water & land'] as const;
+const CATEGORIES = ['Paths', 'Water & land', 'Decor'] as const;
 type Cat = typeof CATEGORIES[number];
 
 const svg = (d: string) => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -67,6 +67,8 @@ export function createBuildMenu(h: BuildHandlers) {
   panel.append(side, grid);
   const entries: { id: Exclude<ToolId, null | 'delete'>; label: string; cat: Cat }[] = [
     ...WORLD_TOOLS.map((w) => ({ id: w.id, label: w.label, cat: w.category as Cat })),
+    // garden decorations (stone lantern, water features); the other object categories stay out of the menu
+    ...ITEM_IDS.filter((id) => ITEMS[id].category === 'Decor').map((id) => ({ id, label: ITEMS[id].label, cat: 'Decor' as Cat })),
   ];
   const canvases = new Map<Cat, Map<ThumbId, HTMLCanvasElement>>(CATEGORIES.map(c => [c, new Map()]));
   const tiles = new Map<ToolId, HTMLButtonElement>();

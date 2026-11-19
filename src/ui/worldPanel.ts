@@ -43,7 +43,7 @@ const WORLD = {
   water: {
     _collapsed: true,
     shoreWander: [T.water.shoreWander, 0, 0.55, 0.01], shoreSoftness: [T.water.shoreSoftness, 0.1, 0.45, 0.01],
-    sand: col(T.water.sand), bed: col(T.water.bed),
+    sand: col(T.water.sand), bed: col(T.water.bed), pebbles: [T.water.pebbles, 0, 2, 0.05],
   },
   paths: {
     _collapsed: true,

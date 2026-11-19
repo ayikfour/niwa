@@ -305,7 +305,7 @@ export class Features {
   readonly group = new THREE.Group();
   /** Live bridge decks, kept apart so a draft can hide them while it shows its own. */
   readonly bridgeGroup = new THREE.Group();
-  private readonly supportGroup = new THREE.Group();
+  readonly supportGroup = new THREE.Group();
   private readonly bridgePreviewGroup = new THREE.Group();
   private bridgeDraft?: World;
 
@@ -350,6 +350,10 @@ export class Features {
   /** Bridge posts standing in water (for the wakes around them), as of the last bridge build. */
   wetPosts: { x: number; z: number }[] = [];
 
+  /** Goes up whenever a rebuild actually changed the bridges, so what's derived from them can tell. */
+  bridgeVersion = 0;
+  private bridgeSig = '';
+
   rebuildBridges() {
     this.clearBridgePreview();
     for (const mesh of this.bridgeGroup.children) (mesh as THREE.Mesh).geometry.dispose();
@@ -364,6 +368,16 @@ export class Features {
     const supports = new Batch();
     this.buildBridgeSupports(supports, this.world, profiles);
     supports.into(this.supportGroup);
+    // a cheap fingerprint of the geometry: edits near water rebuild the bridges, usually to the same shape
+    let count = 0, sum = 0;
+    for (const g of [this.bridgeGroup, this.supportGroup]) g.traverse((o) => {
+      const p = (o as THREE.Mesh).isMesh ? (o as THREE.Mesh).geometry.getAttribute('position') : null;
+      if (!p) return;
+      count += p.count;
+      for (let i = 0; i < p.count; i += 7) sum += p.getX(i) * 1.3 + p.getY(i) * 2.1 + p.getZ(i) * 0.7;
+    });
+    const sig = `${count}:${sum.toFixed(3)}`;
+    if (sig !== this.bridgeSig) { this.bridgeSig = sig; this.bridgeVersion++; }
   }
 
   previewBridge(plan: BridgePlan) {

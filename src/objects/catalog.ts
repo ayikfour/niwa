@@ -3,11 +3,12 @@ import type { Model, Rng } from './build';
 import { buildHouseVariant, HOUSE_VARIANTS } from './houseModels';
 import * as V from './buildingModels';
 import * as N from './natureModels';
+import * as GM from './gardenModels';
 import { buildShrineStudy, SELECTED_SHRINE_NUMBERS, SHRINE_STUDIES } from './shrineStudies';
 
 export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
 export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
-export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | HouseVariantId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'waterwheelShed' | 'pondLanding';
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | HouseVariantId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'waterwheelShed' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone';
 export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
@@ -85,6 +86,9 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   waterwheelShed: { label: 'Waterwheel shed', category: 'Buildings', grid: [3, 2], radius: 1.5, density: 0, rotates: true, shore: 'wheel', build: V.waterwheelShed },
   pondLanding: { label: 'Pond landing', category: 'Buildings', grid: [2, 2], radius: 1.2, density: 0, rotates: true, shore: 'landing', build: V.pondLanding },
   lantern:   { label: 'Stone lantern', category: 'Decor', radius: 0.3, density: 0.08, rotates: true, build: B.lantern },
+  tsukubai:  { label: 'Tsukubai basin', category: 'Decor', radius: 0.5, density: 0.05, rotates: true, build: GM.tsukubai },
+  shishiOdoshi: { label: 'Shishi-odoshi', category: 'Decor', radius: 0.55, density: 0.05, rotates: true, build: GM.shishiOdoshi },
+  steppingStone: { label: 'Stepping stones', category: 'Decor', radius: 0.27, density: 0.6, habitat: 'water', build: GM.steppingStone },
   shrine2: shrineVariant(2),
   shrine3: shrineVariant(3),
   shrine6: shrineVariant(6),

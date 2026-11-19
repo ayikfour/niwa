@@ -57,6 +57,8 @@ function blobsFor(item: ItemId): [number, number, number][] {
     case 'waterwheelShed': return [[1.5, 1.1, 0.28]];
     case 'pondLanding': return [[1.1, 1.15, 0.23]];
     case 'lantern': return [[0.28, 0.28, 0.35]];
+    case 'tsukubai': return [[0.45, 0.45, 0.24]];
+    case 'shishiOdoshi': return [[0.5, 0.5, 0.22]];
     default: return [];
   }
 }
@@ -109,6 +111,12 @@ export class Objects {
   constructor(private world: World, private season: Season) {}
 
   get records() { return [...this.live.values()].map((l) => l.rec); }
+  /** Each placed object's record and model (for the reflections). */
+  models() { return [...this.live.values()].map((l) => ({ rec: l.rec, root: l.model.root })); }
+  /** Run the moving parts of the objects that have them (t: seconds). */
+  update(t: number) {
+    for (const l of this.live.values()) if (l.model.animate && l.holder.visible) l.model.animate(t);
+  }
   get count() { return this.live.size; }
   has(id: number) { return this.live.has(id); }
   get(id: number) { return this.live.get(id)?.rec; }
@@ -255,7 +263,7 @@ export class Objects {
     }
     else if (def.habitat === 'water') {
       const wy = this.world.waterAt(rec.x, rec.z);
-      y = Number.isFinite(wy) ? wy + 0.025 : this.world.groundAt(rec.x, rec.z);
+      y = Number.isFinite(wy) ? wy + (rec.item === 'steppingStone' ? 0 : 0.025) : this.world.groundAt(rec.x, rec.z);
     } else y = this.world.groundAt(rec.x, rec.z);
     root.position.set(rec.x, y, rec.z);
     root.rotation.y = def.rotates ? rec.rot * Math.PI / 2 : 0;

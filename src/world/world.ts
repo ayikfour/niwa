@@ -49,6 +49,9 @@ export const dirIndex = (dx: number, dz: number) => DIRS.findIndex(([x, z]) => x
 /** Everything about the land itself (not the placed objects): what undo snapshots. */
 export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array }
 
+/** A change of current smaller than this (in either component) isn't worth redrawing the water for. */
+const FLOW_SAME = 0.03;
+
 export class World {
   readonly h = new Int8Array(N * N);
   /** 1 where ground exists. Empty tiles expose the mist and can split the island. */
@@ -91,6 +94,8 @@ export class World {
   readonly carve = new Float32Array(GN * GN);
   /** Sample block [x0, z0, x1, z1] (inclusive) the last settle wrote water into (everything outside is dry); null before the first. */
   waterBox: [number, number, number, number] | null = null;
+  /** The water systems as the last settle left them, by fingerprint (see hydro.settle); null = work them all out. */
+  settleCache: Map<string, number[]> | null = null;
 
   inBounds(x: number, z: number) { return x >= 0 && z >= 0 && x < N && z < N; }
   hasLand(x: number, z: number) { return this.inBounds(x, z) && this.land[this.idx(x, z)] === 1; }
@@ -199,12 +204,30 @@ export class World {
   isPainted(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Water; }
   isPath(x: number, z: number) { if (!this.hasLand(x, z)) return false; const s = this.surf[this.idx(x, z)]; return s === Surface.Dirt || s === Surface.Stone; }
   flowOf(x: number, z: number) { return this.flow[this.idx(x, z)]; }
-  /** Water on (x, z) pours off the island over its side `d` (falls inside the island are part of the surface). */
   /** Water on (x, z) drops over its side `d` into lower water inside the island (a fall within the island). */
   dropsInto(x: number, z: number, d: number) {
     const nx = x + DIRS[d][0], nz = z + DIRS[d][1];
     return this.isWater(x, z) && this.isWater(nx, nz) && this.level(nx, nz) < this.level(x, z);
   }
+  /**
+   * Tsutai-ochi: how many steps a fall within the island comes down in, sliding over a rock ledge between
+   * each (0 = it drops in one go). A drop of two levels or more always steps; a one-level drop steps when
+   * the run of tiles pouring over that edge is at least two wide, and its first tile picks it (about 2 in 5).
+   */
+  fallSteps(x: number, z: number, d: number) {
+    if (!this.dropsInto(x, z, d)) return 0;
+    const [dx, dz] = DIRS[d], drop = this.level(x, z) - this.level(x + dx, z + dz);
+    if (drop >= 2) return Math.min(4, drop + 1);
+    const ax = dz ? 1 : 0, az = dx ? 1 : 0, lv = this.level(x, z);
+    const same = (qx: number, qz: number) => this.dropsInto(qx, qz, d) && this.level(qx, qz) === lv && this.level(qx + dx, qz + dz) === lv - 1;
+    let sx = x, sz = z;
+    while (same(sx - ax, sz - az)) { sx -= ax; sz -= az; }
+    let len = 1;
+    while (same(sx + ax * len, sz + az * len)) len++;
+    const pick = (Math.imul(sx, 73856093) ^ Math.imul(sz, 19349663) ^ Math.imul(d + 1, 83492791)) >>> 0;
+    return len >= 2 && (pick % 1000) / 1000 < 0.4 ? 2 : 0;
+  }
+  /** Water on (x, z) pours off the island over its side `d` (falls inside the island are part of the surface). */
   spills(x: number, z: number, d: number) {
     return this.isWater(x, z) && !this.hasLand(x + DIRS[d][0], z + DIRS[d][1]);
   }
@@ -525,6 +548,7 @@ export class World {
   copyBridgeTerrain(source: World) {
     for (const field of ['h', 'land', 'surf', 'bridge', 'fence', 'pinned', 'hill', 'plat', 'lip',
       'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'carve'] as const) this[field].set(source[field]);
+    this.settleCache = null; // its water arrays are now another world's: work all of it out next time
   }
 
   /**
@@ -534,6 +558,7 @@ export class World {
    */
   solveWater(region?: readonly [number, number, number, number]) {
     this.carve.fill(0);
+    this.settleCache = null; // the bed was just cleared: every water system must be worked out again
     if (region) this.updatePlateau(...region);
     else this.updatePlateau();
     settle(this);
@@ -546,17 +571,21 @@ export class World {
    * null if the water came out the same.
    */
   private static prev = { carve: new Float32Array(GN * GN), wmask: new Float32Array(GN * GN), ws: new Float32Array(GN * GN), fx: new Float32Array(GN * GN), fz: new Float32Array(GN * GN), wet: new Uint8Array(N * N) };
+  /** Tiles where the last resettle changed only the current (the surface must be redrawn, nothing else). */
+  flowDirty: Uint8Array | null = null;
   resettle(): Uint8Array | null {
     const P = World.prev, oc = P.carve, om = P.wmask, os = P.ws, ow = P.wet;
     oc.set(this.carve); om.set(this.wmask); os.set(this.ws); ow.set(this.wet);
     P.fx.set(this.wfx); P.fz.set(this.wfz);
     const sb = settle(this); // only samples in this block can have changed
-    const dirty = new Uint8Array(N * N);
+    const dirty = new Uint8Array(N * N), flowOnly = this.flowDirty = new Uint8Array(N * N);
     let x0 = GN, z0 = GN, x1 = -1, z1 = -1;
     if (sb) for (let gz = sb[1]; gz <= sb[3]; gz++) for (let gx = sb[0]; gx <= sb[2]; gx++) {
       const i = gz * GN + gx, a = os[i], b = this.ws[i];
-      if (oc[i] === this.carve[i] && om[i] === this.wmask[i] && (a === b || (a !== a && b !== b)) &&
-          P.fx[i] === this.wfx[i] && P.fz[i] === this.wfz[i]) continue;
+      const still = oc[i] === this.carve[i] && om[i] === this.wmask[i] && (a === b || (a !== a && b !== b));
+      if (still && Math.abs(P.fx[i] - this.wfx[i]) < FLOW_SAME && Math.abs(P.fz[i] - this.wfz[i]) < FLOW_SAME) continue; // too small a turn to see
+      // only the current changed: the water surface is redrawn there, but the ground and what grows on it stay
+      if (still) { markTiles(flowOnly, [Math.ceil(gx / K2) - 1, Math.ceil(gz / K2) - 1, Math.floor(gx / K2), Math.floor(gz / K2)]); continue; }
       markTiles(dirty, [Math.ceil(gx / K2) - 1, Math.ceil(gz / K2) - 1, Math.floor(gx / K2), Math.floor(gz / K2)]);
       x0 = Math.min(x0, gx); x1 = Math.max(x1, gx); z0 = Math.min(z0, gz); z1 = Math.max(z1, gz);
     }
@@ -566,7 +595,7 @@ export class World {
       dirty[t] = 1;
       x0 = Math.min(x0, tx * K2); x1 = Math.max(x1, (tx + 1) * K2); z0 = Math.min(z0, tz * K2); z1 = Math.max(z1, (tz + 1) * K2);
     }
-    if (x1 < 0) return null;
+    if (x1 < 0) return flowOnly.some(Boolean) ? new Uint8Array(N * N) : null;
     this.updateGround(x0, z0, x1, z1);
     return dirty;
   }

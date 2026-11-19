@@ -21,7 +21,7 @@ import { Editor } from './world/edit';
 import { bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
 import { markTiles, tileRegions, type TileRect } from './world/regions';
 import { Features, lanternPaper } from './world/features';
-import { Water } from './world/water';
+import { RAINBOW, Water } from './world/water';
 import { Grass } from './world/grass';
 import { Ecology, canopiesOf, type Canopy } from './world/ecology';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
@@ -30,7 +30,7 @@ import { Ambient } from './world/ambient';
 import { SnowMap } from './world/snowMap';
 import { Weather, type WeatherKind } from './world/weather';
 import { Precip } from './world/precip';
-import { ReflectMap, mirroredTrees } from './world/reflectMap';
+import { MIRROR, ReflectMap, mirroredTrees, type MirroredSolid } from './world/reflectMap';
 import { WaterLife } from './world/waterLife';
 import { glassMat } from './objects/build';
 import { createClockPanel } from './ui/clockPanel';
@@ -82,6 +82,9 @@ if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); wor
 const water = new Water(world), features = new Features(world, true), ambient = new Ambient(world);
 // what lives on the water, and the heights its reflections are traced over
 const life = new WaterLife(world), reflectMap = new ReflectMap();
+let waterSaw = '', waterLifeDirty = false;
+/** How bridges (red lacquer and dark decks), buildings (dark roofs and timber) and stonework look in the water. */
+const MIRROR_BRIDGE = '#7c3a2c', MIRROR_BUILDING = '#4b4540', MIRROR_STONE = '#8e8f88';
 scene.add(water.group, features.group, ambient.group, life.group);
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
@@ -139,10 +142,24 @@ function refreshWorld() {
 
 /** Re-read the water, banks and trees for the reflections and the life on the water. */
 function refreshWaterLife() {
-  const trees = mirroredTrees(objects.records, (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
-  reflectMap.build(world, trees);
+  const records = objects.records, trees = mirroredTrees(records, (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
+  // buildings, lanterns and basins, and the bridges with their supports, mirror too (trees go in as crowns)
+  const solids: MirroredSolid[] = [{ root: features.bridgeGroup, kind: MIRROR.bridge }, { root: features.supportGroup, kind: MIRROR.bridge }];
+  for (const { rec, root } of objects.models()) {
+    const def = ITEMS[rec.item];
+    if (def.canopy || def.habitat) continue; // trees are crowns; water and shore plants lie too low to matter
+    solids.push({ root, kind: rec.item === 'torii' ? MIRROR.bridge : def.category === 'Decor' ? MIRROR.stone : def.category === 'Nature' ? MIRROR.plant : MIRROR.building });
+  }
+  const models = objects.models();
+  reflectMap.build(world, trees, solids, `${features.bridgeVersion}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';'));
   life.build(trees);
-  life.setPosts(features.wetPosts);
+  // wakes form around bridge posts and stepping stones standing in running water
+  life.setPosts([...features.wetPosts, ...records.filter((r) => r.item === 'steppingStone')]);
+  waterSaw = mirrorKey(); waterLifeDirty = false;
+}
+/** The placed objects as the water last saw them: placing, moving or removing one refreshes its reflections. */
+function mirrorKey() {
+  return objects.records.map((r) => `${r.item}@${r.x.toFixed(2)},${r.z.toFixed(2)},${r.rot}`).sort().join(';');
 }
 
 // ---------- local refresh after an edit ----------
@@ -155,7 +172,8 @@ const worldBox = (r: TileRect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[
 /** Is there water (painted or derived) on any tile of a block? */
 const waterIn = (r: TileRect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r[0]; x <= r[2]; x++) if (world.isWater(x, z) || world.isPainted(x, z)) return true; return false; };
 
-function refreshEdits() { refreshLand(); refreshWaterLife(); }
+/** Refresh after an edit. Mid-stroke the reflections and life on the water wait for the stroke to end. */
+function refreshEdits() { refreshLand(); if (tools.stroking) waterLifeDirty = true; else refreshWaterLife(); }
 function refreshLand() {
   worldDirty = false;
   const was = drawn, now = landState();
@@ -242,10 +260,19 @@ function refreshLand() {
   for (const area of updatedAreas) markTiles(ecoTiles, area, 2);
   if (deco) markTiles(ecoTiles, deco, 2);
   const ecoAreas = tileRegions(ecoTiles);
-  ecology.refresh(ecoAreas);
+  // Mid-stroke only the ground under the brush is kept right; the growing conditions and ground tints further
+  // out (and the grass, fireflies there) catch up once the stroke ends (see catchUp).
+  const stroking = tools.stroking;
+  if (stroking) { for (let i = 0; i < ecoTiles.length; i++) pending.eco[i] ||= ecoTiles[i]; pending.any = true; }
+  else ecology.refresh(ecoAreas);
   terrain.updateHeights(updatedAreas, outlines, pinned);
-  terrain.retint(ecoAreas);
-  if (wet) water.build(updatedAreas);
+  if (!stroking) terrain.retint(ecoAreas);
+  if (wet) {
+    // the surface is redrawn where the ground or water changed, and also where only the current did
+    const surface = updated.slice(), flow = world.flowDirty;
+    if (flow) for (let i = 0; i < surface.length; i++) surface[i] ||= flow[i];
+    water.build(tileRegions(surface));
+  }
   // Only repaint the path image where links or surfaces changed. Rebuild its mesh
   // when any path, stairs or fence could have moved with the ground.
   const repaints = pathRepaints();
@@ -258,10 +285,24 @@ function refreshLand() {
   for (const area of updatedAreas) markTiles(grassTiles, area, 1);
   for (let i = 0; i < grassTiles.length; i++) grassTiles[i] ||= ecoTiles[i];
   if (deco) markTiles(grassTiles, deco, 1);
-  grass.rebuildAreas(tileRegions(grassTiles));
+  if (stroking) {
+    // grass on the edited tiles themselves now (so none pokes out of fresh water), the ring around them later
+    grass.rebuildAreas(updatedAreas);
+    for (let i = 0; i < grassTiles.length; i++) pending.grass[i] ||= grassTiles[i];
+  } else grass.rebuildAreas(tileRegions(grassTiles));
   for (const area of updatedAreas) objects.reposition(worldBox(area));
-  ambient.placeFlies();
+  if (!stroking) ambient.placeFlies();
   snowDirty = true;
+}
+
+/** What a stroke left for later: the conditions, tints and grass around the edit, and the fireflies. */
+const pending = { eco: new Uint8Array(N * N), grass: new Uint8Array(N * N), any: false };
+function catchUp() {
+  const eco = tileRegions(pending.eco);
+  ecology.refresh(eco); terrain.retint(eco);
+  grass.rebuildAreas(tileRegions(pending.grass));
+  ambient.placeFlies();
+  pending.eco.fill(0); pending.grass.fill(0); pending.any = false;
 }
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
@@ -300,7 +341,7 @@ function refreshShade() {
   if (!areas.length) return;
   ecology.refresh(areas); terrain.retint(areas); grass.rebuildAreas(areas);
 }
-tools.onChange = syncToolbar; history.onChange = () => { syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); }; syncToolbar();
+tools.onChange = syncToolbar; history.onChange = () => { syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); if (mirrorKey() !== waterSaw) refreshWaterLife(); }; syncToolbar();
 
 // ---------- autosave ----------
 let saveTimer = 0;
@@ -358,7 +399,7 @@ function applySeason(S: Season) {
   // what the water mirrors: the season's grass on the banks and its tree colours, all a little darker
   const rc = (hex: string, out: THREE.Vector3, k: number) => { const c = new THREE.Color(hex); out.set(c.r * k, c.g * k, c.b * k); };
   rc(S.ground, U.uReflGround.value, 0.62);
-  [S.oak, S.pine, S.maple, S.bush].forEach((hex, i) => rc(hex, U.uReflTrees.value[i], 0.7));
+  [S.oak, S.pine, S.maple, S.bush, MIRROR_BRIDGE, MIRROR_BUILDING, MIRROR_STONE].forEach((hex, i) => rc(hex, U.uReflKinds.value[i], 0.7));
   setAccent(S);
 }
 /** The season's accent (blossom, autumn reds) as flecks on tree canopies. */
@@ -433,6 +474,13 @@ function updateSky(dt: number) {
   life.update(dt, weather.wind, weather.rain, rig.k);
   // the sky in the water: pale by day, greyer under cloud (the time of day tints it like everything else)
   U.uSkyRefl.value.copy(SKY_CLEAR).lerp(SKY_GREY, oc);
+  // a rainbow in the mist under falls off the rim: only with the sun behind the viewer and fairly low, by day,
+  // out of cloud, and only now and then
+  const sd = tmpV.copy(sun.position).sub(sun.target.position).normalize(), flatSun = Math.hypot(sd.x, sd.z) || 1;
+  const behind = -(sd.x * U.uViewDir.value.x + sd.z * U.uViewDir.value.y) / flatSun;
+  const now = 0.5 + 0.5 * Math.sin(U.uTime.value * 0.045);
+  RAINBOW.value = THREE.MathUtils.smoothstep(behind, 0.25, 0.75) * THREE.MathUtils.smoothstep(0.95 - sd.y, 0, 0.4)
+    * (1 - sky.night) * (1 - oc) * THREE.MathUtils.smoothstep(now, 0.35, 0.75);
   // the reflections are traced away from the camera, rising at its elevation
   rig.renderCam.getWorldDirection(tmpV);
   const flat = Math.hypot(tmpV.x, tmpV.z) || 1;
@@ -500,8 +548,11 @@ function frame(now: number) {
   // a drag never rebuilds on every frame; it catches up the moment the stroke ends
   if (worldDirty && (!tools.stroking || now - refreshedAt > 90)) { refreshedAt = now; refreshEdits(); }
   if (grassDirty) { grassDirty = false; grass.build(); }
+  if (pending.any && !worldDirty && !tools.stroking) catchUp();
+  if (waterLifeDirty && !worldDirty && !tools.stroking) refreshWaterLife();
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
-  water.update(dt);
+  water.update(dt, rig.k);
+  objects.update(U.uTime.value);
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   const tScene = performance.now();

@@ -18,6 +18,8 @@ export interface Model {
   /** Local points that glow at night (windows, lamps) — used by milestone 4. */
   lights: THREE.Vector3[];
   chimney?: THREE.Vector3;
+  /** Moving parts (a shishi-odoshi tipping, water trickling), run each frame with the time in seconds. */
+  animate?: (t: number) => void;
 }
 
 const UP = new THREE.Vector3(0, 1, 0), WHITE = new THREE.Color(1, 1, 1);

@@ -142,7 +142,7 @@ export class Thumbs {
   private one(id: ThumbId, look: Look, season: Season, elev: number, canvas: ThumbCanvas) {
     const W = this.world, item = id in ITEMS ? ITEMS[id as ItemId] : null;
     // the diorama: an rw × rd patch of tiles in the island's far corner (its +x / +z cliffs face the camera)
-    const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.habitat ? [3, 3] : item.canopy ? [2, 2] : [1, 1]) : id === 'water' ? [4, 4] : [3, 3];
+    const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.habitat === 'water' ? [4, 4] : item.habitat ? [3, 3] : item.canopy ? [2, 2] : [1, 1]) : id === 'water' ? [4, 4] : [3, 3];
     const x0 = N - rw, z0 = N - rd;
     W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.hint.fill(-1); W.hill.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));

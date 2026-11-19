@@ -62,7 +62,8 @@ export const U = {
   uHeightMap: { value: null as THREE.Texture | null }, uMapXf: { value: new THREE.Vector2(0, 0) },
   uViewDir: { value: new THREE.Vector2(0, -1) }, uViewTan: { value: 0.577 }, uReflect: { value: 1 },
   uSkyRefl: { value: new THREE.Vector3(0.5, 0.65, 0.75) }, uReflGround: { value: new THREE.Vector3(0.1, 0.16, 0.08) },
-  uReflTrees: { value: Array.from({ length: 4 }, () => new THREE.Vector3(0.1, 0.2, 0.1)) },
+  // the colour of each group the water mirrors (world/reflectMap MIRROR): tree crowns, bridges, buildings, stone
+  uReflKinds: { value: Array.from({ length: 8 }, () => new THREE.Vector3(0.1, 0.2, 0.1)) },
   // time of day: a tint over every lit surface, and warm light pools around lamps and windows at night
   uTint: { value: new THREE.Vector3(1, 1, 1) }, uNight: { value: 0 },
   uLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uLampCount: { value: 0 },
@@ -173,7 +174,7 @@ uniform vec3 uWaterDeep; uniform vec3 uWaterMid; uniform vec3 uWaterShallow; uni
 uniform vec2 uShoreBands; uniform float uRipples; uniform float uFoam; uniform float uFlowSpeed; uniform float uIce;
 uniform float uRain; uniform vec4 uRings[${MAX_RINGS}];
 uniform sampler2D uHeightMap; uniform vec2 uMapXf; uniform vec2 uViewDir; uniform float uViewTan; uniform float uReflect;
-uniform vec3 uSkyRefl; uniform vec3 uReflGround; uniform vec3 uReflTrees[4];
+uniform vec3 uSkyRefl; uniform vec3 uReflGround; uniform vec3 uReflKinds[8];
 `;
 const WATER_BODY = `
 {
@@ -187,7 +188,9 @@ const WATER_BODY = `
 
   // colour by depth: shallow at the banks, deepening toward the middle of wide water (dithered band edges)
   float sh = vShore + (dith - 0.5) * 0.16;
-  float dp = 1.0 - clamp(vDepth / 0.62, 0.0, 1.0) + (dith - 0.5) * 0.12;
+  // the band edges wander in soft patches (with only a little fine dither), so water whose depth sits right on
+  // an edge reads as mottled light and dark rather than an even checker of dots
+  float dp = 1.0 - clamp(vDepth / 0.62, 0.0, 1.0) + (vnoise(ap * 2.2 + vec2(uTime * 0.03, -uTime * 0.02)) - 0.5) * 0.16 + (dith - 0.5) * 0.04;
   vec3 wc = dp < uShoreBands.x ? uWaterDeep : (dp < uShoreBands.y ? uWaterMid : uWaterShallow);
 
   // the bed shows through the shallows: pebbles, and light rippling across them
@@ -209,17 +212,21 @@ const WATER_BODY = `
     vec2 o = vWPos.xz + fs * wob;
     float kind = -1.0;
     vec2 hit = o;
-    for (int i = 1; i <= 18; i++) {
-      float s = float(i) * 0.07;
+    float was = vWPos.y;
+    for (int i = 1; i <= 24; i++) {
+      float s = float(i) * (0.06 + 0.0025 * float(i)); // finer near the pixel, reaching about three tiles out
       hit = o + uViewDir * s;
-      vec3 hm = texture2D(uHeightMap, hit * uMapXf.x + uMapXf.y).rgb;
+      vec4 hm = texture2D(uHeightMap, hit * uMapXf.x + uMapXf.y);
       float rise = vWPos.y + s * uViewTan;
-      if (hm.g > 0.0 && hm.g * 10.0 - 2.0 > rise) { kind = floor(hm.b * 3.0 + 0.5); break; }
-      if (hm.r * 10.0 - 2.0 > rise) { kind = 4.0; break; }
+      // something standing there, if the ray's climb since the last step overlaps it from bottom to top (so it
+      // can pass under a bridge deck, and still catch a thin one), or the ground
+      if (hm.g > 0.0 && hm.g * 10.0 - 2.0 > was && hm.a * 10.0 - 2.0 < rise) { kind = floor(hm.b * 255.0 / 36.0 + 0.5); break; }
+      was = rise;
+      if (hm.r * 10.0 - 2.0 > rise) { kind = 8.0; break; }
     }
     float clear = (1.0 - moving * 0.55) * uReflect;
     if (kind >= 0.0) {
-      vec3 rc = kind > 3.5 ? uReflGround : uReflTrees[int(kind)];
+      vec3 rc = kind > 7.5 ? uReflGround : uReflKinds[int(kind)];
       if (kind < 3.5) rc *= vnoise(hit * 7.0) > 0.58 ? 1.25 : 0.9; // leaf clumps
       // running water: the image only shows in broken dashes along the current
       float keep = moving > 0.0 ? hash2(vec2(floor(dot(ap, fs) * uPPU), floor((dot(ap, fd) - uTime * 0.6) * uPPU / 4.0))) : 1.0;

@@ -22,6 +22,14 @@ export const WATER_DROP = 0.12, CARVE = 0.42;
 const DEEP = 0.32, DEEP_REACH = 10;
 /** Flow strength of water that drains away over flat ground, and of a closed channel following its painted direction. */
 const DRAIN_FLOW = 0.6, HINT_FLOW = 0.5;
+/** Shore distances are tracked this far (samples); water up to NARROW samples from its shore runs at full speed. */
+const WIDE_REACH = 24, NARROW = 5;
+/** How many times the shore distances spread through the water to find its width (each reaches a little further). */
+const WIDTH_PASSES = 6;
+/** How far water may rise between two samples and still count as the same stretch (see the outflow distance). */
+const LEVEL_SLACK = 0.1;
+/** How far in from the shore (samples) the current is still turned to run along the bank. */
+const BANK_REACH = 4;
 /** Longest derived stream (tiles); how much lower a neighbour must be for water to run on to it. */
 const STREAM_MAX = 48, RUN_ON = 0.06;
 /** Shore outline: warp amplitude / frequency (tiles) and softening radius. */
@@ -82,15 +90,15 @@ function tileFloor(W: World, tx: number, tz: number) {
 /** Scratch buffers, reused by every settle (it runs on each edit near water; no garbage per call). Made on first use (world.ts imports this module). */
 let scratch: ReturnType<typeof makeScratch> | null = null;
 const makeScratch = () => ({
-  floor: new Float32Array(N * N), body: new Int32Array(N * N), near: new Uint8Array(N * N),
-  lvl: new Float32Array(GN * GN), parent: new Int32Array(GN * GN), root: new Float32Array(GN * GN), dist: new Uint8Array(GN * GN), fx2: new Float32Array(GN * GN), fz2: new Float32Array(GN * GN),
+  floor: new Float32Array(N * N), body: new Int32Array(N * N), near: new Uint8Array(N * N), same: new Uint8Array(N * N), sys: new Int32Array(N * N), work: new Uint8Array(N * N), clearT: new Uint8Array(N * N),
+  lvl: new Float32Array(GN * GN), parent: new Int32Array(GN * GN), root: new Float32Array(GN * GN), dist: new Uint8Array(GN * GN), wid: new Uint8Array(GN * GN), wtmp: new Uint8Array(GN * GN), cores: new Int32Array(GN * GN), far: new Float32Array(GN * GN), fx2: new Float32Array(GN * GN), fz2: new Float32Array(GN * GN),
   qa: new Int32Array(GN * GN), qb: new Int32Array(GN * GN), box: new Int32Array(GN * GN), heap: new Heap(),
 });
 
 /**
- * Work out the water over the land. The sample passes only run over the block around wet tiles (and clear the
- * block the last settle used), so their cost follows the water, not the island. Returns the block of samples
- * that may have changed (old block ∪ new block), or null when there was and is no water.
+ * Work out the water over the land. The sample passes only run over the water systems whose inputs changed
+ * since the last settle (see the fingerprints below), so an edit's cost follows the water it touches. Returns the
+ * block of samples that may have changed, or null when none did.
  */
 export function settle(W: World): [number, number, number, number] | null {
   const SCR = scratch ??= makeScratch();
@@ -150,8 +158,9 @@ export function settle(W: World): [number, number, number, number] | null {
   // ---------- 2. soft wet mask ----------
   const M = W.wmask, SOFT_R = TUNE.water.shoreSoftness, ring = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * SOFT_R, Math.sin(k * Math.PI / 4) * SOFT_R]);
   const wetAt = (px: number, pz: number) => {
-    const tx = Math.floor(px + HALF), tz = Math.floor(pz + HALF);
-    return W.inBounds(tx, tz) ? (wet[tz * N + tx] ? 1 : 0) : (wet[Math.max(0, Math.min(N - 1, tz)) * N + Math.max(0, Math.min(N - 1, tx))] ? 1 : 0);
+    let tx = Math.floor(px + HALF), tz = Math.floor(pz + HALF);
+    tx = tx < 0 ? 0 : tx > N - 1 ? N - 1 : tx; tz = tz < 0 ? 0 : tz > N - 1 ? N - 1 : tz;
+    return wet[tz * N + tx] ? 1 : 0;
   };
   // tiles within reach of the warp + softening of a wet tile (under a tile and a half): only there can the mask be non-zero
   const near = SCR.near.fill(0), [WX, WZ] = warps();
@@ -159,37 +168,100 @@ export function settle(W: World): [number, number, number, number] | null {
     if (!wet[tz * N + tx]) continue;
     for (let z = Math.max(0, tz - 1); z <= Math.min(N - 1, tz + 2); z++) for (let x = Math.max(0, tx - 1); x <= Math.min(N - 1, tx + 2); x++) near[z * N + x] = 1;
   }
-  // the block of samples the water can touch, and the one the last settle used: clear that, work in this
+  // the block of samples the water can touch at all (what the reflections and pebbles look over)
   let nx0 = N, nz0 = N, nx1 = -1, nz1 = -1;
   for (let t = 0; t < N * N; t++) if (near[t]) { const x = t % N, z = (t / N) | 0; nx0 = Math.min(nx0, x); nx1 = Math.max(nx1, x); nz0 = Math.min(nz0, z); nz1 = Math.max(nz1, z); }
-  const B: [number, number, number, number] = nx1 < 0 ? [0, 0, -1, -1] : [nx0 * K2, nz0 * K2, Math.min(GN - 1, (nx1 + 1) * K2), Math.min(GN - 1, (nz1 + 1) * K2)];
-  const L = W.waterBox ?? [0, 0, GN - 1, GN - 1], S = W.ws, FX = W.wfx, FZ = W.wfz, C = W.carve, lvl = SCR.lvl, parent = SCR.parent, root = SCR.root, dist = SCR.dist;
-  for (let gz = L[1]; gz <= L[3]; gz++) {
-    const a = gz * GN + L[0], b = gz * GN + L[2] + 1;
-    M.fill(0, a, b); S.fill(NaN, a, b); FX.fill(0, a, b); FZ.fill(0, a, b); C.fill(0, a, b);
+  W.waterBox = nx1 < 0 ? [0, 0, -1, -1] : [nx0 * K2, nz0 * K2, Math.min(GN - 1, (nx1 + 1) * K2), Math.min(GN - 1, (nz1 + 1) * K2)];
+  const S = W.ws, FX = W.wfx, FZ = W.wfz, C = W.carve, lvl = SCR.lvl, parent = SCR.parent, root = SCR.root, dist = SCR.dist;
+
+  // Separate water systems (groups of near tiles touching even at a corner) can't affect each other: a shore,
+  // a current or a bed only reaches about a tile. Each is fingerprinted by everything that shapes it, and only
+  // the systems whose fingerprint changed since the last settle are worked out again; the rest keep their
+  // surface, current and bed as they are. That keeps an edit's cost to the water it touches.
+  const sys = SCR.sys.fill(-1), systems: number[][] = [];
+  for (let t0 = 0; t0 < N * N; t0++) {
+    if (!near[t0] || sys[t0] >= 0) continue;
+    const id = systems.length, tiles = [t0]; sys[t0] = id;
+    for (let q = 0; q < tiles.length; q++) {
+      const t = tiles[q], tx = t % N, tz = (t / N) | 0;
+      for (let z = Math.max(0, tz - 1); z <= Math.min(N - 1, tz + 1); z++) for (let x = Math.max(0, tx - 1); x <= Math.min(N - 1, tx + 1); x++) {
+        const u = z * N + x;
+        if (near[u] && sys[u] < 0) { sys[u] = id; tiles.push(u); }
+      }
+    }
+    systems.push(tiles);
   }
-  for (let gz = B[1]; gz <= B[3]; gz++) {
-    const a = gz * GN + B[0], b = gz * GN + B[2] + 1;
-    M.fill(0, a, b); S.fill(NaN, a, b); FX.fill(0, a, b); FZ.fill(0, a, b); C.fill(0, a, b); lvl.fill(NaN, a, b); parent.fill(-1, a, b); dist.fill(255, a, b);
+  const g0Bits = new Uint32Array(W.G0.buffer, W.G0.byteOffset, W.G0.length);
+  const tuneBits = new Uint32Array(new Float32Array([TUNE.water.shoreWander, TUNE.water.shoreSoftness]).buffer);
+  const fingerprint = (tiles: number[]) => {
+    let h1 = 0x811c9dc5 ^ tuneBits[0], h2 = 0x9e3779b9 ^ tuneBits[1];
+    const mix = (v: number) => { h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 + v, 0x85ebca6b) ^ (h2 >>> 13); };
+    for (const t of [...tiles].sort((p, q) => p - q)) {
+      mix(t); mix(wet[t]); mix(W.h[t]); mix(W.surf[t]); mix(W.hint[t]); mix(W.bridge[t]); mix(W.land[t]); mix(W.pinned[t]);
+      const tx = t % N, tz = (t / N) | 0;
+      for (let gz = tz * K2; gz <= Math.min(GN - 1, tz * K2 + K2); gz++) for (let gx = tx * K2; gx <= Math.min(GN - 1, tx * K2 + K2); gx++) mix(g0Bits[gz * GN + gx]);
+    }
+    return `${h1 >>> 0}:${h2 >>> 0}:${tiles.length}`;
+  };
+  const before = W.settleCache, after = new Map<string, number[]>();
+  const work = SCR.work.fill(0), clear = SCR.clearT.fill(0);
+  for (const tiles of systems) {
+    const key = fingerprint(tiles);
+    after.set(key, tiles);
+    if (before?.has(key)) continue; // the same water on the same ground: its results stand
+    for (const t of tiles) work[t] = clear[t] = 1;
   }
-  const changed: [number, number, number, number] | null = L[2] < 0 && B[2] < 0 ? null
-    : L[2] < 0 ? [...B] : B[2] < 0 ? [...L] : [Math.min(L[0], B[0]), Math.min(L[1], B[1]), Math.max(L[2], B[2]), Math.max(L[3], B[3])];
-  W.waterBox = B;
-  /** Every sample index in the water's block, row by row. */
+  if (before) { for (const [key, tiles] of before) if (!after.has(key)) for (const t of tiles) clear[t] = 1; }
+  W.settleCache = after;
+  // clear what was there (systems that changed or are gone); with no record of the last settle, clear it all
+  let cx0 = GN, cz0 = GN, cx1 = -1, cz1 = -1;
+  if (!before) {
+    M.fill(0); S.fill(NaN); FX.fill(0); FZ.fill(0); C.fill(0);
+    cx0 = 0; cz0 = 0; cx1 = GN - 1; cz1 = GN - 1;
+  } else for (let t = 0; t < N * N; t++) {
+    if (!clear[t]) continue;
+    const tx = t % N, tz = (t / N) | 0;
+    for (let gz = tz * K2; gz <= Math.min(GN - 1, tz * K2 + K2); gz++) {
+      const a = gz * GN + tx * K2, b = gz * GN + Math.min(GN - 1, tx * K2 + K2) + 1;
+      M.fill(0, a, b); S.fill(NaN, a, b); FX.fill(0, a, b); FZ.fill(0, a, b); C.fill(0, a, b);
+    }
+    cx0 = Math.min(cx0, tx * K2); cz0 = Math.min(cz0, tz * K2); cx1 = Math.max(cx1, Math.min(GN - 1, tx * K2 + K2)); cz1 = Math.max(cz1, Math.min(GN - 1, tz * K2 + K2));
+  }
+  const changed: [number, number, number, number] | null = cx1 < 0 ? null : [cx0, cz0, cx1, cz1];
+  /** The samples of the systems being worked out, row by row (a sample on a tile corner belongs to the tiles around it). */
   const box = SCR.box; let nbox = 0;
-  for (let gz = B[1]; gz <= B[3]; gz++) for (let gx = B[0]; gx <= B[2]; gx++) box[nbox++] = gz * GN + gx;
+  let wx0 = N, wz0 = N, wx1 = -1, wz1 = -1;
+  for (let t = 0; t < N * N; t++) if (work[t]) { const x = t % N, z = (t / N) | 0; wx0 = Math.min(wx0, x); wx1 = Math.max(wx1, x); wz0 = Math.min(wz0, z); wz1 = Math.max(wz1, z); }
+  for (let gz = wz0 * K2; gz <= Math.min(GN - 1, (wz1 + 1) * K2); gz++) for (let gx = wx0 * K2; gx <= Math.min(GN - 1, (wx1 + 1) * K2); gx++) {
+    let mine = false;
+    for (let tz = Math.max(0, Math.ceil(gz / K2) - 1); tz <= Math.min(N - 1, Math.floor(gz / K2)) && !mine; tz++)
+      for (let tx = Math.max(0, Math.ceil(gx / K2) - 1); tx <= Math.min(N - 1, Math.floor(gx / K2)); tx++) if (work[tz * N + tx]) { mine = true; break; }
+    if (!mine) continue;
+    const i = gz * GN + gx;
+    box[nbox++] = i; lvl[i] = NaN; parent[i] = -1; dist[i] = 255;
+  }
+  // A tile whose whole 3×3 neighbourhood is wet (or dry) is fully water (or land): the shore warp plus its
+  // softening reach less than a tile, so only samples near a change of wet need the ring of lookups.
+  const same = SCR.same;
+  for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    let w = 0, n = 0;
+    for (let z = tz - 1; z <= tz + 1; z++) for (let x = tx - 1; x <= tx + 1; x++) { n++; if (wet[Math.max(0, Math.min(N - 1, z)) * N + Math.max(0, Math.min(N - 1, x))]) w++; }
+    same[tz * N + tx] = w === n ? 1 : w === 0 ? 2 : 0;
+  }
+  const rx = ring.map(([x]) => x), rz = ring.map(([, z]) => z);
   for (let q = 0; q < nbox; q++) {
-    const i = box[q], gx = i % GN, gz = (i / GN) | 0;
-    if (!near[Math.min(N - 1, (gz / K2) | 0) * N + Math.min(N - 1, (gx / K2) | 0)]) continue;
+    const i = box[q], gx = i % GN, gz = (i / GN) | 0, t = Math.min(N - 1, (gz / K2) | 0) * N + Math.min(N - 1, (gx / K2) | 0);
+    if (!near[t]) continue;
+    if (same[t]) { M[i] = same[t] === 1 ? 1 : 0; continue; }
     const wx = WX[i], wz = WZ[i];
     let sum = wetAt(wx, wz);
-    for (const [ox, oz] of ring) sum += wetAt(wx + ox, wz + oz);
+    for (let k = 0; k < 8; k++) sum += wetAt(wx + rx[k], wz + rz[k]);
     M[i] = sum / 9;
   }
   // A painted pond that pours into the void reaches the full brink. The normal shore warp must not leave
   // isolated flecks of grass between its surface and the waterfall sheet.
   for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-    if (!W.isPainted(tx, tz)) continue;
+    if (!W.isPainted(tx, tz) || !work[tz * N + tx]) continue;
     for (const [dx, dz] of DIRS) {
       if (W.hasLand(tx + dx, tz + dz)) continue;
       for (let a = 0; a <= K2; a++) for (let inward = 0; inward <= 2; inward++) {
@@ -203,7 +275,7 @@ export function settle(W: World): [number, number, number, number] | null {
   // little under the deck end), so the wandering shore never opens a gap between the deck and the land
   for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
     const t = tz * N + tx;
-    if (!W.bridge[t] || !wet[t]) continue;
+    if (!W.bridge[t] || !wet[t] || !work[t]) continue;
     for (let d = 0; d < DIRS.length; d++) {
       if (!(W.bridge[t] & linkBit(d))) continue;
       const [dx, dz] = DIRS[d];
@@ -247,36 +319,122 @@ export function settle(W: World): [number, number, number, number] | null {
       heap.push(lvl[j], j);
     }
   }
+  // Distance from the shore (in samples, capped), so wide water deepens toward its middle.
+  let front = SCR.qa, next = SCR.qb, nd = 0;
+  const edgeOf = (i: number) => { const gx = i % GN; return (gx > 0 && M[i - 1] < 0.5) || (gx < GN - 1 && M[i + 1] < 0.5) || (i >= GN && M[i - GN] < 0.5) || (i + GN < GN * GN && M[i + GN] < 0.5); };
+  for (let q = 0; q < nbox; q++) {
+    const i = box[q];
+    if (core(i) && edgeOf(i)) { dist[i] = 1; front[nd++] = i; }
+  }
+  const step = (j: number, d: number, nn: number) => { if (M[j] >= 0.5 && dist[j] > d + 1) { dist[j] = d + 1; next[nn++] = j; } return nn; };
+  for (let d = 1; d < WIDE_REACH && nd; d++) {
+    let nn = 0;
+    for (let q = 0; q < nd; q++) {
+      const i = front[q], gx = i % GN;
+      if (gx > 0) nn = step(i - 1, d, nn);
+      if (gx < GN - 1) nn = step(i + 1, d, nn);
+      if (i >= GN) nn = step(i - GN, d, nn);
+      if (i + GN < GN * GN) nn = step(i + GN, d, nn);
+    }
+    [front, next] = [next, front]; nd = nn;
+  }
+  // How wide the water is around each sample: the farthest-from-shore point a few samples away within the same
+  // water (the distances spread outward through it, so it never reaches across a bank). Water slows where it
+  // widens, as a river does entering a lake.
+  const wid = SCR.wid, cores = SCR.cores; let nc = 0;
+  for (let q = 0; q < nbox; q++) { const i = box[q]; wid[i] = 0; if (core(i)) { cores[nc++] = i; wid[i] = dist[i] < 255 ? dist[i] : WIDE_REACH; } }
+  const wtmp = SCR.wtmp;
+  for (let q = 0; q < nbox; q++) wtmp[box[q]] = 0;
+  for (let pass = 0; pass < WIDTH_PASSES; pass++) {
+    for (let k = 0; k < nc; k++) wtmp[cores[k]] = wid[cores[k]];
+    for (let k = 0; k < nc; k++) {
+      const i = cores[k], gx = i % GN;
+      let m = wtmp[i];
+      if (gx > 0 && wtmp[i - 1] > m) m = wtmp[i - 1];
+      if (gx < GN - 1 && wtmp[i + 1] > m) m = wtmp[i + 1];
+      if (i >= GN && wtmp[i - GN] > m) m = wtmp[i - GN];
+      if (i + GN < GN * GN && wtmp[i + GN] > m) m = wtmp[i + GN];
+      wid[i] = m;
+    }
+  }
+  // How far each sample is from where its water leaves (off the island's edge, or away into lower ground),
+  // measured along the water and only ever downhill: water runs down this distance's slope, so the current
+  // follows the channel's shape around bends and islands, and an edit only moves the flow near it.
+  const far = SCR.far;
+  // It leaves only where it pours off the island: at the edge of the map, or into a hole in the land (a bank
+  // a little lower than the water doesn't count; water running off over dry ground is a stream of its own).
+  const offLand = (j: number) => !W.hasLand(Math.min(N - 1, (j % GN) / K2 | 0), Math.min(N - 1, ((j / GN) | 0) / K2 | 0));
+  for (let k = 0; k < nc; k++) {
+    const i = cores[k], p = parent[i];
+    far[i] = root[i] < lvl[i] - 0.05 && (p < 0 ? root[i] === -Infinity : !core(p) && offLand(p)) ? 0 : Infinity;
+  }
+  // A chamfer distance (a few sweeps each way) is enough: near the banks the current is turned to run along them.
+  // "Downhill" allows a little rise: water lapping a few centimetres up a bank still belongs to the channel;
+  // a fall drops far more.
+  const R2 = Math.SQRT2;
+  const relax = (i: number, j: number, w: number) => { if (core(j) && lvl[j] <= lvl[i] + LEVEL_SLACK && far[j] + w < far[i]) far[i] = far[j] + w; };
+  for (let it = 0; it < 2; it++) {
+    for (let k = 0; k < nc; k++) {
+      const i = cores[k], gx = i % GN;
+      if (gx > 0) { relax(i, i - 1, 1); relax(i, i - GN - 1, R2); }
+      relax(i, i - GN, 1);
+      if (gx < GN - 1) relax(i, i - GN + 1, R2);
+    }
+    for (let k = nc - 1; k >= 0; k--) {
+      const i = cores[k], gx = i % GN;
+      if (gx < GN - 1) { relax(i, i + 1, 1); relax(i, i + GN + 1, R2); }
+      relax(i, i + GN, 1);
+      if (gx > 0) relax(i, i + GN - 1, R2);
+    }
+  }
+  const at = (i: number, j: number) => (core(j) && far[j] < Infinity ? far[j] : far[i]);
   for (let q = 0; q < nbox; q++) {
     const i = box[q];
     if (!core(i)) continue;
     if (Number.isNaN(lvl[i])) lvl[i] = G0[i];
     S[i] = lvl[i] - WATER_DROP;
-    const p = parent[i];
-    if (p >= 0) {
-      // drains toward its parent; faster where the surface falls. Water whose way out lies lower runs on visibly
-      // even over flat stretches; water with no way out (a pond) barely drifts toward its shore.
-      const dx = (p % GN) - (i % GN), dz = ((p / GN) | 0) - ((i / GN) | 0), fall = Math.max(0, lvl[i] - lvl[p]) * K2;
-      const drains = root[i] < lvl[i] - 0.05;
-      const s = Math.min(1, (drains ? DRAIN_FLOW : 0.15) + fall * 3);
-      FX[i] = dx * s; FZ[i] = dz * s;
-      // A still channel runs the way it was painted.
-      const t = Math.min(N - 1, ((i / GN) | 0) / K2 | 0) * N + Math.min(N - 1, (i % GN) / K2 | 0), hint = W.hint[t];
-      if (!drains && hint >= 0 && wet[t] === 1) { FX[i] = DIRS[hint][0] * HINT_FLOW; FZ[i] = DIRS[hint][1] * HINT_FLOW; }
+    FX[i] = FZ[i] = 0;
+    const t = Math.min(N - 1, ((i / GN) | 0) / K2 | 0) * N + Math.min(N - 1, (i % GN) / K2 | 0), hint = W.hint[t];
+    if (far[i] < Infinity) {
+      // down the distance's slope; faster where the surface falls, slower where the water is wide
+      const gx = i % GN, gz = (i / GN) | 0;
+      const ddx = (gx < GN - 1 ? at(i, i + 1) : far[i]) - (gx > 0 ? at(i, i - 1) : far[i]);
+      const ddz = (gz < GN - 1 ? at(i, i + GN) : far[i]) - (gz > 0 ? at(i, i - GN) : far[i]);
+      const len = Math.hypot(ddx, ddz), p = parent[i], fall = p >= 0 ? Math.max(0, lvl[i] - lvl[p]) * K2 : 0;
+      const s = Math.min(1, DRAIN_FLOW * Math.min(1, Math.max(0.2, NARROW / Math.max(1, wid[i]))) + fall * 3);
+      let vx = len > 1e-6 ? -ddx / len : 0, vz = len > 1e-6 ? -ddz / len : 0;
+      // Beside a bank water runs along it: take out the part heading into or away from the shore (the distance
+      // alone bulges out from every narrow place, which would fan the current in toward mid-channel).
+      const mx = M[Math.min(i + 1, GN * GN - 1)] - M[Math.max(i - 1, 0)], mz = M[Math.min(i + GN, GN * GN - 1)] - M[Math.max(i - GN, 0)], ml = Math.hypot(mx, mz);
+      const bank = Math.max(0, Math.min(1, 1.25 - (dist[i] - 1) / BANK_REACH));
+      if (ml > 0.02 && bank > 0) {
+        const nx = mx / ml, nz = mz / ml, d = vx * nx + vz * nz;
+        vx -= nx * d * bank; vz -= nz * d * bank;
+        const l2 = Math.hypot(vx, vz);
+        if (l2 > 1e-6) { vx /= l2; vz /= l2; }
+      }
+      FX[i] = vx * s; FZ[i] = vz * s;
+    } else if (hint >= 0 && wet[t] === 1) {
+      // A still channel runs the way it was painted; other water with no way out (a pond) lies still.
+      FX[i] = DIRS[hint][0] * HINT_FLOW; FZ[i] = DIRS[hint][1] * HINT_FLOW;
     }
   }
-  // smooth the flow a little (the flood's parents are axis-aligned)
+  // smooth the flow (the distance's slope still turns in steps on the sample grid)
   const fx2 = SCR.fx2, fz2 = SCR.fz2;
-  for (let q = 0; q < nbox; q++) { const i = box[q]; fx2[i] = FX[i]; fz2[i] = FZ[i]; }
-  for (let q = 0; q < nbox; q++) {
-    const i = box[q];
-    if (!core(i)) continue;
-    let sx = fx2[i], sz = fz2[i], n = 1;
-    for (const j of nb(i, tmp)) if (core(j)) { sx += fx2[j]; sz += fz2[j]; n++; }
-    FX[i] = sx / n; FZ[i] = sz / n;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let k = 0; k < nc; k++) { const i = cores[k]; fx2[i] = FX[i]; fz2[i] = FZ[i]; }
+    for (let k = 0; k < nc; k++) {
+      const i = cores[k], gx = i % GN;
+      let sx = fx2[i], sz = fz2[i], n = 1;
+      if (gx > 0 && M[i - 1] >= 0.5) { sx += fx2[i - 1]; sz += fz2[i - 1]; n++; }
+      if (gx < GN - 1 && M[i + 1] >= 0.5) { sx += fx2[i + 1]; sz += fz2[i + 1]; n++; }
+      if (i >= GN && M[i - GN] >= 0.5) { sx += fx2[i - GN]; sz += fz2[i - GN]; n++; }
+      if (i + GN < GN * GN && M[i + GN] >= 0.5) { sx += fx2[i + GN]; sz += fz2[i + GN]; n++; }
+      FX[i] = sx / n; FZ[i] = sz / n;
+    }
   }
   // the surface reaches a little past the core (the ground hides what's above it): nearest core level
-  let front = SCR.qa, next = SCR.qb, nf = 0;
+  let nf = 0;
   for (let q = 0; q < nbox; q++) if (core(box[q])) front[nf++] = box[q];
   for (let step = 0; step < 6 && nf; step++) {
     let nn = 0;
@@ -291,21 +449,6 @@ export function settle(W: World): [number, number, number, number] | null {
   }
 
   // ---------- 4. carve the bed ----------
-  // Distance from the shore (in samples, capped), so wide water deepens toward its middle.
-  let nd = 0;
-  for (let q = 0; q < nbox; q++) {
-    const i = box[q];
-    if (!core(i)) continue;
-    for (const j of nb(i, tmp)) if (!core(j)) { dist[i] = 1; front[nd++] = i; break; }
-  }
-  for (let d = 1; d < DEEP_REACH + 2 && nd; d++) {
-    let nn = 0;
-    for (let q = 0; q < nd; q++) for (const j of nb(front[q], tmp)) {
-      if (!core(j) || dist[j] <= d + 1) continue;
-      dist[j] = d + 1; next[nn++] = j;
-    }
-    [front, next] = [next, front]; nd = nn;
-  }
   for (let q = 0; q < nbox; q++) {
     const i = box[q], t = Math.min(1, Math.max(0, (M[i] - 0.22) / 0.56)); // a gentle bank, not a cut
     const deep = core(i) && dist[i] < 255 ? Math.min(1, Math.max(0, (dist[i] - 2) / (DEEP_REACH - 2))) : 0;
