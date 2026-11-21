@@ -341,6 +341,20 @@ function dress(g: Grown, shape?: Shape): Model {
       model.box = box;
     },
   };
+  // the roots from above, carried on under the soil well past what shows (twice as far again), wandering and
+  // thinning out (a path worn over one bares it)
+  model.roots = K.limbs.filter((l) => l.root).map((l, n) => {
+    const pts = l.nodes.map((i) => [K.pos[i].x * S, K.pos[i].z * S, K.radius[i] * S]);
+    const [ax, az] = pts[pts.length - 2], [bx, bz, br] = pts[pts.length - 1], len = Math.hypot(bx - pts[0][0], bz - pts[0][1]);
+    let ux = (bx - ax) / (Math.hypot(bx - ax, bz - az) || 1), uz = (bz - az) / (Math.hypot(bx - ax, bz - az) || 1), x = bx, z = bz;
+    for (let k = 1; k <= 5; k++) {
+      const turn = Math.sin(g.twist * 5 + n * 2.3 + k * 1.7) * 0.35, c = Math.cos(turn), sn = Math.sin(turn);
+      [ux, uz] = [ux * c - uz * sn, ux * sn + uz * c];
+      x += ux * len * 0.4; z += uz * len * 0.4;
+      pts.push([x, z, Math.max(0.01 * S, br * (1 - 0.15 * k))]);
+    }
+    return pts.flat();
+  });
   model.reshape!(shape ?? {});
   return model;
 }

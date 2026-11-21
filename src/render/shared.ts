@@ -92,6 +92,7 @@ uniform sampler2D uSnowMap; uniform float uSnowMapOn;
 uniform vec2 uFormDir; uniform float uForm; uniform vec3 uShadowTint; uniform float uShadowHue; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
 uniform float uT1; uniform float uT2; uniform float uT3; uniform float uHalfMix;
 uniform float uCloud; uniform float uCloudScale; uniform float uCloudSpeed; uniform float uTime;
+float pathCode = 0.0;
 ${NOISE}`;
 
 // Banded, hue-shifted lighting: luminance of the lit result picks one of four bands.
@@ -109,6 +110,17 @@ const TOON_BODY = `
   if (uForm > 0.0) L += uForm * dot(normalize(vWNrm).xz, uFormDir);
   float dz = (bayer4(gl_FragCoord.xy) - 0.47) * uDither * uDitherScale;
   L += dz;
+#ifdef PATH_CODES
+  // dirt sits below the turf: within a pixel or two of the edge toward the sun, the bank shades it; at the far
+  // edge the bank's face catches the light (the map is flipped: +z on the island runs down the image)
+  if (mod(pathCode, 2.0) > 0.5) {
+    vec2 sd = vec2(uFormDir.x, -uFormDir.y), t1 = floor(sd + 0.5) / PATH_CODES, t2 = floor(sd * 2.0 + 0.5) / PATH_CODES;
+    // (into the toon bands outright, as a hand-drawn bevel: the pixel against the bank in shadow, the next in half shade)
+    if (texture2D(map, vMapUv + t1).a < 0.5) L = min(L, uT1 - 0.03);
+    else if (texture2D(map, vMapUv + t2).a < 0.5) L = min(L, uT2 - 0.03);
+    else if (texture2D(map, vMapUv - t1).a < 0.5) L = max(L, uT3 + 0.03);
+  }
+#endif
   vec3 c = diffuseColor.rgb;
   // snow: how much settles comes from the snow map on the ground, a per-surface share elsewhere (roofs and
   // rocks stay patchy); large blobs with fine grain at their edges, and a dithered band of thin snow around them
@@ -117,6 +129,9 @@ const TOON_BODY = `
     float up = vWNrm.y, cov = uSnowCover;
     if (uSnowGround > 0.5 && uSnowMapOn > 0.5) cov = texture2D(uSnowMap, (vWPos.xz + 16.0) / 32.0).r; // the 32×32 island
     cov *= uSnow * mix(0.8, 1.0, smoothstep(uSnowUp, 1.0, up)); // slopes hold a little less
+#ifdef PATH_CODES
+    if (mod(floor(pathCode / 4.0), 2.0) > 0.5) cov *= 0.4; // trodden down the middle
+#endif
     float n = vnoise(vWPos.xz * 1.7 + 11.0) * 0.55 + vnoise(vWPos.xz * 5.0) * 0.3 + vnoise(vWPos.xz * uPPU) * 0.15;
     float lim = cov * 1.2 - 0.1;
     if (n < lim || (n < lim + 0.07 && bayer4(gl_FragCoord.xy) < 0.5)) {
@@ -128,6 +143,16 @@ const TOON_BODY = `
     }
   }
   if (uWet > 0.0 && !snowed && uSnowable > 0.5) c *= 1.0 - 0.17 * uWet * step(0.3, vWNrm.y); // rain-darkened ground and roofs
+#ifdef PATH_CODES
+  // dirt soaks darker still, and in steady rain its low spots fill with water (grey with the sky, a lit pixel or two)
+  if (uWet > 0.0 && !snowed && mod(pathCode, 2.0) > 0.5) {
+    c *= 1.0 - 0.12 * uWet;
+    if (mod(floor(pathCode / 2.0), 2.0) > 0.5 && uWet > 0.3) {
+      c = mix(c, vec3(0.13, 0.18, 0.22), smoothstep(0.3, 0.7, uWet));
+      L += 0.12 * smoothstep(0.3, 0.7, uWet);
+    }
+  }
+#endif
   vec3 albedo = c;
   vec3 sT = mix(vec3(dot(uShadowTint, vec3(0.299, 0.587, 0.114))), uShadowTint, uShadowHue);
   if (L < uT1) c *= sT;
@@ -362,10 +387,19 @@ export interface ToonOpts {
   gridTiles?: number;
   /** Ground: faint ledge lines across steep faces at every multiple of this height (the level height), 0 = none. */
   strata?: number;
+  /**
+   * The path image (its size in texels): the map's alpha carries what each path pixel is (see PATH_DIRT in
+   * features). Dirt lies a little below the turf: the edge toward the sun is shaded by the low bank, the far edge
+   * lit; rain stands in its low spots, and snow lies thinner on the trodden middle.
+   */
+  pathCodes?: number;
+  /** With pathCodes, drawn without a cut-out: where the path image is empty, this colour (the stairs' earth). */
+  pathFallback?: string;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0 }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0, pathCodes = 0, pathFallback }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
+  if (pathCodes) m.defines = { PATH_CODES: pathCodes.toFixed(1) };
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
     s.uniforms.uDitherScale = { value: ditherScale };
@@ -389,6 +423,9 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
+    if (pathCodes) fs = fs.replace('#include <map_fragment>', '#include <map_fragment>\n  pathCode = sampledDiffuseColor.a < 0.5 ? 0.0 : floor((1.0 - sampledDiffuseColor.a) * 255.0 + 0.5);' +
+      (pathFallback ? '\n  if (sampledDiffuseColor.a < 0.5) diffuseColor = vec4(uPathFallback, 1.0);' : ''));
+    if (pathFallback) { s.uniforms.uPathFallback = { value: new THREE.Color(pathFallback) }; fs = 'uniform vec3 uPathFallback;\n' + fs; }
     if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
     if (rock) fs = 'uniform sampler2D uRockMap;\nvarying float vLip;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + ROCK_BODY);
     if (clumps) fs = 'uniform vec3 uAccent; uniform float uAccentShare; uniform float uAccentOn;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + CLUMP_BODY);
@@ -460,6 +497,6 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     }
     s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${sway}-${!!rock}-${!!gridTiles}-${strata}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${sway}-${!!rock}-${!!gridTiles}-${strata}-${pathCodes}-${!!pathFallback}`;
   return m;
 }

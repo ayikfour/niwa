@@ -4,18 +4,19 @@ import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
-import { U, srgb } from './render/shared';
+import { PPU, U, srgb } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
 import type { Tuning } from './ui/lookPanel';
 import { createBuildMenu } from './ui/buildMenu';
 import { ThumbClient } from './render/thumbClient';
 import { readSave, writeSave } from './world/save';
-import { ITEMS } from './objects/catalog';
+import { ITEMS, type ItemId } from './objects/catalog';
 import { History } from './tools/history';
 import { BRUSH, Tools } from './tools/tools';
 import { STROKE } from './tools/gridStroke';
 import { Objects } from './world/objects';
+import type { Threshold } from './world/pathNet';
 import { loadStarter, starterLand } from './world/starterScene';
 import { Editor } from './world/edit';
 import { bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
@@ -36,7 +37,7 @@ import { glassMat } from './objects/build';
 import { createClockPanel } from './ui/clockPanel';
 import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
-import { HALF, HN, K, N, Surface, World } from './world/world';
+import { DIRS, HALF, HN, K, N, Surface, World } from './world/world';
 
 // ---------- renderer ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -79,7 +80,8 @@ starterLand(new Editor(world, objects));
 world.updatePlateau(); // objects are placed (and checked against slopes) on the land as it now is
 loadStarter(objects);
 if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
-const water = new Water(world), features = new Features(world, true), ambient = new Ambient(world);
+// (the paths' first build waits until they know the buildings' doors and the growing conditions, further down)
+const water = new Water(world), features = new Features(world, true, false), ambient = new Ambient(world);
 // what lives on the water, and the heights its reflections are traced over
 const life = new WaterLife(world), reflectMap = new ReflectMap();
 let waterSaw = '', waterLifeDirty = false;
@@ -89,11 +91,27 @@ features.gravelIslands = () => objects.records.filter((r) => world.isGravel(...w
 let gravelSaw = '';
 const gravelKey = () => features.gravelIslands!().map((o) => `${o.x.toFixed(2)},${o.z.toFixed(2)}`).join(';');
 gravelSaw = gravelKey(); features.repaintGravel(); // the first paint ran before it knew what stands in the gravel
+/** The tiles just in front of each building (its +Z side as turned), with the way back to it (a DIRS index). */
+function thresholds(): Threshold[] {
+  const out: Threshold[] = [];
+  for (const r of objects.records) {
+    const def = ITEMS[r.item];
+    if (!def.grid || !def.rotates || r.item === 'torii') continue;
+    const d = [3, 1, 2, 0][r.rot % 4]; // front +z, +x, -z, -x as turned: the way back is -z, -x, +z, +x
+    for (const [tx, tz] of Objects.frontWaterTiles(r.item, r.x, r.z, r.rot)) out.push({ tx, tz, d });
+  }
+  return out;
+}
+function doorKey() { return thresholds().map((t) => `${t.tx},${t.tz},${t.d}`).sort().join(';'); }
 /** How bridges (red lacquer and dark decks), buildings (dark roofs and timber) and stonework look in the water. */
 const MIRROR_BRIDGE = '#7c3a2c', MIRROR_BUILDING = '#4b4540', MIRROR_STONE = '#8e8f88';
 scene.add(water.group, features.group, ambient.group, life.group);
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
+grass.onPath = (x, z) => features.onPath(x, z);
+grass.pending = (x, z) => features.queued(x, z);
+// once a queued repaint is done, the grass makes way where the paths' curves now reach
+features.onPainted = (areas) => grass.rebuildAreas(areas);
 // Growing conditions (moisture, shade, exposure, wear) tint the ground and choose what grows on it.
 const ecology = new Ecology(world);
 const crownsOf = () => canopiesOf(objects.records, (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
@@ -116,6 +134,39 @@ function updateCrowns() {
 updateCrowns();
 ecology.refresh();
 terrain.ecology = ecology; grass.ecology = ecology;
+// paths lead up to the fronts of buildings, and look damp, dusty or mossy by the ground they cross
+features.thresholds = thresholds; features.ecology = ecology; features.renderer = renderer;
+features.deferPaint = true; // local repaints go over the next frames (see features.update)
+// what a path steps around (how far it keeps off, in tiles: a trunk, a rock, a lantern or basin, a shrub), and
+// the grown trees' roots that run across it
+const SHY: Partial<Record<ItemId, number>> = { rock: 0.3, bush: 0.28, camellia: 0.28, hydrangea: 0.28, sasa: 0.28, lantern: 0.2, tsukubai: 0.34, shishiOdoshi: 0.34 };
+const shyOf = (item: ItemId) => ITEMS[item].canopy ? 0.14 : SHY[item] ?? 0;
+const near = (x: number, z: number, tx: number, tz: number, reach: number) => Math.abs(x + HALF - tx - 0.5) < reach && Math.abs(z + HALF - tz - 0.5) < reach;
+features.around = {
+  obstacles: (tx, tz) => objects.records.filter((r) => shyOf(r.item) && near(r.x, r.z, tx, tz, 2))
+    .map((r) => ({ x: (r.x + HALF) * PPU, z: (r.z + HALF) * PPU, r: shyOf(r.item) * PPU })),
+  roots: (tx, tz) => objects.records.flatMap((r) => {
+    const roots = ITEMS[r.item].canopy && near(r.x, r.z, tx, tz, 2.5) ? objects.modelOf(r.id)?.roots : undefined;
+    return roots ? roots.map((L) => L.map((v, k) => k % 3 === 0 ? (r.x + v + HALF) * PPU : k % 3 === 1 ? (r.z + v + HALF) * PPU : v * PPU)) : [];
+  }),
+};
+/** Each thing a path steps around or a root runs from, as it stands (a regrown tree's roots change). */
+const aroundKeys = () => new Map(objects.records.filter((r) => shyOf(r.item)).map((r) => {
+  const roots = objects.modelOf(r.id)?.roots;
+  return [`${r.id}:${r.x.toFixed(2)},${r.z.toFixed(2)},${roots ? roots.reduce((t, L) => t + L.reduce((a, v) => a + v, 0), 0).toFixed(3) : ''}`, r] as const;
+}));
+let aroundSaw = aroundKeys(), aroundGrown = -1;
+/** Repaint the paths around whatever came, went or changed beside them. */
+function refreshAround() {
+  const keys = aroundKeys(), mask = new Uint8Array(N * N);
+  for (const [k, r] of [...keys].filter(([k]) => !aroundSaw.has(k)).concat([...aroundSaw].filter(([k]) => !keys.has(k))))
+    if (k) markTiles(mask, [Math.floor(r.x + HALF), Math.floor(r.z + HALF), Math.floor(r.x + HALF), Math.floor(r.z + HALF)], 2);
+  aroundSaw = keys;
+  const areas = tileRegions(mask);
+  if (areas.length) features.repaintPaths(areas, true);
+}
+let doorsSaw = doorKey();
+features.build();
 terrain.build(cur.ground);
 objects.reposition();
 grass.build();
@@ -170,7 +221,7 @@ function mirrorKey() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 type Rect = [number, number, number, number];
 const grow = (r: TileRect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
@@ -179,14 +230,37 @@ const worldBox = (r: TileRect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[
 const waterIn = (r: TileRect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r[0]; x <= r[2]; x++) if (world.isWater(x, z) || world.isPainted(x, z)) return true; return false; };
 
 /** Refresh after an edit. Mid-stroke the reflections and life on the water wait for the stroke to end. */
-function refreshEdits() { refreshLand(); if (tools.stroking) waterLifeDirty = true; else refreshWaterLife(); }
-function refreshLand() {
+/** After an edit: the land, then (a frame later, and only if the ground, water or bridges changed) the reflections and life on the water. */
+function refreshEdits() { if (refreshLand()) waterLifeDirty = true; }
+/** Refresh what an edit changed; true when the ground, water or bridges did (what the water mirrors and carries). */
+function refreshLand(): boolean {
   worldDirty = false;
   const was = drawn, now = landState();
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
   let fenceChanged = false, bridgeChanged = false, pinned = false, onlyPinned = true;
+  let stairsNear = false;
   const banks = new Uint8Array(N * N), outlines = new Uint8Array(N * N), repaint = new Uint8Array(N * N);
   const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone || v === Surface.Gravel || v === Surface.Paddy; // drawn in the path image
+  // A tile turning between grass, dirt and stone on flat ground (no level change or bridge beside it) can't move
+  // the ground or the water (only a path across a level change does, as stairs; the water only asks whether a tile
+  // is water): it needs only its paint, its grass and the ground's tint (wear) around it.
+  const walkable = (v: number) => v === Surface.Grass || v === Surface.Dirt || v === Surface.Stone;
+  const flatAround = (x: number, z: number) => {
+    if (world.bridge[world.idx(x, z)]) return false;
+    const lv = world.level(x, z);
+    return DIRS.every(([dx, dz]) => world.hasLand(x + dx, z + dz) && world.level(x + dx, z + dz) === lv && !world.bridge[world.idx(x + dx, z + dz)]);
+  };
+  // a flight of steps is laid out from the tiles around its head and foot (a turn there, a straight approach to
+  // spread into): a change within two tiles of one may move its ground
+  // (only when this edit moves a flight at all: most strokes beside one leave it as it was)
+  const stairsMoved = World.flightKey(world.layFlights()) !== World.flightKey(world.flights);
+  const nearStairs = (x: number, z: number) => {
+    if (!stairsMoved) return false;
+    for (let dz = -3; dz <= 3; dz++) for (let dx = -3; dx <= 3; dx++) if (world.rampTile(x + dx, z + dz) || (world.inBounds(x + dx, z + dz) && was.stairs[world.idx(x + dx, z + dz)])) return true;
+    return false;
+  };
+  const surfOnly = new Uint8Array(N * N);
+  let anySurfOnly = false;
   const mark = (r: Rect | null, x: number, z: number): Rect => r ? [Math.min(r[0], x), Math.min(r[1], z), Math.max(r[2], x), Math.max(r[3], z)] : [x, z, x, z];
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
@@ -194,9 +268,12 @@ function refreshLand() {
     // Land added or removed moves the island outline, whose displacement reaches about two tiles around it.
     const landed = was.land[t] !== now.land[t];
     if (landed) markTiles(outlines, [x, z, x, z], 3);
-    if (leveled || surfaced || padChanged || landed) {
+    if (surfaced && !leveled && !padChanged && !landed && walkable(was.surf[t]) && walkable(now.surf[t]) && flatAround(x, z) && !nearStairs(x, z)) {
+      paths = mark(paths, x, z); surfOnly[t] = 1; anySurfOnly = true;
+    } else if (leveled || surfaced || padChanged || landed) {
       land = mark(land, x, z);
       if (leveled || surfaced || landed) onlyPinned = false;
+      if (surfaced || leveled) stairsNear ||= nearStairs(x, z);
       if (pathy(was.surf[t]) || pathy(now.surf[t])) paths = mark(paths, x, z);
       pinned ||= padChanged;
     }
@@ -229,11 +306,12 @@ function refreshLand() {
   if (paths) markTiles(repaint, paths, 3);
   const pathRepaints = () => tileRegions(repaint);
   const ground = banks.slice();
-  if (land) markTiles(ground, land, 1);
+  // (around a flight of steps, as far as it may reach: its ground follows the tiles about its head and foot)
+  if (land) markTiles(ground, land, stairsNear ? 4 : 1);
   const groundAreas = tileRegions(ground);
   if (!groundAreas.length) {
     const repaints = pathRepaints();
-    if (fenceChanged || repaints.length) features.build(repaints);
+    if (fenceChanged || repaints.length) features.build(repaints, [], paths ? [paths] : []); // the ground didn't move
     else if (bridgeChanged) features.rebuildBridges();
     if (deco) {
       // A building pad or fence came or went: the wear around it changes too.
@@ -241,7 +319,8 @@ function refreshLand() {
       ecology.refresh([area]); terrain.retint([area]);
       grass.rebuild(area); snowDirty = true;
     }
-    return;
+    if (anySurfOnly) surfaceChanged(surfOnly);
+    return bridgeChanged || !!deco;
   }
 
   waterTiles = -1;
@@ -284,13 +363,14 @@ function refreshLand() {
   const repaints = pathRepaints();
   const groundedFeatures = updated.some((dirty, t) => dirty && (pathy(now.surf[t]) || was.fence[t] || now.fence[t] ||
     bankMouths(world, t % N, Math.floor(t / N)).length));
-  if (fenceChanged || repaints.length || groundedFeatures) features.build(repaints);
+  if (fenceChanged || repaints.length || groundedFeatures) features.build(repaints, updatedAreas, paths ? [paths] : []);
   else if (bridgeChanged || wet || updated.some((dirty, t) => dirty && now.bridge[t])) features.rebuildBridges();
 
   const grassTiles = updated.slice();
   for (const area of updatedAreas) markTiles(grassTiles, area, 1);
   for (let i = 0; i < grassTiles.length; i++) grassTiles[i] ||= ecoTiles[i];
   if (deco) markTiles(grassTiles, deco, 1);
+  if (anySurfOnly) surfaceChanged(surfOnly);
   if (stroking) {
     // grass on the edited tiles themselves now (so none pokes out of fresh water), the ring around them later
     grass.rebuildAreas(updatedAreas);
@@ -299,16 +379,42 @@ function refreshLand() {
   for (const area of updatedAreas) objects.reposition(worldBox(area));
   if (!stroking) ambient.placeFlies();
   snowDirty = true;
+  return true;
+}
+
+/**
+ * Tiles that only turned between grass and path on flat ground: the grass on them goes (or comes back) now; the
+ * wear they cause, its tint and the grass around them follow (after the stroke, mid-stroke).
+ */
+function surfaceChanged(tiles: Uint8Array) {
+  const areas = tileRegions(tiles), ring = tiles.slice();
+  for (const area of areas) markTiles(ring, area, 2);
+  grass.rebuildAreas(areas);
+  if (tools.stroking) {
+    for (let i = 0; i < ring.length; i++) { pending.eco[i] ||= ring[i]; pending.grass[i] ||= ring[i]; }
+    pending.any = true;
+  } else {
+    const around = tileRegions(ring);
+    ecology.refresh(around); terrain.retint(around); grass.rebuildAreas(around);
+  }
+  snowDirty = true;
 }
 
 /** What a stroke left for later: the conditions, tints and grass around the edit, and the fireflies. */
 const pending = { eco: new Uint8Array(N * N), grass: new Uint8Array(N * N), any: false };
+/** One step of the catch-up per frame (together they'd overrun one): conditions, ground tint, grass, then fireflies. */
+let catchStage = 0;
 function catchUp() {
-  const eco = tileRegions(pending.eco);
-  ecology.refresh(eco); terrain.retint(eco);
-  grass.rebuildAreas(tileRegions(pending.grass));
-  ambient.placeFlies();
-  pending.eco.fill(0); pending.grass.fill(0); pending.any = false;
+  if (catchStage === 0) { const eco = tileRegions(pending.eco); ecology.refresh(eco); features.repaintPaths(eco, true); }
+  else if (catchStage === 1) terrain.retint(tileRegions(pending.eco));
+  else if (catchStage === 2) grass.rebuildAreas(tileRegions(pending.grass));
+  else {
+    ambient.placeFlies();
+    pending.eco.fill(0); pending.grass.fill(0); pending.any = false;
+    catchStage = 0;
+    return;
+  }
+  catchStage++;
 }
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
@@ -341,16 +447,27 @@ const syncToolbar = () => {
     tools.selected ? ITEMS[tools.selected.item].label : tools.selectedBridge ? 'Bridge' : null, tools.selected ? tools.selected.item : null);
   renderer.domElement.classList.toggle('tool', tools.tool !== null);
 };
-/** Trees were placed, moved or removed: refresh the shade under their crowns, then the ground and grass there. */
+/** Trees were placed, moved or removed: refresh the shade under their crowns, then the ground, paths and grass there. */
 function refreshShade() {
   const areas = updateCrowns();
   if (!areas.length) return;
-  ecology.refresh(areas); terrain.retint(areas); grass.rebuildAreas(areas);
+  ecology.refresh(areas); terrain.retint(areas); features.repaintPaths(areas, true); grass.rebuildAreas(areas);
 }
 tools.onChange = syncToolbar; history.onChange = () => {
-  syncToolbar(); scheduleSave(); snowDirty = true; refreshShade();
+  syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); refreshAround();
   if (mirrorKey() !== waterSaw) refreshWaterLife();
   const g = gravelKey(); if (g !== gravelSaw) { gravelSaw = g; features.repaintGravel(); }
+  // a building came, went or turned: the paths at its front (old and new) lead to the door
+  const d = doorKey();
+  if (d !== doorsSaw) {
+    const mask = new Uint8Array(N * N);
+    for (const k of new Set([...doorsSaw.split(';'), ...d.split(';')])) if (k && !(doorsSaw.split(';').includes(k) && d.split(';').includes(k))) {
+      const [x, z] = k.split(',').map(Number);
+      markTiles(mask, [x, z, x, z], 3);
+    }
+    doorsSaw = d;
+    features.build(tileRegions(mask), []);
+  }
 }; syncToolbar();
 
 // ---------- autosave ----------
@@ -557,13 +674,23 @@ function frame(now: number) {
   tools.update();
   // mid-stroke the land refreshes a few times a second (the diff gathers every tile painted in between), so
   // a drag never rebuilds on every frame; it catches up the moment the stroke ends
-  if (worldDirty && (!tools.stroking || now - refreshedAt > 90)) { refreshedAt = now; refreshEdits(); }
+  // mid-stroke the paths repaint over the next frames, starting under the cursor (no frame carries it all)
+  features.holdSettle = tools.stroking;
+  const strokeAt = tools.strokeTile;
+  if (strokeAt) features.focus = strokeAt;
+  let refreshed = false;
+  if (worldDirty && (!tools.stroking || now - refreshedAt > 90)) { refreshedAt = now; refreshEdits(); refreshed = true; }
+  // the stroke's catch-up, a step a frame once it's over (not with a refresh)
+  const catching = pending.any && !worldDirty && !tools.stroking && !refreshed;
+  if (catching) catchUp();
+  // (not in a frame that already refreshed the land or caught up: the two together would overrun it)
+  if (!refreshed && !catching) features.update();
   if (grassDirty) { grassDirty = false; grass.build(); }
-  if (pending.any && !worldDirty && !tools.stroking) catchUp();
-  if (waterLifeDirty && !worldDirty && !tools.stroking) refreshWaterLife();
+  if (waterLifeDirty && !worldDirty && !tools.stroking && !refreshed && !catching) refreshWaterLife();
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt, rig.k);
   objects.update(U.uTime.value);
+  if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); } // a tree regrew to suit its place
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   const tScene = performance.now();

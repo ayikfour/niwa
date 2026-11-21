@@ -27,6 +27,11 @@ export interface Model {
   box?: THREE.Box3;
   /** Stretch a grown tree to a height and spread in place (while its handles are dragged). */
   reshape?: (shape: Shape) => void;
+  /**
+   * A grown tree's surface roots seen from above, each a line of points (x, z, radius; from the foot outward,
+   * relative to it), running on under the soil past what shows (a path worn over them bares them there).
+   */
+  roots?: number[][];
 }
 
 const UP = new THREE.Vector3(0, 1, 0), WHITE = new THREE.Color(1, 1, 1);

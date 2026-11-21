@@ -28,7 +28,7 @@ const MAX_PER_TILE = 40;
 const pickCell = <T>(cells: readonly T[], r: number) => cells[Math.min(cells.length - 1, Math.floor(r * cells.length))];
 /** Grass tufts along each tile edge where the ground drops to a lower level. */
 const FRINGE_PER_EDGE = Math.round(4 * SPRITE_COUNT);
-const CHUNK = 12;
+const CHUNK = 6; // small enough that an edit's regrowth rebuilds little (a stroke regrows a tile or two at a time)
 const CHUNKS = Math.ceil(N / CHUNK);
 /** Steeper than this (rise per unit) is a cliff face: bare rock, no tufts. */
 const CLIFF_SLOPE = 1.1;
@@ -48,6 +48,10 @@ export class Grass {
   get count() { return this.tuftCount; }
   /** Tiles where no tufts grow (under buildings). */
   blocked?: (tx: number, tz: number) => boolean;
+  /** Is a point painted over (a path's curve cutting into a grass tile)? Nothing grows there. */
+  onPath?: (x: number, z: number) => boolean;
+  /** Is a tile's path paint still to come (its tufts wait for it)? */
+  pending?: (tx: number, tz: number) => boolean;
   /** Growing conditions; without them every tuft is plain grass. */
   ecology?: Ecology;
   /** Wildflowers are out (spring and summer). */
@@ -133,7 +137,11 @@ export class Grass {
   /** One tile's tufts (its own random stream, so neighbours never shift when it changes). */
   private grow(tx: number, tz: number) {
     const out: Tuft[] = [], W = this.world;
-    if (!W.hasLand(tx, tz) || W.surface(tx, tz) !== Surface.Grass || this.blocked?.(tx, tz)) return out;
+    // a path tile grows tufts too, on the grass either side of the band and along a dirt path's turf edge (not on
+    // stairs, nor while its paint is still to come)
+    const surf = W.surface(tx, tz), pathTile = surf === Surface.Dirt || surf === Surface.Stone;
+    if (!W.hasLand(tx, tz) || (surf !== Surface.Grass && !pathTile) || this.blocked?.(tx, tz)) return out;
+    if (pathTile && (this.pending?.(tx, tz) || DIRS.some(([dx, dz]) => W.ramp(tx, tz, tx + dx, tz + dz)))) return out;
     const mouths = bankMouths(W, tx, tz);
     for (const [dx, dz] of DIRS) {
       const x = tx + dx, z = tz + dz;
@@ -150,7 +158,7 @@ export class Grass {
     for (let k = 0; k < n; k++) {
       const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
       const tall = rand() < this.params.tallShare && !W.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
-      if (inEntrance(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
+      if (inEntrance(x, z) || this.onPath?.(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
           (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
       out.push({ x, z, tall, v, sway: tall ? 1.4 : 1, cell: tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
         mode: this.bladeMode(x, z, hash3(tx, tz, k, 62)) });
@@ -268,7 +276,7 @@ export class Grass {
     const n = Math.min(MAX_PER_TILE, Math.round(variety * SPRITE_COUNT * cover + rand()));
     for (let k = 0; k < n; k++) {
       const x = tx - HALF + 0.05 + rand() * 0.9, z = tz - HALF + 0.05 + rand() * 0.9, v = rand(), pick = rand(), choose = rand();
-      if (inEntrance(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE) continue;
+      if (inEntrance(x, z) || this.onPath?.(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE) continue;
       eco.sample(x, z, c);
       const sun = 1 - c.shade, open = sun * (1 - c.wear) * (1 - 0.6 * c.moisture);
       const flowers = this.flowering ? 1 : 0;

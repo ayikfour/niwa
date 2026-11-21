@@ -161,6 +161,8 @@ export class Tools {
   get panning() { return this.tool === null && !this.grab && !this.bridgeGrab; }
   /** A land stroke is being dragged. */
   get stroking() { return this.down && this.wstroke !== null; }
+  /** The tile a land stroke is on now (null between strokes). */
+  get strokeTile() { return this.wstroke?.grid.tile ?? null; }
 
   setTool(t: ToolId) {
     if (this.tool === 'bridge') this.cancelBridgeDraft();
@@ -333,6 +335,11 @@ export class Tools {
         else if (t === 'dirtPath' || t === 'stonePath') {
           sweep(E.path(x, z, t === 'stonePath', this.features.bridgeElevations));
           sweep(this.pathBridgeStep([x, z]));
+          // steps climb one level at a time: across a taller drop the path doesn't join (say so, or it looks broken)
+          const W = this.world, p = w.prev;
+          if (p && Math.abs(p[0] - x) + Math.abs(p[1] - z) === 1 && W.isPath(x, z) && W.isPath(p[0], p[1]) && Math.abs(W.level(x, z) - W.level(p[0], p[1])) >= 2)
+            this.showTip('Too steep for steps: climb one level at a time');
+          w.prev = [x, z];
         }
         else if (t === 'fence') sweep(E.fence(x, z));
         else if (t === 'gravel') { for (const [bx, bz] of E.landTiles(x, z, this.brush)) sweep(E.gravel(bx, bz)); }

@@ -48,6 +48,23 @@ export const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 export const dirIndex = (dx: number, dz: number) => DIRS.findIndex(([x, z]) => x === dx && z === dz);
 
 /** Everything about the land itself (not the placed objects): what undo snapshots. */
+/**
+ * A flight of steps where a path crosses a level change. Along it, distances run from the edge of the drop
+ * downhill (`sign`: along +x/+z or −x/−z, by `dx`/`dz`); across it, from the middle of its lanes.
+ */
+export interface StairFlight {
+  dx: number; dz: number; sign: number; hi: number; lo: number;
+  /** The upper tiles' row (x for an x-flight, else z) and its first and last lane. */
+  row: number; l0: number; l1: number;
+  /** Share of its lanes that are stone paths. */
+  stone: number;
+  /** The drop's edge (world, along), the lanes' middle (world, across) and half their width. */
+  edge: number; across: number; half: number;
+  /** How far it reaches back into the upper ground from the edge, and out onto the lower. */
+  a: number; b: number;
+  /** From the top: where each tread starts (from the edge), its depth, and its height. */
+  treads: { f: number; len: number; y: number }[];
+}
 export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array }
 
 /** A change of current smaller than this (in either component) isn't worth redrawing the water for. */
@@ -317,6 +334,11 @@ export class World {
     const G = this.G, gx = Math.max(1, Math.min(GN - 2, Math.round((wx + HALF) * K2))), gz = Math.max(1, Math.min(GN - 2, Math.round((wz + HALF) * K2))), i = gz * GN + gx;
     return Math.hypot(G[i + 1] - G[i - 1], G[i + GN] - G[i - GN]) * K2 / 2;
   }
+  /** Which way and how steeply the ground rises at a point: rise per unit along x and along z. */
+  gradAt(wx: number, wz: number): [number, number] {
+    const G = this.G, gx = Math.max(1, Math.min(GN - 2, Math.round((wx + HALF) * K2))), gz = Math.max(1, Math.min(GN - 2, Math.round((wz + HALF) * K2))), i = gz * GN + gx;
+    return [(G[i + 1] - G[i - 1]) * K2 / 2, (G[i + GN] - G[i - GN]) * K2 / 2];
+  }
   /** Plateau outline warp per sample (fixed: it depends only on position), filled on first use. */
   private static warpX: Float32Array | null = null;
   private static warpZ: Float32Array | null = null;
@@ -442,45 +464,133 @@ export class World {
       if (this.inBounds(tx, tz) && this.pinned[this.idx(tx, tz)]) return true;
     return false;
   }
+  /** The stair flights as last laid out (see layFlights), for the step meshes and what keeps off them. */
+  flights: StairFlight[] = [];
   /**
-   * Where a path crosses a level change, form four treads per level across the two path tiles.
+   * Lay out a flight of steps wherever a path crosses a one-level change (steps climb one level at a time; a taller
+   * drop doesn't join): neighbouring lanes are one flight, as wide as all of them. Four steps, as comfortable a
+   * pitch as there's room for: a flight spreads back along a path that runs straight on (up into the upper tile
+   * behind, out onto the lower one beyond), but keeps clear of a turn or junction at its head or foot (the path
+   * turns on a landing there) and leaves a landing on a tile it shares with the next flight (a taller climb is
+   * flights with landings between). The ground takes the
+   * treads' heights across the lanes' whole width (applyRamps); the step meshes are built on them.
    */
-  private applyRamps(gx0: number, gz0: number, gx1: number, gz1: number) {
-    // a tile can top several ramps (a ridge with paths down both sides): each point takes the lowest candidate
-    const ramp = new Map<number, number>();
+  layFlights(): StairFlight[] {
+    const groups = new Map<string, { dx: number; dz: number; hi: number; lo: number; row: number; lanes: number[]; stone: Map<number, number> }>();
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!this.rampTile(tx, tz)) continue;
+      if (!this.isPath(tx, tz)) continue;
       for (const [dx, dz] of DIRS) {
-        const ux = tx + dx, uz = tz + dz;
-        if (!this.isPath(ux, uz) || this.level(ux, uz) >= this.level(tx, tz)) continue;
-        const hi = this.level(tx, tz), drop = hi - this.level(ux, uz), cx = tx + 0.5 - HALF, cz = tz + 0.5 - HALF;
-        const run = Math.min(2, Math.max(1, drop * 0.75 + 0.25));
-        const ax = Math.max(0, (tx - 2) * K2), bx = Math.min(GN - 1, (tx + 3) * K2);
-        const az = Math.max(0, (tz - 2) * K2), bz = Math.min(GN - 1, (tz + 3) * K2);
-        for (let gz = Math.max(az, gz0); gz <= Math.min(bz, gz1); gz++) for (let gx = Math.max(ax, gx0); gx <= Math.min(bx, gx1); gx++) {
-          const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx;
-          const forward = (x - cx) * dx + (z - cz) * dz;
-          const across = Math.abs((x - cx) * dz - (z - cz) * dx);
-          if (across > 0.48 || forward < 0.5 - run / 2 || forward > 0.5 + run / 2) continue;
-          const t = Math.min(1, Math.max(0, (forward - 0.5 + run / 2) / run));
-          // Four treads per level across the two path tiles.
-          const e = Math.min(drop, Math.floor(t * 4 * drop + 1e-6) / 4);
-          const y = (hi - e) * LH, was = ramp.get(i);
-          if (was === undefined || y < was) ramp.set(i, y);
-          this.lip[i] = Math.max(this.lip[i], hi * LH);
-        }
+        const nx = tx + dx, nz = tz + dz;
+        if (!this.isPath(nx, nz) || this.level(nx, nz) !== this.level(tx, tz) - 1) continue;
+        const hi = this.level(tx, tz), lo = this.level(nx, nz), row = dx ? tx : tz, key = `${dx}:${dz}:${row}:${hi}`;
+        const g = groups.get(key) ?? groups.set(key, { dx, dz, hi, lo, row, lanes: [], stone: new Map() }).get(key)!;
+        g.lanes.push(dx ? tz : tx);
+        g.stone.set(dx ? tz : tx, +(this.surface(tx, tz) === Surface.Stone || this.surface(nx, nz) === Surface.Stone));
       }
+    }
+    const out: StairFlight[] = [];
+    for (const g of groups.values()) {
+      g.lanes.sort((a, b) => a - b);
+      for (let s = 0; s < g.lanes.length;) {
+        let e = s;
+        while (e + 1 < g.lanes.length && g.lanes[e + 1] === g.lanes[e] + 1) e++;
+        const lanes = g.lanes.slice(s, e + 1);
+        out.push(this.layFlight(g.dx, g.dz, g.hi, g.lo, g.row, g.lanes[s], g.lanes[e], lanes.reduce((t, l) => t + g.stone.get(l)!, 0) / lanes.length));
+        s = e + 1;
+      }
+    }
+    return out;
+  }
+  /** A flight layout's fingerprint (two layouts with the same one shape the ground the same). */
+  static flightKey(list: readonly StairFlight[]) {
+    return list.map((s) => `${s.dx},${s.dz},${s.row},${s.l0},${s.l1},${s.hi},${s.lo},${s.a.toFixed(4)},${s.b.toFixed(4)},${s.stone}`).sort().join(';');
+  }
+  private layFlight(dx: number, dz: number, hi: number, lo: number, row: number, l0: number, l1: number, stone: number): StairFlight {
+    const sign = dx + dz, tile = (along: number, lane: number) => (dx ? [along, lane] : [lane, along]) as [number, number];
+    // how far the flight may reach into an end tile (and past it), going away from the edge along (ox, oz):
+    // what it would like, and the most it may take
+    const room = (along: number, lv: number, away: number): [number, number] => {
+      const ox = dx ? away : 0, oz = dz ? away : 0, px = dz ? 1 : 0, pz = dx ? 1 : 0;
+      const same = (x: number, z: number) => this.isPath(x, z) && this.level(x, z) === lv;
+      let pref = Infinity, max = Infinity;
+      for (let lane = l0; lane <= l1; lane++) {
+        const [x, z] = tile(along, lane);
+        const sideways = (x: number, z: number, own: boolean) => [-1, 1].some((k) => {
+          const sx = x + px * k, sz = z + pz * k, l = dx ? sz : sx;
+          return same(sx, sz) && !(own && l >= l0 && l <= l1);
+        });
+        // another level change at this tile (it's the foot of one flight and the head of the next)
+        const shared = DIRS.some(([ex, ez]) => !(ex === -ox && ez === -oz) && this.ramp(x, z, x + ex, z + ez));
+        let p: number, m: number;
+        if (sideways(x, z, true)) { p = 0.15; m = 0.3; } // the path turns (or branches) here: it does so on a landing
+        else if (shared) { p = 0.35; m = 0.35; } // keep a landing between the two flights
+        else if (!same(x + ox, z + oz)) { p = 0.45; m = 0.5; } // a dead end, or the path leaves no other way
+        else {
+          // straight on: into the next tile, up to its middle, or all of it when the path runs straight on past it
+          const bx = x + ox, bz = z + oz, plain = !sideways(bx, bz, false) && !DIRS.some(([ex, ez]) => this.ramp(bx, bz, bx + ex, bz + ez));
+          p = 0.5; m = plain ? 1 : 0.6;
+        }
+        pref = Math.min(pref, p); max = Math.min(max, m);
+      }
+      return [pref, max];
+    };
+    const up = room(row, hi, -sign), down = room(row + sign, lo, sign);
+    // the comfortable flight: four 0.3-tile treads to the level (about 32°); squeezed, the same steps, steeper
+    const ideal = 1.2;
+    let a = Math.min(up[0], ideal / 2), b = Math.min(down[0], ideal - a);
+    a = Math.min(up[0], ideal - b);
+    const rest = ideal - a - b, spareA = up[1] - a, spareB = down[1] - b;
+    if (rest > 0) {
+      const more = Math.min(rest, spareA + spareB), ta = Math.min(spareA, Math.max(more / 2, more - spareB));
+      a += ta; b += more - ta;
+    }
+    const treads: StairFlight['treads'] = [], T = (a + b) / 4;
+    for (let i = 0; i < 4; i++) treads.push({ f: -a + i * T, len: T, y: (hi - i / 4) * LH });
+    return {
+      dx, dz, hi, lo, l0, l1, row, sign, stone,
+      edge: row + 0.5 - HALF + sign * 0.5, across: (l0 + l1 + 1) / 2 - HALF, half: (l1 - l0 + 1) / 2, a, b, treads,
+    };
+  }
+  /** Does a point lie on a flight of steps (grass keeps off them)? */
+  onStairs(wx: number, wz: number, margin = 0.05) {
+    for (const s of this.flights) {
+      const f = ((s.dx ? wx : wz) - s.edge) * s.sign, c = Math.abs((s.dx ? wz : wx) - s.across);
+      if (f >= -s.a - margin && f <= s.b + margin && c <= s.half) return true;
+    }
+    return false;
+  }
+  /** The ground under each flight takes its treads' heights (across its lanes' whole width, shared edges and all). */
+  private applyRamps(gx0: number, gz0: number, gx1: number, gz1: number) {
+    this.flights = this.layFlights();
+    // a tile can top several flights (a ridge with paths down both sides): each point takes the lowest
+    const ramp = new Map<number, number>();
+    for (const s of this.flights) {
+      const p0 = s.edge - (s.sign > 0 ? s.a : s.b), p1 = s.edge + (s.sign > 0 ? s.b : s.a);
+      const c0 = s.across - s.half + 0.02, c1 = s.across + s.half - 0.02;
+      const [x0, x1, z0, z1] = s.dx ? [p0, p1, c0, c1] : [c0, c1, p0, p1];
+      for (let gz = Math.max(gz0, Math.ceil((z0 + HALF) * K2 - 1e-6)); gz <= Math.min(gz1, Math.floor((z1 + HALF) * K2 + 1e-6)); gz++)
+        for (let gx = Math.max(gx0, Math.ceil((x0 + HALF) * K2 - 1e-6)); gx <= Math.min(gx1, Math.floor((x1 + HALF) * K2 + 1e-6)); gx++) {
+          const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx, f = ((s.dx ? x : z) - s.edge) * s.sign;
+          let y = s.lo * LH;
+          if (f < s.b - 1e-6) for (const t of s.treads) { if (f >= t.f - 1e-6) y = t.y; else break; }
+          const was = ramp.get(i);
+          if (was === undefined || y < was) ramp.set(i, y);
+          this.lip[i] = Math.max(this.lip[i], s.hi * LH);
+        }
     }
     for (const [i, y] of ramp) { this.plat[i] = y; this.soft[i] = 1; }
   }
-  /** A path tile with a path on a lower neighbouring tile. */
-  private rampTile(tx: number, tz: number) {
+  /** A path tile with a path on a lower neighbouring tile (the head of a flight of steps). */
+  rampTile(tx: number, tz: number) {
     if (!this.isPath(tx, tz)) return false;
-    return DIRS.some(([dx, dz]) => this.isPath(tx + dx, tz + dz) && this.level(tx + dx, tz + dz) < this.level(tx, tz));
+    return DIRS.some(([dx, dz]) => this.isPath(tx + dx, tz + dz) && this.level(tx + dx, tz + dz) === this.level(tx, tz) - 1);
   }
-  /** Do two neighbouring path tiles join across a level change? */
+  /**
+   * Do two neighbouring path tiles join across a level change? Steps climb one level at a time: across a taller
+   * drop the path doesn't join (each side ends at the cliff).
+   */
   ramp(ax: number, az: number, bx: number, bz: number) {
-    return this.isPath(ax, az) && this.isPath(bx, bz) && this.level(ax, az) !== this.level(bx, bz);
+    return this.isPath(ax, az) && this.isPath(bx, bz) && Math.abs(this.level(ax, az) - this.level(bx, bz)) === 1;
   }
   /** Refresh the ground samples G0 and G over a block of samples (after hills, plateaus or water changed). */
   updateGround(gx0 = 0, gz0 = 0, gx1 = GN - 1, gz1 = GN - 1) {

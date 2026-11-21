@@ -78,10 +78,10 @@ export const TUNE = {
     width: 0.34,
     widthVariation: 0.08,
     edgeRoughness: 2.2,
-    /** Dirt mottling: dark, mid and light tones. */
-    dirtDark: '#705238',
-    dirtMid: '#7a5a3e',
-    dirtLight: '#826042',
+    /** Dirt: the loose soil at the sides, the mid tone, and the firm, paler tread (a palette step apart, or they snap to one colour). */
+    dirtDark: '#604430',
+    dirtMid: '#7c5b3e',
+    dirtLight: '#9c7b55',
     /** Pebbles and grass clumps (1 = the default amount, 0 = none). */
     pebbles: 1,
     grassClumps: 1,

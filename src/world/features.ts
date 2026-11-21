@@ -4,16 +4,20 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { hash3, PPU, toonMat } from '../render/shared';
 import { boxGeo, colMat, texMat } from '../render/textures';
 import { DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APRON, bankMouths, bridgeLanding, bridgeLandingState, bridgeProfiles,
-  deckCode, directionTo, joinedDeck, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile, type LandingMouth } from './bridges';
+  deckCode, joinedDeck, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { CAP, STRINGER, bridgeSupports, type Pier, type Point } from './bridgeSupports';
 import type { BridgePlan } from './edit';
 import { tileRegions, type TileRect } from './regions';
+import { buildPathNet, SEG, type PathNet, type Threshold } from './pathNet';
+import type { Conditions, Ecology } from './ecology';
 import { DIRS, HALF, K2, LH, N, Surface, World } from './world';
 
 // ---------- path painting ----------
 // One texel per art pixel; noise scales and edge widths are in 16-px units times S, so paths keep the same
 // shape at any density and the extra pixels go into finer edges and cobbles.
 const P = PPU, S = PPU / 16, PX = N * P;
+/** The path surface is built in chunks of this many tiles a side. */
+const CHUNK = 6, CHUNKS = Math.ceil(N / CHUNK);
 /**
  * One island's path image and material. Each Features owns its own: the build menu's scratch island
  * must never paint over the real island's paths.
@@ -25,7 +29,7 @@ function makePathLayer(showGrid: boolean) {
   const img = ctx.createImageData(PX, PX);
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true, form: 0.45, gridTiles: showGrid ? N : 0 });
+  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true, form: 0.45, gridTiles: showGrid ? N : 0, pathCodes: PX });
   mat.polygonOffset = true; mat.polygonOffsetFactor = -1; mat.polygonOffsetUnits = -1;
   return { ctx, img, tex, mat };
 }
@@ -38,89 +42,6 @@ function vnoise(x: number, y: number, salt: number) {
   return a + (b - a) * s(xf) + (c - a) * s(yf) + (a - b - c + d) * s(xf) * s(yf);
 }
 
-/**
- * A path tile's ribbon, in island pixels: the centreline pieces (segments, with curves already cut into
- * short segments) and the solid squares where four path tiles meet. Links run to the four edge
- * midpoints (and to a corner, for a diagonal step with nothing beside it); a turn curves from one
- * midpoint to the other around the tile centre, so painted corners become bends and staircases wiggle.
- */
-interface Ribbon { seg: number[]; box: number[]; bridge: LandingMouth[] }
-function ribbonOf(W: World, tx: number, tz: number): Ribbon {
-  const seg: number[] = [], box: number[] = [];
-  const cx = (tx + 0.5) * P, cz = (tz + 0.5) * P, h = P / 2;
-  const joinsFrom = (fx: number, fz: number, x: number, z: number) => {
-    if (!W.inBounds(x, z)) return false;
-    const direction = directionTo([x, z], [fx, fz]);
-    return (direction >= 0 && bridgeLanding(W, x, z, direction)) ||
-      (W.isPath(x, z) && (W.level(x, z) === W.level(fx, fz) || (direction >= 0 && W.ramp(fx, fz, x, z))));
-  };
-  const joins = (x: number, z: number) => joinsFrom(tx, tz, x, z);
-  const link = DIRS.map(([dx, dz]) => joins(tx + dx, tz + dz));
-  // is a path tile a turn (exactly one link along x and one along z)?
-  const turn = (x: number, z: number) => {
-    if (!W.isPath(x, z)) return false;
-    const l = DIRS.map(([dx, dz]) => joinsFrom(x, z, x + dx, z + dz));
-    return l.filter(Boolean).length === 2 && l[0] !== l[1];
-  };
-  const mid = (d: number) => [cx + DIRS[d][0] * h, cz + DIRS[d][1] * h];
-  const line = (ax: number, az: number, bx: number, bz: number) => seg.push(ax, az, bx, bz);
-  // a bend from one edge midpoint to another, pulled toward the centre (quadratic, in short pieces);
-  // `k` straightens it toward the chord (0 = round bend, 1 = straight across the corner)
-  const bend = (a: number, b: number, k = 0) => {
-    const [ax, az] = mid(a), [bx, bz] = mid(b);
-    const cx2 = cx + ((ax + bx) / 2 - cx) * k, cz2 = cz + ((az + bz) / 2 - cz) * k;
-    let px = ax, pz = az;
-    for (let q = 1; q <= 8; q++) {
-      const t = q / 8, u = 1 - t, x = u * u * ax + 2 * u * t * cx2 + t * t * bx, z = u * u * az + 2 * u * t * cz2 + t * t * bz;
-      line(px, pz, x, z); px = x; pz = z;
-    }
-  };
-  const n = link.filter(Boolean).length;
-  const perp = (a: number, b: number) => (a < 2) !== (b < 2); // DIRS: 0, 1 run along x; 2, 3 along z
-  if (n === 2 && link[0] !== link[1]) {
-    // a turn: one bend. In a staircase (the tiles it links to turn too) it cuts across the corner,
-    // so a diagonal stroke reads as a gently winding diagonal, not a zigzag
-    const [a, b] = link.flatMap((l, d) => l ? [d] : []);
-    const stairs = [a, b].filter((d) => turn(tx + DIRS[d][0], tz + DIRS[d][1])).length;
-    bend(a, b, [0, 0.45, 0.8][stairs]);
-  } else {
-    // straight runs, ends and junctions: spokes to the centre, with bends filling the inner corners
-    link.forEach((l, d) => { if (l) { const [x, z] = mid(d); line(cx, cz, x, z); } });
-    if (n >= 3) for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) if (link[a] && link[b] && perp(a, b)) bend(a, b);
-    if (n === 0) line(cx, cz, cx, cz); // a lone tile: a round patch
-  }
-  // diagonal steps with no path beside them: a spoke to the shared corner
-  for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-    if (!joins(tx + dx, tz + dz) || joins(tx + dx, tz) || joins(tx, tz + dz)) continue;
-    line(cx, cz, cx + dx * h, cz + dz * h);
-  }
-  // wide paths: where this tile and the three around a corner are all path, fill the quarter between the centres
-  for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-    if (!(joins(tx + dx, tz) && joins(tx, tz + dz) && joins(tx + dx, tz + dz))) continue;
-    box.push(Math.min(cx, cx + dx * h), Math.min(cz, cz + dz * h), Math.max(cx, cx + dx * h), Math.max(cz, cz + dz * h));
-  }
-  return { seg, box, bridge: bankMouths(W, tx, tz) };
-}
-
-/** Distance (px) from a point to a ribbon's centreline and fills. */
-function ribbonDist(r: Ribbon, x: number, z: number) {
-  let d2 = Infinity;
-  const s = r.seg;
-  for (let k = 0; k < s.length; k += 4) {
-    const ax = s[k], az = s[k + 1], ex = s[k + 2] - ax, ez = s[k + 3] - az, l = ex * ex + ez * ez;
-    const t = l ? Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l)) : 0;
-    const qx = x - ax - ex * t, qz = z - az - ez * t;
-    d2 = Math.min(d2, qx * qx + qz * qz);
-  }
-  const b = r.box;
-  for (let k = 0; k < b.length; k += 4) {
-    const qx = Math.max(b[k] - x, 0, x - b[k + 2]), qz = Math.max(b[k + 1] - z, 0, z - b[k + 3]);
-    d2 = Math.min(d2, qx * qx + qz * qz);
-  }
-  return Math.sqrt(d2);
-}
-
-/** Repaint the path image over a block of tiles (default: all of it). */
 /** Something standing in raked gravel (a rock, a lantern, a basin): the rake circles it. `r` is its radius. */
 export interface GravelIsland { x: number; z: number; r: number }
 
@@ -222,108 +143,273 @@ function paintPaddy(W: World, tx: number, tz: number, put: (px: number, pz: numb
   }
 }
 
-function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 1], islands: readonly GravelIsland[] = [], phase: PaddyPhase = 0) {
+/** Mud, dust and the sky in a puddle, for the conditions a path lies in. */
+const MUD = [86, 64, 46], DUST = [150, 126, 94], PUDDLE = [104, 122, 130], MOSS = [86, 104, 64], GROUT = [100, 106, 98];
+const mixC = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
+
+/**
+ * One stone of a stone path, laid in its own frame: `s` runs along the path (from the start of its stretch) and `a`
+ * across it (from the centreline), within a half width `w`: slabs of varied lengths across the path, in two
+ * staggered lanes where it's broad. Each has its own tone and a lit and a shaded edge; the joints between are
+ * grout or moss (more moss where it's damp or shaded), now and then grass. Null: grass shows through there.
+ */
+function stoneAt(s: number, a: number, w: number, seed: number, px: number, pz: number, damp: number) {
+  const j = 1; // joints a pixel or two wide (at 32 px a tile a path is only some 26 px across)
+  // one lane of slabs, or two staggered ones on a broad path
+  const lanes = w > 0.42 * P ? 2 : 1, split = (hash3(seed, 3, 0, 511) - 0.5) * 0.16 * P;
+  const lane = lanes === 2 && a > split ? 1 : 0;
+  const lo = lanes === 2 && lane ? split : -w, hi = lanes === 2 && !lane ? split : w, len = (lanes === 2 ? 0.36 : 0.3) * P;
+  // walk the stones of this lane from just before the stretch's start until one covers s
+  let b0 = -(1 + hash3(seed, lane + 7, 0, 512)) * len, k = 0, b1 = b0;
+  for (; k < 12; k++) {
+    b1 = b0 + len * (0.7 + 0.6 * hash3(seed, lane + 7, k, 513));
+    if (s < b1) break;
+    b0 = b1;
+  }
+  const id = hash3(seed, lane + 7, k, 514), edge = Math.min(s - b0, b1 - s, a - lo, hi - a);
+  if (edge < j) {
+    if (hash3(px, pz, 0, 515) > 0.82) return null; // grass in the joint
+    return hash3(px, pz, 0, 516) < 0.35 + 0.5 * damp ? MOSS : GROUT;
+  }
+  const base = 140 + (id - 0.5) * 28, warm = (hash3(seed, lane, k, 517) - 0.5) * 8;
+  let c = [base + warm, base + 7, base - 2];
+  // lit on the near edges, shaded on the far ones; moss creeping in from the edges where it's damp
+  if (s - b0 < 1.5 * S || a - lo < 1.5 * S) c = c.map((v) => v + 16);
+  else if (b1 - s < 1.5 * S || hi - a < 1.5 * S) c = c.map((v) => v - 14);
+  if (edge < 2 * S && hash3(px, pz, 0, 518) < damp * 0.45) c = mixC(c, MOSS, 0.7);
+  return c;
+}
+
+/**
+ * What a path pixel tells the shader, in its alpha (255 less these bits; anything at or above half is drawn):
+ * dirt (sunk a little below the turf: its edges take the light and shade of a low bank), a low spot where rain
+ * stands, the trodden middle (snow lies thinner there), and the turf edge (grass may stand on it).
+ */
+export const PATH_DIRT = 1, PATH_RUT = 2, PATH_TROD = 4, PATH_TURF = 8;
+/** Something a path steps around (in island pixels): it bends away and narrows a little. */
+export interface PathObstacle { x: number; z: number; r: number }
+/** What stands beside the paths, from the game: what they step around, and tree roots running across them. */
+export interface PathSurroundings {
+  /** Obstacles near a tile. */
+  obstacles?: (tx: number, tz: number) => PathObstacle[];
+  /** Roots near a tile, each a line of points (x, z, radius; island pixels) from the trunk outward. */
+  roots?: (tx: number, tz: number) => number[][];
+}
+
+/**
+ * Repaint the path image over a block of tiles (default: all of it): paths from the network's smooth
+ * centrelines, plus the gravel, the rice fields and the worn patches at bridge landings.
+ */
+function paintPaths(W: World, layer: PathLayer, net: PathNet, r: TileRect = [0, 0, N - 1, N - 1], islands: readonly GravelIsland[] = [], phase: PaddyPhase = 0,
+  cond?: (x: number, z: number) => Conditions, only?: ReadonlySet<number>, bodies?: { gravel: Int8Array; paddy: Int8Array }, around?: PathSurroundings) {
   const tx0 = Math.max(0, r[0]), tz0 = Math.max(0, r[1]), tx1 = Math.min(N - 1, r[2]), tz1 = Math.min(N - 1, r[3]);
   if (tx0 > tx1 || tz0 > tz1) return;
-  const img = layer.img, data = img.data;
-  for (let pz = tz0 * P; pz < (tz1 + 1) * P; pz++) data.fill(0, (pz * PX + tx0 * P) * 4, (pz * PX + (tx1 + 1) * P) * 4);
-  const put = (px: number, pz: number, c: number[]) => { const i = (pz * PX + px) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255; };
-  // ribbons of the block and a ring around it (a pixel near a tile edge measures the neighbour's ribbon too)
-  const rib = new Map<number, Ribbon>();
-  const ribbon = (x: number, z: number) => {
-    const k = z * N + x;
-    let v = rib.get(k);
-    if (!v) { v = W.isPath(x, z) ? ribbonOf(W, x, z) : { seg: [], box: [], bridge: [] }; rib.set(k, v); }
-    return v;
-  };
-  const worn = rgb(TUNE.paths.dirtMid), wornLight = rgb(TUNE.paths.dirtLight), axes = bodyAxes(W, Surface.Gravel), rows = bodyAxes(W, Surface.Paddy);
+  const img = layer.img, data = img.data, G = net.seg;
+  // (`only`: just these tiles of the block; the rest of it keeps what's there)
+  if (only) for (const t of only) { const x = t % N, z = (t / N) | 0; for (let pz = z * P; pz < (z + 1) * P; pz++) data.fill(0, (pz * PX + x * P) * 4, (pz * PX + (x + 1) * P) * 4); }
+  else for (let pz = tz0 * P; pz < (tz1 + 1) * P; pz++) data.fill(0, (pz * PX + tx0 * P) * 4, (pz * PX + (tx1 + 1) * P) * 4);
+  const put = (px: number, pz: number, c: number[], code = 0) => { const i = (pz * PX + px) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255 - code; };
+  const worn = rgb(TUNE.paths.dirtMid), wornLight = rgb(TUNE.paths.dirtLight), axes = bodies?.gravel ?? bodyAxes(W, Surface.Gravel), rows = bodies?.paddy ?? bodyAxes(W, Surface.Paddy);
+  const T = TUNE.paths, dirtW = T.width * P, stoneW = Math.max(0.4, T.width) * P;
+  const dark = rgb(T.dirtDark), midC = rgb(T.dirtMid), light = rgb(T.dirtLight), rut = dark.map((v) => v - 12);
+  // junctions: where two chains meet, their union is rounded (a smooth minimum over this many pixels)
+  const K = 0.18 * P, smin = (a: number, b: number) => { const h = Math.max(K - Math.abs(a - b), 0) / K; return Math.min(a, b) - h * h * K * 0.25; };
+  const chainD: number[] = [], chainId: number[] = [], FAR2 = (stoneW * 1.15 + T.edgeRoughness * S + 3 * S) ** 2;
+  const none: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
+  // how far a path bends away from what stands beside it, and how far off that starts
+  const SHY = 0.2 * P, SHY_REACH = 0.8 * P;
   for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
+    if (only && !only.has(tz * N + tx)) continue;
     if (W.isGravel(tx, tz)) { paintGravel(W, tx, tz, put, islands, axes[tz * N + tx] === 1); continue; }
     if (W.isPaddy(tx, tz)) { paintPaddy(W, tx, tz, put, rows[tz * N + tx] === 1, phase); continue; }
-    if (!W.isPath(tx, tz)) {
-      if (!W.hasLand(tx, tz) || W.surface(tx, tz) !== Surface.Grass) continue;
-      const mouths = bankMouths(W, tx, tz);
-      if (!mouths.length) continue;
-      // A small worn patch grounds the threshold even where the player has
-      // left the approach grassy. Dither back into the grass along its edge.
-      for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
-        const px = tx * P + i, pz = tz * P + j;
-        const x = (px + 0.5) / P - HALF, z = (pz + 0.5) / P - HALF;
-        for (const mouth of mouths) {
-          const [along, across] = landingCoords(mouth, x, z);
-          if (along < LANDING - 1 / P || along > LANDING + LANDING_APRON) continue;
-          const width = mouth.widths[across < 0 ? 0 : 1];
-          const reach = landingApronWidth(width, along) - 0.012;
-          const fade = Math.min(1, (reach - Math.abs(across)) * 12, (LANDING + LANDING_APRON - along) * 9);
-          if (fade <= hash3(px, pz, 0, 81)) continue;
-          put(px, pz, vnoise(px / (4 * S), pz / (4 * S), 34) > 0.62 ? wornLight : worn);
-          break;
-        }
+    if (!W.hasLand(tx, tz) || W.isWater(tx, tz)) continue;
+    const t = tz * N + tx, path = W.isPath(tx, tz), lv = W.level(tx, tz), mouths = bankMouths(W, tx, tz);
+    // the curves cut a little into the grass tiles beside a path (never under a building or onto another surface)
+    // (only the pieces on this level that can reach into this tile at all)
+    const tcx = (tx + 0.5) * P, tcz = (tz + 0.5) * P, reach2 = (1.35 * P) ** 2;
+    const segs = path || (W.surface(tx, tz) === Surface.Grass && !W.pinned[t]) ? net.bins[t].filter((i) => {
+      const o = i * SEG;
+      if (G[o + 12] > lv || lv > G[o + 13]) return false;
+      const ax = G[o], az = G[o + 1], ex = G[o + 2] - ax, ez = G[o + 3] - az, l = ex * ex + ez * ez;
+      const u = l ? Math.max(0, Math.min(1, ((tcx - ax) * ex + (tcz - az) * ez) / l)) : 0, qx = tcx - ax - ex * u, qz = tcz - az - ez * u;
+      return qx * qx + qz * qz < reach2;
+    }) : [];
+    const boxes = net.boxes[t], doors = net.doors[t];
+    if (!segs.length && !mouths.length) continue;
+    const obs = segs.length && around?.obstacles ? around.obstacles(tx, tz).filter((o) => Math.hypot(o.x - tcx, o.z - tcz) < o.r + SHY_REACH + 0.75 * P) : [];
+    const roots = segs.length && around?.roots ? around.roots(tx, tz) : [];
+    // the stairs' ramp is no slope for rain to cut into (its treads are flat)
+    const ramped = path && DIRS.some(([dx, dz]) => W.ramp(tx, tz, tx + dx, tz + dz));
+    // inside a broad plaza (a tile here or beside it has path all round) people cross every way: no tracks, no turf
+    const deep = (x: number, z: number) => W.isPath(x, z) && [-1, 0, 1].every((dz) => [-1, 0, 1].every((dx) => W.isPath(x + dx, z + dz) && W.level(x + dx, z + dz) === W.level(x, z)));
+    const broad = path && (deep(tx, tz) || DIRS.some(([dx, dz]) => deep(tx + dx, tz + dz)));
+    // off a path tile, only the strip a curve's band can reach into (most of a grass tile beside a path is grass)
+    let i0 = 0, i1 = P - 1, j0 = 0, j1 = P - 1;
+    if (!path && !mouths.length) {
+      const far = Math.sqrt(FAR2) + (obs.length ? SHY : 0);
+      let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+      for (const k of segs) {
+        const o = k * SEG;
+        x0 = Math.min(x0, G[o], G[o + 2]); x1 = Math.max(x1, G[o], G[o + 2]); z0 = Math.min(z0, G[o + 1], G[o + 3]); z1 = Math.max(z1, G[o + 1], G[o + 3]);
       }
-      continue;
+      i0 = Math.max(0, Math.floor(x0 - far) - tx * P); i1 = Math.min(P - 1, Math.ceil(x1 + far) - tx * P);
+      j0 = Math.max(0, Math.floor(z0 - far) - tz * P); j1 = Math.min(P - 1, Math.ceil(z1 + far) - tz * P);
     }
-    const stone = W.surface(tx, tz) === Surface.Stone, own = ribbon(tx, tz);
-    const near: Ribbon[] = [own];
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-      const x = tx + dx, z = tz + dz;
-      if (W.inBounds(x, z) && W.isPath(x, z) && W.level(x, z) === W.level(tx, tz)) near.push(ribbon(x, z));
-    }
-    // half-width (tiles): earth wanders; the stone path keeps an even line of broad slabs
-    const T = TUNE.paths, base = stone ? Math.max(0.4, T.width) : T.width, swing = stone ? 0.03 : T.widthVariation;
-    const dark = rgb(T.dirtDark), midC = rgb(T.dirtMid), light = rgb(T.dirtLight);
-    const tuftAt = 1 - (1 - 0.76) * T.grassClumps, tuftMid = 1 - (1 - 0.86) * T.grassClumps, pebAt = 1 - 0.1 * T.pebbles;
-    for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
+    // the conditions and the ground's slope, sampled once for each 4 × 4 pixels
+    const condAt: (Conditions | undefined)[] = [], slopeAt: ([number, number] | undefined)[] = [];
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const px = tx * P + i, pz = tz * P + j, x = px + 0.5, z = pz + 0.5;
+      // beside a rock, a lantern or a trunk the path bends away and narrows (the band is drawn as if this pixel
+      // stood that much nearer to it)
+      let sx = x, sz = z, pinch = 0;
+      for (const o of obs) {
+        const ox = x - o.x, oz = z - o.z, dd = Math.hypot(ox, oz), R = o.r + SHY_REACH;
+        if (dd >= R || dd < 1e-3) continue;
+        const k = Math.min(1, (R - dd) / SHY_REACH), f = k * k * (3 - 2 * k);
+        sx -= ox / dd * f * SHY; sz -= oz / dd * f * SHY; pinch = Math.max(pinch, f);
+      }
+      // the nearest centreline of each chain nearby, and the nearest of all (whose stretch we're on); and the
+      // nearest walked line (an inner one is only filled in, never walked along)
+      chainD.length = 0; chainId.length = 0;
+      let best = Infinity, bi = -1, bt = 0, walked = Infinity;
+      for (const k of segs) {
+        const o = k * SEG, ax = G[o], az = G[o + 1], ex = G[o + 2] - ax, ez = G[o + 3] - az, l = ex * ex + ez * ez;
+        const u = l ? Math.max(0, Math.min(1, ((sx - ax) * ex + (sz - az) * ez) / l)) : 0;
+        const qx = sx - ax - ex * u, qz = sz - az - ez * u, d2 = qx * qx + qz * qz, c = G[o + 15];
+        const at = chainId.indexOf(c);
+        if (at < 0) { chainId.push(c); chainD.push(d2); } else if (d2 < chainD[at]) chainD[at] = d2;
+        if (d2 < best) { best = d2; bi = k; bt = u; }
+        if (!G[o + 16] && d2 < walked) walked = d2;
+      }
+      // too far from any path to be painted (the widest band, with its rough edge): nothing more to work out
+      if (best > FAR2 && !boxes.length && !doors.length && !mouths.length) continue;
+      best = Math.sqrt(best);
       let d = Infinity;
-      for (const rb of near) d = Math.min(d, ribbonDist(rb, x, z));
-      let w = (base + swing * (vnoise(px / (14 * S), pz / (14 * S), 39) * 2 - 1)) * P;
-      // Give each landing its own apron. The very end sits under the last
-      // plank and tapers back into the user's painted ribbon.
+      for (const cd of chainD) d = d === Infinity ? Math.sqrt(cd) : smin(d, Math.sqrt(cd));
+      // what the stretch carries here
+      let stone = 0, traffic = 0.5, tip = 0, s = 0, a = 0, seed = 0, framed = bi >= 0;
+      if (bi >= 0) {
+        const o = bi * SEG, f = (k: number) => G[o + k] + (G[o + k + 1] - G[o + k]) * bt;
+        const q = f(4), qm = (G[o + 4] + G[o + 5]) / 2;
+        stone = f(6); traffic = f(8); tip = f(10); seed = G[o + 14];
+        s = (q - Math.floor(qm)) * P;
+        const ex = G[o + 2] - G[o], ez = G[o + 3] - G[o + 1], l = Math.hypot(ex, ez);
+        a = l ? ((sx - G[o]) * ez - (sz - G[o + 1]) * ex) / l : 0;
+        if (!l) framed = false;
+      }
+      // plazas (solid where four path tiles meet) and door thresholds fill outright
+      let inBox = false;
+      for (let k = 0; k < boxes.length; k += 5) {
+        const qx = Math.max(boxes[k] - sx, 0, sx - boxes[k + 2]), qz = Math.max(boxes[k + 1] - sz, 0, sz - boxes[k + 3]), bd = Math.hypot(qx, qz);
+        if (bd < 0.5) inBox = true;
+        if (bd < d) { if (bd <= best) { stone = boxes[k + 4]; traffic = 0.7; tip = 0; framed = false; } d = bd; }
+      }
+      let door = false;
+      for (const dr of doors) {
+        const into = (dr.x - x) * dr.dx + (dr.z - z) * dr.dz, side = Math.abs((x - dr.x) * dr.dz - (z - dr.z) * dr.dx);
+        if (into >= -0.5 && into < 0.34 * P && side < 0.44 * P) { door = true; d = 0; stone = dr.stone; traffic = 1; tip = 0; framed = false; }
+      }
+      // a bridge's landing: the band opens out to the deck's width, and stops under its last plank
+      let w = ((dirtW + (stoneW - dirtW) * stone) * (0.88 + 0.24 * traffic) * (1 - 0.25 * tip) +
+        (1 - stone) * T.widthVariation * P * (vnoise(px / (14 * S), pz / (14 * S), 39) * 2 - 1)) * (1 - 0.22 * pinch);
       let apron = false, underDeck = false;
-      for (const mouth of own.bridge) {
+      for (const mouth of mouths) {
         const [into, across] = landingCoords(mouth, x / P - HALF, z / P - HALF);
         const width = mouth.widths[across < 0 ? 0 : 1];
-        if (into < LANDING - 2 / P && Math.abs(across) < width) underDeck = true;
+        if (path && into < LANDING - 2 / P && Math.abs(across) < width) underDeck = true;
+        if (!path) {
+          // a small worn patch grounds the threshold even where the approach was left grassy
+          if (into < LANDING - 1 / P || into > LANDING + LANDING_APRON) continue;
+          const reach = landingApronWidth(width, into) - 0.012;
+          const fade = Math.min(1, (reach - Math.abs(across)) * 12, (LANDING + LANDING_APRON - into) * 9);
+          if (fade > hash3(px, pz, 0, 81)) { apron = true; d = 0; }
+          continue;
+        }
         const taper = Math.max(0, 1 - (into - LANDING - 1 / P) / 0.50);
         if (!taper) continue;
         const apronWidth = THREE.MathUtils.lerp(w / P, width, Math.min(1, taper));
-        if (Math.abs(across) <= apronWidth) {
-          apron = true;
-          d = Math.min(d, Math.abs(across) * P);
-          w = Math.max(w, apronWidth * P);
-        }
+        if (Math.abs(across) <= apronWidth) { apron = true; d = Math.min(d, Math.abs(across) * P); w = Math.max(w, apronWidth * P); }
       }
       if (underDeck) continue;
-      // rough edge: a slow wander, a finer nibble, and single pixels dithered across the last one
-      const edge = w + (vnoise(px / (5 * S), pz / (5 * S), 31) * 2 - 1) * T.edgeRoughness * S + (vnoise(px / 2, pz / 2, 38) - 0.5) * 1.6 * S;
-      if (!apron && (d > edge + 0.5 || (d > edge - 0.5 && hash3(px, pz, 0, 40) > 0.5))) continue;
+      if (!path && apron && !segs.length) { put(px, pz, vnoise(px / (4 * S), pz / (4 * S), 34) > 0.62 ? wornLight : worn, PATH_DIRT); continue; }
+      if (d === Infinity) continue;
+      // rough edge: a slow wander, a finer nibble, and single pixels dithered across the last one; on dirt the turf
+      // reaches in here and there in tongues; a dead end also frays out into the grass
+      const edge = w + (vnoise(px / (5 * S), pz / (5 * S), 31) * 2 - 1) * T.edgeRoughness * S * (1 - 0.6 * stone) + (vnoise(px / 2, pz / 2, 38) - 0.5) * 1.6 * S -
+        (1 - stone) * Math.max(0, vnoise(px / (2.4 * S), pz / (2.4 * S), 48) - 0.6) * 6 * S;
+      if (!apron && !door && (d > edge + 0.5 || (d > edge - 0.5 && hash3(px, pz, 0, 40) > 0.5))) continue;
+      if (tip > 0.2 && hash3(px, pz, 0, 43) < tip * 0.9 * Math.min(1, d / Math.max(1, w))) continue;
+      // off a path tile, keep off water and the ground under a building
+      if (!path && (W.wetAt(x / P - HALF, z / P - HALF) > 0.3)) continue;
       const rim = d > edge - 1.5;
-      if (!stone) {
-        // occasional grass clumps, scattered by noise rather than on a grid, mostly toward the edges
+      const ck = (j >> 2) * 8 + (i >> 2);
+      let C = condAt[ck];
+      if (!C) C = condAt[ck] = cond ? { ...cond((tx * P + (i | 3) - 1) / P - HALF, (tz * P + (j | 3) - 1) / P - HALF) } : none;
+      const damp = Math.min(1, Math.max(C.moisture, C.shade * 0.8));
+      // dirt and stone blend where they meet: stones scattered into the dirt, earth washed over the slabs
+      const isStone = stone > 0.97 || (stone > 0.03 && stone + (vnoise(px / (3 * S), pz / (3 * S), 44) - 0.5) * 0.8 > 0.5);
+      if (!isStone) {
+        // grass clumps, more on a quiet path and toward a dead end, mostly toward the edges
+        const g = T.grassClumps * (1.7 - 1.4 * traffic + tip), tuftAt = 1 - 0.24 * g, tuftMid = 1 - 0.14 * g;
         const tuft = vnoise(px / (2.2 * S), pz / (2.2 * S), 32) > (d > w * 0.6 ? tuftAt : tuftMid) && hash3(px, pz, 0, 33) > 0.3;
-        if (!apron && !rim && tuft) continue;
-        // a worn, darker track down the middle; pebbles toward the edges
-        const n = vnoise(px / (4 * S), pz / (4 * S), 34), rr = hash3(px, pz, 0, 35), mid = d < w * 0.45;
-        // mottled in close tones (a light tone over large patches reads as pale blotches once graded)
-        let c = n < 0.38 ? dark : n < 0.8 ? midC : light;
-        if (mid && n < 0.5) c = dark.map((v) => v - 4);
-        // dark grit, and only a rare pale fleck: light specks read as white dots once dithered
-        if (rr < 0.05) c = [96, 70, 48]; else if (rr > 0.996) c = [158, 132, 100];
-        // a few small pebbles, only in the outer band, close to the dirt in tone
-        const peb = d > w * 0.65 && vnoise(px / (1.3 * S), pz / (1.3 * S), 41) > pebAt;
-        put(px, pz, rim ? [104, 78, 52] : peb ? (hash3(px, pz, 0, 42) > 0.6 ? [136, 124, 106] : [116, 104, 90]) : c);
+        if (!apron && !door && !rim && tuft) continue;
+        // a wide path is walked in tracks: between them, away from any walked line, the turf holds on in patches
+        const dw = Math.sqrt(walked), quiet = !door && !apron && !broad && (inBox || dw > best + 1) ? Math.max(0, Math.min(1, (dw - 0.2 * P) / (0.14 * P))) : 0;
+        if (quiet > 0 && vnoise(px / (2.6 * S), pz / (2.6 * S), 49) + (hash3(px, pz, 0, 54) - 0.5) * 0.25 < quiet * 0.75) continue;
+        // a firm, paler tread down the middle and looser, darker soil toward the sides, mottled in broad patches
+        const mid = d < w * 0.42;
+        const n = vnoise(px / (5 * S), pz / (5 * S), 34) + (vnoise(px / (1.6 * S), pz / (1.6 * S), 36) - 0.5) * 0.3 + (mid ? 0.2 : d > w * 0.7 ? -0.14 : 0);
+        let c = n < 0.36 ? dark : n < 0.7 ? midC : light, code = PATH_DIRT;
+        if (rim && c === light) c = midC;
+        if (mid && traffic > 0.3 && tip < 0.5 && !quiet) code |= PATH_TROD;
+        // on a busy path, two ruts; and low spots down the middle where the rain stands
+        const ra = Math.abs(a) / Math.max(1, w), rr = hash3(px, pz, 0, 35);
+        if (framed && traffic > 0.55 && ra > 0.3 && ra < 0.44 && vnoise(px / (3 * S), pz / (3 * S), 46) > 0.32) { c = rut; code |= PATH_RUT; }
+        if (d < w * 0.5 && vnoise(px / (7 * S), pz / (7 * S), 50) > 0.74 - 0.12 * traffic) code |= PATH_RUT;
+        if (rr < 0.04) c = dark.map((v) => v - 14); else if (rr > 0.996) c = [158, 132, 100];
+        const peb = d > w * 0.65 && vnoise(px / (1.3 * S), pz / (1.3 * S), 41) > 1 - 0.1 * T.pebbles * (1 + C.exposure);
+        if (peb && !rim) c = hash3(px, pz, 0, 42) > 0.6 ? [136, 124, 106] : [116, 104, 90];
+        // on a slope the rain runs down the path in thin grooves and washes stones out
+        if (!ramped) {
+          let gr = slopeAt[ck];
+          if (!gr) gr = slopeAt[ck] = W.gradAt((tx * P + (i | 3) - 1) / P - HALF, (tz * P + (j | 3) - 1) / P - HALF);
+          const sl = Math.hypot(gr[0], gr[1]);
+          if (sl > 0.12 && sl < 1.2) {
+            const ux = -gr[0] / sl, uz = -gr[1] / sl, k = Math.min(1, (sl - 0.12) / 0.4);
+            const down = px * ux + pz * uz, cross = pz * ux - px * uz;
+            if (!rim && vnoise(cross / (1.1 * S), down / (7 * S), 52) > 1 - 0.24 * k) { c = rut; code |= PATH_RUT; }
+            else if (hash3(px, pz, 0, 53) < 0.035 * k) c = [128, 118, 104];
+          }
+        }
+        // a tree's roots run across it, showing where the soil has worn off them
+        for (const L of roots) for (let k = 0; k + 5 < L.length; k += 3) {
+          const ax = L[k], az = L[k + 1], ex = L[k + 3] - ax, ez = L[k + 4] - az, l = ex * ex + ez * ez;
+          const u = l ? Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l)) : 0, qx = x - ax - ex * u, qz = z - az - ez * u;
+          const rad = Math.max(1.15, (L[k + 2] + (L[k + 5] - L[k + 2]) * u)), dd = Math.hypot(qx, qz);
+          if (dd > rad || vnoise(px / (2.5 * S), pz / (2.5 * S), 51) < 0.2) continue;
+          // lit along one side of its back, dark below
+          c = dd < rad * 0.55 && qx * ez - qz * ex > 0 ? [122, 98, 74] : [80, 60, 46]; code = PATH_DIRT;
+        }
+        if (d > edge - 1.5 * S) code |= PATH_TURF;
+        // damp ground darkens to mud, with puddles in the wet; exposed ground dries to dust; shade grows moss
+        c = mixC(c, MUD, 0.55 * C.moisture);
+        c = mixC(c, DUST, 0.4 * C.exposure * (1 - C.moisture));
+        if (!rim && C.moisture > 0.45 && vnoise(px / (5 * S), pz / (5 * S), 45) > 1.08 - 0.4 * C.moisture) c = vnoise(px / (5 * S), pz / (5 * S), 45) > 1.13 - 0.4 * C.moisture ? PUDDLE : mixC(PUDDLE, MUD, 0.5);
+        if (C.shade > 0.2 && d > w * 0.45 && hash3(px, pz, 0, 47) < 0.14 * C.shade) c = MOSS;
+        put(px, pz, c, code);
       } else {
-        const C = Math.round(10 * S), row = Math.floor(pz / C), off = (row % 2) * Math.round(5 * S), ci = (px + off) % C, cj = pz % C;
-        const id = Math.floor((px + off) / C) * 7 + row * 13, sh = Math.floor(hash3(id, 0, 0, 36) * 5) * 5 - 10;
-        const joint = ci < S || cj < S;
-        if (joint && hash3(px, pz, 0, 37) > 0.55) continue; // grass and moss between broad stones
-        const c = joint ? [84, 100, 79] : (cj < 2 * S || ci < 2 * S ? [174, 180, 167] : cj > C - 3 * S || ci > C - 3 * S ? [118, 126, 119] : [146, 153, 143]).map((v) => v + sh);
-        put(px, pz, rim ? [91, 99, 89] : c);
+        // laid along the path (plazas and thresholds square to the island)
+        let c = framed ? stoneAt(s, a, w, seed, px, pz, damp)
+          : stoneAt(px % (2 * P), pz % (0.32 * P) - 0.16 * P, 0.16 * P, hash3(Math.floor(pz / (0.32 * P)), 0, 0, 519), px, pz, damp);
+        if (!c) continue;
+        if (rim) c = [91, 99, 89];
+        c = mixC(c, [94, 100, 96], 0.3 * C.moisture);
+        c = mixC(c, [176, 176, 164], 0.2 * C.exposure);
+        put(px, pz, c);
       }
     }
   }
   layer.ctx.putImageData(img, 0, 0, tx0 * P, tz0 * P, (tx1 - tx0 + 1) * P, (tz1 - tz0 + 1) * P);
-  layer.tex.needsUpdate = true;
 }
 
 /** The bridge's lacquer: vermilion railings and supports, with dark brown caps and beams. */
@@ -394,11 +480,13 @@ class Batch {
   }
   add(mat: THREE.Material, g: THREE.BufferGeometry) { (this.parts.get(mat) ?? this.parts.set(mat, []).get(mat)!).push(g); }
   into(group: THREE.Group) {
-    for (const [mat, geos] of this.parts) {
+    for (const [mat, list] of this.parts) {
+      // (boxes and cylinders are indexed, a rough stone isn't: when they share a material, all go unindexed)
+      const geos = list.some((g) => !g.index) && list.some((g) => g.index) ? list.map((g) => g.index ? g.toNonIndexed() : g) : list;
       const m = new THREE.Mesh(mergeGeometries(geos), mat);
       m.castShadow = m.receiveShadow = true;
       group.add(m);
-      geos.forEach((g) => g.dispose());
+      geos.forEach((g) => g.dispose()); list.forEach((g) => g.dispose());
     }
   }
 }
@@ -424,31 +512,198 @@ export class Features {
     return n;
   }
 
-  constructor(private world: World, showGrid = false) {
+  /** The path image's surface, in chunks of CHUNK × CHUNK tiles (an edit rebuilds only the chunks it reaches). */
+  private readonly pathGroup = new THREE.Group();
+  private readonly pathChunks = new Map<number, THREE.Mesh>();
+  /** The renderer (set by the game): a repaint uploads just the block it changed instead of the whole image. */
+  renderer?: THREE.WebGLRenderer;
+  /**
+   * While set, a local repaint is queued rather than done at once: `update` (run each frame) paints the queued
+   * tiles a few at a time, the nearest to `focus` first, so no single frame carries the whole repaint. The game
+   * sets it; the build menu's scratch island paints at once.
+   */
+  deferPaint = false;
+  /** While set (a stroke is being drawn), the queue's catch-up (surface and grass for the curves) waits. */
+  holdSettle = false;
+  /** Gravel and paddy bodies' long axes, as of the last build (painting tile by tile reuses them). */
+  private bodies?: { gravel: Int8Array; paddy: Int8Array };
+  focus: [number, number] = [0, 0];
+  private queue = new Set<number>();
+  /** Tiles painted since the queue last ran dry (their surface chunks and grass catch up then). */
+  private settled = new Set<number>();
+  /** Called when a queued repaint has finished, with the tiles it covered (the game regrows the grass there). */
+  onPainted?: (areas: TileRect[]) => void;
+
+  /** Paint queued tiles for up to `budget` ms (the nearest to the focus first); when the queue runs dry, settle. */
+  update(budget = 2) {
+    if (!this.queue.size) {
+      if (this.settled.size && !this.holdSettle) this.settle();
+      return;
+    }
+    const start = performance.now(), [fx, fz] = this.focus;
+    const order = [...this.queue].sort((a, b) => Math.hypot(a % N - fx, ((a / N) | 0) - fz) - Math.hypot(b % N - fx, ((b / N) | 0) - fz));
+    const eco = this.ecology, c: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 }, cond = eco ? (x: number, z: number) => eco.sample(x, z, c) : undefined;
+    this.bodies ??= { gravel: bodyAxes(this.world, Surface.Gravel), paddy: bodyAxes(this.world, Surface.Paddy) };
+    let x0 = N, z0 = N, x1 = -1, z1 = -1;
+    // one tile at a time (from a few hundredths of a millisecond beside a path to a couple for stone), until the budget is spent
+    for (const t of order) {
+      this.queue.delete(t); this.settled.add(t);
+      const x = t % N, z = (t / N) | 0;
+      paintPaths(this.world, this.paths, this.net, [x, z, x, z], this.gravelIslands?.() ?? [], this.paddyPhase, cond, undefined, this.bodies, this.around);
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+      if (performance.now() - start > budget) break;
+    }
+    this.upload([x0, z0, x1, z1]);
+    if (!this.queue.size && !this.holdSettle) this.settle();
+  }
+  /**
+   * After a queued repaint (once the stroke is over): the surface takes in the grass tiles the curves now reach
+   * into, and the grass there makes way. Only those tiles: a path tile's own surface and grass were done already.
+   */
+  private settle() {
+    const W = this.world, mask = new Uint8Array(N * N);
+    for (const t of this.settled) {
+      const x = t % N, z = (t / N) | 0;
+      // (path tiles too: tufts stand on their unpainted ground, and on the turf edge, which waited for the paint)
+      if (W.hasLand(x, z) && (W.isPath(x, z) || (W.surface(x, z) === Surface.Grass && this.net.bins[t].length))) mask[t] = 1;
+    }
+    this.settled.clear();
+    const areas = tileRegions(mask), dirty = new Set<number>();
+    for (const [ax0, az0, ax1, az1] of areas)
+      for (let cz = Math.floor(az0 / CHUNK); cz <= Math.floor(az1 / CHUNK); cz++)
+        for (let cx = Math.floor(ax0 / CHUNK); cx <= Math.floor(ax1 / CHUNK); cx++) dirty.add(cz * CHUNKS + cx);
+    this.buildPaths(dirty);
+    this.onPainted?.(areas);
+  }
+
+  /** `build`: false leaves the first build to the caller (once it has set the thresholds and conditions). */
+  constructor(private world: World, showGrid = false, build = true) {
     this.paths = makePathLayer(showGrid);
-    this.build();
+    this.net = buildPathNet(world, []);
+    if (build) this.build();
   }
 
   /**
    * Rebuild the meshes. `repaint`: true repaints the whole path image, a tile block repaints just those tiles
-   * (paths changed there), false keeps it (only the ground under it moved).
+   * (paths changed there), false keeps it. `ground`: where the ground moved (the path surface follows it there);
+   * without it, a partial repaint that changed nothing still redraws the whole surface.
    */
-  build(repaint: boolean | readonly TileRect[] = true) {
+  build(repaint: boolean | readonly TileRect[] = true, ground?: readonly TileRect[], changed?: readonly TileRect[]) {
     this.clearBridgePreview();
-    this.group.traverse((o) => { if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose(); });
-    this.group.clear();
+    this.net = buildPathNet(this.world, this.thresholds?.() ?? []);
+    // the stairs, door stones and fences are rebuilt only when they could have changed: the ground moved under
+    // them, or their layout did (a stroke on open ground leaves them be)
+    const key = this.propKey(), props = repaint === true || !ground || ground.length > 0 || key !== this.propsKey;
+    for (const o of [...this.group.children]) {
+      if (o === this.pathGroup || (o === this.propGroup && !props)) continue;
+      o.traverse((m) => { if ((m as THREE.Mesh).geometry) (m as THREE.Mesh).geometry.dispose(); });
+      if (o === this.propGroup) this.propGroup.clear();
+      this.group.remove(o);
+    }
     this.bridgeGroup.clear(); this.supportGroup.clear();
-    const islands = this.gravelIslands?.() ?? [];
-    if (repaint === true) paintPaths(this.world, this.paths, undefined, islands, this.paddyPhase);
-    else if (repaint) for (const area of repaint) paintPaths(this.world, this.paths, area, islands, this.paddyPhase);
-    const paths = this.buildPaths();
-    if (paths) this.group.add(paths);
-    const b = new Batch();
-    this.buildStairs(b);
-    this.buildFences(b);
-    b.into(this.group);
-    this.group.add(this.bridgeGroup, this.supportGroup, this.bridgePreviewGroup);
+    this.bodies = undefined;
+    if (repaint === true) this.paint();
+    else if (repaint) for (const area of repaint) this.paint(area);
+    // the surface chunks the repaint or the moved ground reached (a curve paints a tile beyond its own: one more);
+    // mid-stroke just where path tiles came or went (the grass tiles the curves reach join when the stroke settles)
+    const areas = repaint === true ? null : this.deferPaint && changed ? [...changed, ...(ground ?? [])] : [...(repaint || []), ...(ground ?? [])];
+    // (a queued repaint settles the curves' grass tiles into the surface when it's done)
+    if (!areas || (!areas.length && !ground)) this.buildPaths();
+    else {
+      const dirty = new Set<number>();
+      for (const [x0, z0, x1, z1] of areas)
+        for (let cz = Math.floor(Math.max(0, z0 - 1) / CHUNK); cz <= Math.floor(Math.min(N - 1, z1 + 1) / CHUNK); cz++)
+          for (let cx = Math.floor(Math.max(0, x0 - 1) / CHUNK); cx <= Math.floor(Math.min(N - 1, x1 + 1) / CHUNK); cx++) dirty.add(cz * CHUNKS + cx);
+      this.buildPaths(dirty);
+    }
+    if (!this.pathGroup.parent) this.group.add(this.pathGroup);
+    if (props) {
+      const b = new Batch();
+      this.buildStairs(b);
+      this.buildDoorStones(b);
+      this.buildFences(b);
+      b.into(this.propGroup);
+      this.propsKey = key;
+    }
+    this.group.add(this.propGroup, this.bridgeGroup, this.supportGroup, this.bridgePreviewGroup);
     this.rebuildBridges();
+  }
+
+  /** The stairs, door stones and fences, and what they were last built from. */
+  private readonly propGroup = new THREE.Group();
+  private propsKey = '';
+  private propKey() {
+    const W = this.world, eco = this.ecology, c: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
+    let fence = 0;
+    for (let i = 0; i < W.fence.length; i++) if (W.fence[i]) fence = (fence * 31 + i * 7 + W.fence[i]) % 1e9;
+    const flights = W.flights.map((s) => {
+      const f = (s.b - s.a) / 2, shade = eco ? eco.sample(s.dx ? s.edge + s.sign * f : s.across, s.dx ? s.across : s.edge + s.sign * f, c).shade : 0;
+      return `${s.dx},${s.dz},${s.row},${s.l0},${s.l1},${s.hi},${s.lo},${s.a.toFixed(3)},${s.b.toFixed(3)},${s.stone},${shade > 0.35 ? (shade * 10 | 0) : 0}`;
+    });
+    const doors = this.net.doors.flat().map((d) => `${d.x},${d.z},${d.dx},${d.dz}`);
+    return `${flights.join(';')}|${doors.join(';')}|${fence}`;
+  }
+  /** The path network as last built (its smooth centrelines, plazas and door thresholds). */
+  private net!: PathNet;
+  /** Building fronts a path may lead to (set by the game): the path runs up to the door. */
+  thresholds?: () => Threshold[];
+  /** Growing conditions (set by the game): paths look damp, dusty or mossy by them. */
+  ecology?: Ecology;
+  /** What stands beside the paths (set by the game): they step around it, and roots run across them. */
+  around?: PathSurroundings;
+  /** Is this tile waiting in the paint queue (its paint is stale)? */
+  queued(tx: number, tz: number) { return this.queue.has(tz * N + tx); }
+  private paint(area?: TileRect, only?: ReadonlySet<number>) {
+    if (area && this.deferPaint && !only) {
+      // queued: painted over the next frames
+      for (let z = Math.max(0, area[1]); z <= Math.min(N - 1, area[3]); z++) for (let x = Math.max(0, area[0]); x <= Math.min(N - 1, area[2]); x++) this.queue.add(z * N + x);
+      return;
+    }
+    if (!area) { this.queue.clear(); this.settled.clear(); }
+    const eco = this.ecology, c: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
+    paintPaths(this.world, this.paths, this.net, area, this.gravelIslands?.() ?? [], this.paddyPhase, eco ? (x, z) => eco.sample(x, z, c) : undefined, only, undefined, this.around);
+    this.upload(area);
+  }
+  /**
+   * Send a repainted block to the GPU. The whole image (1536² pixels) goes up only when there's no renderer yet,
+   * the image hasn't been uploaded, or it's all been repainted; otherwise just the block is written into it.
+   */
+  private upload(area?: TileRect) {
+    const tex = this.paths.tex, r = this.renderer;
+    const props = r?.properties.get(tex) as { __webglTexture?: WebGLTexture; __version?: number } | undefined;
+    if (!area || !r || !props?.__webglTexture || props.__version !== tex.version) { tex.needsUpdate = true; return; }
+    const tx0 = Math.max(0, area[0]), tz0 = Math.max(0, area[1]), tx1 = Math.min(N - 1, area[2]), tz1 = Math.min(N - 1, area[3]);
+    if (tx0 > tx1 || tz0 > tz1) return;
+    const x0 = tx0 * P, z0 = tz0 * P, w = (tx1 - tx0 + 1) * P, h = (tz1 - tz0 + 1) * P, src = this.paths.img.data, block = new Uint8Array(w * h * 4);
+    for (let j = 0; j < h; j++) block.set(src.subarray(((z0 + j) * PX + x0) * 4, ((z0 + j) * PX + x0 + w) * 4), j * w * 4);
+    const part = new THREE.DataTexture(block, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+    // the image is flipped on upload (rows run bottom up on the GPU): the block lands that many rows from the bottom
+    r.copyTextureToTexture(new THREE.Vector2(x0, PX - z0 - h), part, tex);
+    part.dispose();
+  }
+  /**
+   * Repaint the paths over these tiles (all of them when omitted) without rebuilding anything (the conditions
+   * changed). `queued`: over the next frames rather than now.
+   */
+  repaintPaths(areas?: readonly TileRect[], queued = false) {
+    if (!areas) { this.paint(); return; }
+    const was = this.deferPaint;
+    this.deferPaint = queued;
+    for (const a of areas) this.paint(a);
+    this.deferPaint = was;
+  }
+  /** Does any of this tile's path image hold paint (a path's curve reaching in from beside it)? */
+  private painted(tx: number, tz: number) {
+    const d = this.paths.img.data;
+    for (let j = 0; j < P; j++) for (let i = (tz * P + j) * PX + tx * P, e = i + P; i < e; i++) if (d[i * 4 + 3]) return true;
+    return false;
+  }
+  /** Is this point painted (a path, gravel, a field, a landing's worn patch)? Grass keeps off it, but for a dirt path's turf edge. */
+  onPath(x: number, z: number) {
+    const px = Math.floor((x + HALF) * P), pz = Math.floor((z + HALF) * P);
+    if (px < 0 || pz < 0 || px >= PX || pz >= PX) return false;
+    const a = this.paths.img.data[(pz * PX + px) * 4 + 3];
+    return a > 0 && !((255 - a) & PATH_TURF);
   }
 
   /** What stands in raked gravel (set by the game; the rake circles it). */
@@ -457,8 +712,7 @@ export class Features {
   repaintGravel() {
     const W = this.world, mask = new Uint8Array(N * N);
     for (let t = 0; t < N * N; t++) if (W.isGravel(t % N, (t / N) | 0)) mask[t] = 1;
-    const islands = this.gravelIslands?.() ?? [];
-    for (const area of tileRegions(mask)) paintPaths(W, this.paths, area, islands, this.paddyPhase);
+    for (const area of tileRegions(mask)) this.paint(area);
   }
   /** The rice fields' season look; changing it repaints them. */
   paddyPhase: PaddyPhase = 0;
@@ -467,8 +721,7 @@ export class Features {
     this.paddyPhase = phase;
     const W = this.world, mask = new Uint8Array(N * N);
     for (let t = 0; t < N * N; t++) if (W.isPaddy(t % N, (t / N) | 0)) mask[t] = 1;
-    const islands = this.gravelIslands?.() ?? [];
-    for (const area of tileRegions(mask)) paintPaths(W, this.paths, area, islands, phase);
+    for (const area of tileRegions(mask)) this.paint(area);
   }
 
   /** Bridge posts standing in water (for the wakes around them), as of the last bridge build. */
@@ -537,10 +790,22 @@ export class Features {
    * ribbons (see ribbonOf), so turns curve, edges wander, cobbles run on across tiles and nothing repeats.
    * Each path tile samples its patch of that texture on a copy of the ground triangles.
    */
-  private buildPaths() {
+  private buildPaths(only?: ReadonlySet<number>) {
+    for (let id = 0; id < CHUNKS * CHUNKS; id++) {
+      if (only && !only.has(id)) continue;
+      const old = this.pathChunks.get(id);
+      if (old) { old.geometry.dispose(); this.pathGroup.remove(old); this.pathChunks.delete(id); }
+      const cx = id % CHUNKS, cz = Math.floor(id / CHUNKS);
+      const m = this.buildPathChunk([cx * CHUNK, cz * CHUNK, Math.min(N - 1, cx * CHUNK + CHUNK - 1), Math.min(N - 1, cz * CHUNK + CHUNK - 1)]);
+      if (m) { this.pathGroup.add(m); this.pathChunks.set(id, m); }
+    }
+  }
+  private buildPathChunk([tx0, tz0, tx1, tz1]: TileRect) {
     const W = this.world, pos: number[] = [], uv: number[] = [], idx: number[] = [];
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!W.isPath(tx, tz) && !W.isGravel(tx, tz) && !W.isPaddy(tx, tz) && !(W.hasLand(tx, tz) && W.surface(tx, tz) === Surface.Grass && bankMouths(W, tx, tz).length)) continue;
+    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
+      const grass = W.hasLand(tx, tz) && W.surface(tx, tz) === Surface.Grass && !W.isWater(tx, tz);
+      if (!W.isPath(tx, tz) && !W.isGravel(tx, tz) && !W.isPaddy(tx, tz) && !(grass && (bankMouths(W, tx, tz).length ||
+        (!W.pinned[tz * N + tx] && this.net.bins[tz * N + tx].length && this.painted(tx, tz))))) continue;
       // Follow the rendered cliff shoulder and bridge landing. A coarser, unwarped overlay can
       // cut across planks or stick out from the bank even when the ground itself fits the bridge.
       const x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;
@@ -565,43 +830,118 @@ export class Features {
     return m;
   }
 
-  /** Exposed treads and risers over each connected level change. */
+  /** The path image on the stairs' earth treads (where the band doesn't reach, plain earth). */
+  private treadMat?: THREE.Material;
+  /**
+   * The steps of each flight (laid out by the world: see World.layFlights), as wide as its path. A dirt path's
+   * flight is maruta-kaidan: earth treads (showing the path itself, its wear, damp and moss) held by round logs
+   * pinned with a stake at each end. A stone path's flight is cut blocks in the open, or rough natural stones where
+   * it's shaded (under trees), mossy with the shade. Stones are set into the bank along both sides, and a larger
+   * one marks the head and the foot.
+   */
   private buildStairs(b: Batch) {
-    const W = this.world, stone = texMat('stone', '#a8a89d'), earth = colMat('#70563e');
-    type Edge = { tx: number; tz: number; dx: number; dz: number; hi: number; lo: number; type: number; lane: number };
-    const groups = new Map<string, Edge[]>();
-    for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!W.isPath(tx, tz)) continue;
-      for (const [dx, dz] of DIRS) {
-        const nx = tx + dx, nz = tz + dz;
-        if (!W.isPath(nx, nz) || W.level(nx, nz) >= W.level(tx, tz)) continue;
-        const hi = W.level(tx, tz), lo = W.level(nx, nz);
-        const type = W.surface(tx, tz) * 4 + W.surface(nx, nz);
-        const key = `${dx}:${dz}:${dx ? tx : tz}:${hi}:${lo}:${type}`;
-        (groups.get(key) ?? groups.set(key, []).get(key)!).push({ tx, tz, dx, dz, hi, lo, type, lane: dx ? tz : tx });
-      }
-    }
-    for (const edges of groups.values()) {
-      edges.sort((a, b) => a.lane - b.lane);
-      for (let start = 0; start < edges.length;) {
-        let end = start;
-        while (end + 1 < edges.length && edges[end + 1].lane === edges[end].lane + 1) end++;
-        const e = edges[start], drop = e.hi - e.lo, steps = 4 * drop;
-        const run = Math.min(2, Math.max(1, drop * 0.75 + 0.25));
-        const width = end - start + 1 - 0.12;
-        const laneCenter = (edges[start].lane + edges[end].lane) / 2 + 0.5 - HALF;
-        const boundary = (e.dx ? e.tx : e.tz) + 0.5 - HALF + (e.dx || e.dz) * 0.5;
-        const mat = Math.floor(e.type / 4) === Surface.Stone || e.type % 4 === Surface.Stone ? stone : earth;
-        for (let i = 0; i < steps; i++) {
-          const t = (i + 0.5) / steps, rise = LH / 4;
-          const y = e.hi * LH - i * rise + 0.025, len = run / steps + 0.012;
-          const along = boundary + (t - 0.5) * run * (e.dx || e.dz);
-          b.box(mat, e.dx ? len : width, rise + 0.045, e.dz ? len : width,
-            e.dx ? along : laneCenter, y - (rise + 0.045) / 2, e.dz ? along : laneCenter);
+    const W = this.world, T = TUNE.paths, rise = LH / 4;
+    const blocks = [texMat('stone', '#a8a89d'), texMat('stone', '#9c9c91')], riserStone = texMat('stone', '#878a80');
+    const rock = texMat('stone', '#9a998c'), mossy = texMat('stone', '#87936f'), log = texMat('bark', '#7a5c43'), grain = colMat('#b48d5e'), stake = texMat('bark', '#5e4634');
+    const tread = this.treadMat ??= toonMat({ map: this.paths.tex, pathCodes: PX, pathFallback: T.dirtMid, snowMix: 0.5, ground: true });
+    const eco = this.ecology, cond: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
+    for (const s of W.flights) {
+      // the flight's own frame: f along it from the edge (downhill), c across from its middle
+      const at = (f: number, c: number): [number, number] => s.dx ? [s.edge + s.sign * f, s.across + c] : [s.across + c, s.edge + s.sign * f];
+      const box = (mat: THREE.Material, f0: number, f1: number, c0: number, c1: number, y0: number, y1: number, worldUV = false) => {
+        const [xa, za] = at(f0, c0), [xb, zb] = at(f1, c1);
+        const g = boxGeo(Math.abs(xb - xa), y1 - y0, Math.abs(zb - za)).translate((xa + xb) / 2, (y0 + y1) / 2, (za + zb) / 2);
+        if (worldUV) {
+          const p = g.attributes.position, uv = g.attributes.uv;
+          for (let k = 0; k < p.count; k++) uv.setXY(k, (p.getX(k) + HALF) / N, 1 - (p.getZ(k) + HALF) / N);
         }
-        start = end + 1;
+        b.add(mat, g);
+      };
+      const stone = s.stone >= 0.5, w = (s.l1 - s.l0) + 2 * (stone ? Math.max(0.4, T.width) : T.width) + 0.06;
+      const seed = (k: number, salt: number) => hash3(s.row * 7 + s.l0 * 131 + s.hi * 17, k, s.dx * 3 + s.dz, salt);
+      const [mx, mz] = at((s.b - s.a) / 2, 0), shade = eco ? eco.sample(mx, mz, cond).shade : 0;
+      const stoneMat = (k: number) => seed(k, 640) < shade * 0.8 ? mossy : rock;
+      const n = s.treads.length;
+      s.treads.forEach((t, i) => {
+        const front = t.f + t.len, low = t.y - rise - 0.05;
+        if (!stone) {
+          // earth held by a log across the front, a stake driven in before each end
+          const r = rise * 0.46;
+          box(tread, t.f, front - r * 0.6, -w / 2, w / 2, low, t.y + 0.012, true);
+          const [lx, lz] = at(front - r * 0.85, 0), ly = t.y + 0.022 - r;
+          const len = w + 0.04, g = new THREE.CylinderGeometry(r, r * 0.94, len, 8, 1, true);
+          if (s.dx) g.rotateX(Math.PI / 2); else g.rotateZ(Math.PI / 2);
+          b.add(log, g.translate(lx, ly, lz));
+          for (const e of [-1, 1]) {
+            const cap = new THREE.CircleGeometry(r * 0.96, 8);
+            if (s.dx) cap.rotateY(e > 0 ? 0 : Math.PI); else cap.rotateY(e > 0 ? Math.PI / 2 : -Math.PI / 2);
+            const [cx, cz] = at(front - r * 0.85, e * len / 2);
+            b.add(grain, cap.translate(cx, ly, cz));
+            const h = rise + 0.07, [sx, sz] = at(front + 0.018, e * (w / 2 - 0.06));
+            b.add(stake, new THREE.CylinderGeometry(0.019, 0.022, h, 5).translate(sx, t.y + 0.045 - h / 2, sz));
+          }
+        } else if (shade > 0.35) {
+          // rough stones, one or two to a step (one more on a deep one), each a little proud or sunk
+          const count = (w > 0.55 ? 2 : 1) + (t.len > 0.42 ? 1 : 0);
+          for (let k = 0; k < count; k++) {
+            const c = (k + 0.5) / count * w - w / 2 + (seed(i * 4 + k, 642) - 0.5) * 0.04;
+            this.rough(b, stoneMat(i * 4 + k), at(t.f + t.len / 2 + 0.012, c), (s.dx ? t.len / 2 + 0.03 : w / count / 2) * 0.98, (s.dx ? w / count / 2 : t.len / 2 + 0.03) * 0.98,
+              (seed(i * 4 + k, 643) - 0.5) * 0.25, t.y + 0.02 + (seed(i * 4 + k, 644) - 0.5) * 0.02, low, i * 4 + k + s.row * 97);
+          }
+        } else {
+          // hand-laid blocks: each a little wider or narrower, set a touch off line, in two tones
+          const ww = w + (seed(i, 601) - 0.5) * 0.06, off = (seed(i, 602) - 0.5) * 0.04;
+          box(blocks[i % 2], t.f, front + 0.012, off - ww / 2, off + ww / 2, low, t.y + 0.025);
+          box(riserStone, front + 0.008, front + 0.014, off - ww / 2 + 0.01, off + ww / 2 - 0.01, t.y - rise - 0.02, t.y + 0.012);
+        }
+        // stones set into the bank along both sides (fewer beside logs, whose stakes already hold the edge)
+        if (i % (stone ? 2 : 4) === 1 || i === n - 1) for (const e of [-1, 1]) {
+          const k = i * 2 + (e > 0 ? 1 : 0), rad = 0.09 + 0.05 * seed(k, 645);
+          this.rough(b, stoneMat(k + 50), at(t.f + t.len / 2, e * (w / 2 + rad * 0.7)), rad, rad * (0.8 + 0.3 * seed(k, 646)),
+            seed(k, 647) * 3, t.y + 0.04 + 0.07 * seed(k, 648), t.y - rise - 0.08, k + 500 + s.row * 31);
+        }
+      });
+      // a larger stone at each side of the head and the foot
+      for (const [f, y, salt] of [[-s.a + 0.12, s.hi * LH + 0.07, 0], [s.b - 0.1, s.lo * LH + 0.12, 1]] as const) for (const e of [-1, 1]) {
+        const k = 900 + salt * 2 + (e > 0 ? 1 : 0), rad = 0.12 + 0.05 * seed(k, 649);
+        this.rough(b, stoneMat(k), at(f, e * (w / 2 + rad * 0.6)), rad, rad * 0.85, seed(k, 650) * 3, y + 0.04 * seed(k, 651), y - 0.25, k + s.row * 53);
       }
     }
+  }
+  /**
+   * A rough stone: an irregular, flat-topped lump (eight sides, a bevelled shoulder, flaring a little toward its
+   * buried foot) around (x, z), radii rx and rz, turned by `rot`.
+   */
+  private rough(b: Batch, mat: THREE.Material, [x, z]: [number, number], rx: number, rz: number, rot: number, top: number, foot: number, seed: number) {
+    const n = 8, cs = Math.cos(rot), sn = Math.sin(rot);
+    const ring = Array.from({ length: n }, (_, k) => {
+      const a = k / n * Math.PI * 2 + (hash3(seed, k, 0, 611) - 0.5) * 0.5, q = 0.86 + 0.28 * hash3(seed, k, 0, 612);
+      const u = Math.cos(a) * rx * q, v = Math.sin(a) * rz * q;
+      return [u * cs - v * sn, u * sn + v * cs];
+    });
+    const pos: number[] = [], up = top - 0.028;
+    const tri = (p: number[][], out: [number, number, number]) => {
+      // wound to face out (away from the stone's middle, or up)
+      const [a, b2, c] = p, ux = b2[0] - a[0], uy = b2[1] - a[1], uz = b2[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const q = nx * out[0] + ny * out[1] + nz * out[2] < 0 ? [a, c, b2] : [a, b2, c];
+      for (const v of q) pos.push(v[0] + x, v[1], v[2] + z);
+    };
+    for (let k = 0; k < n; k++) {
+      const [ax, az] = ring[k], [bx, bz] = ring[(k + 1) % n], mx = (ax + bx) / 2, mz = (az + bz) / 2;
+      tri([[0, top, 0], [ax * 0.8, top, az * 0.8], [bx * 0.8, top, bz * 0.8]], [0, 1, 0]);
+      tri([[ax * 0.8, top, az * 0.8], [bx * 0.8, top, bz * 0.8], [bx, up, bz]], [mx, 0.6, mz]);
+      tri([[ax * 0.8, top, az * 0.8], [bx, up, bz], [ax, up, az]], [mx, 0.6, mz]);
+      tri([[ax, up, az], [bx, up, bz], [bx * 1.1, foot, bz * 1.1]], [mx, 0, mz]);
+      tri([[ax, up, az], [bx * 1.1, foot, bz * 1.1], [ax * 1.1, foot, az * 1.1]], [mx, 0, mz]);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const uv: number[] = [];
+    for (let k = 0; k < pos.length; k += 3) uv.push(pos[k] * 2 + pos[k + 1], pos[k + 2] * 2 + pos[k + 1]);
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeVertexNormals();
+    b.add(mat, g);
   }
 
   /** Deck strips and rails share the same edges, including the openings at bends and branches. */
@@ -804,6 +1144,16 @@ export class Features {
   }
 
   /** Fence posts on tiles; two rails to each neighbouring post on the same level (4-way). */
+  /** A flat step stone (kutsunugi-ishi) where a path meets a building's front. */
+  private buildDoorStones(b: Batch) {
+    const W = this.world, mat = texMat('stone', '#b8b7aa');
+    for (const list of this.net.doors) for (const dr of list) {
+      const x = dr.x / P - HALF - dr.dx * 0.19, z = dr.z / P - HALF - dr.dz * 0.19, y = W.groundAt(x, z);
+      const along = 0.48 + 0.08 * (hash3(Math.round(x * 8), Math.round(z * 8), 0, 603) - 0.5), deep = 0.27, h = 0.08;
+      b.box(mat, dr.dx ? deep : along, h, dr.dz ? deep : along, x, y + h / 2 - 0.02, z);
+    }
+  }
+
   private buildFences(b: Batch) {
     const W = this.world, wood = colMat('#667c55'), cap = colMat('#3f5143');
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
