@@ -1,6 +1,6 @@
 import { linkBit } from './bridges';
 import { TUNE } from '../tune';
-import { DIRS, GN, HALF, K2, N, Surface, vnoise, type World } from './world';
+import { DIRS, GN, HALF, K2, LH, N, Surface, vnoise, type World } from './world';
 
 /**
  * Water, worked out from the land (never saved: it re-settles whenever the land or the painted water changes).
@@ -35,7 +35,9 @@ const STREAM_MAX = 48, RUN_ON = 0.06;
 /** Shore outline: warp amplitude / frequency (tiles) and softening radius. */
 const WARP_F = 0.85; // amplitude and softening: TUNE.water
 
-const clamp01 = (v: number) => v < 0 ? 0 : v > 1 ? 1 : v;
+/** A levee above lower dry land: its flat top's least width, how much more it wanders to, and the width of its slope into the water (samples). */
+const LEVEE = 0.6, LEVEE_WANDER = 1, LEVEE_SLOPE = 2;
+const clamp01 =(v: number) => v < 0 ? 0 : v > 1 ? 1 : v;
 
 /** A binary min-heap of sample indices keyed by level (typed arrays, no allocation per push). */
 class Heap {
@@ -293,6 +295,58 @@ export function settle(W: World): [number, number, number, number] | null {
     }
   }
 
+  // Water keeps to its own level beside dry land. Where the ground rises toward higher land that isn't water (the
+  // foot of a cliff beside a river, reached by the shore's wander), or falls away toward lower land that isn't water
+  // (ground dug down beside a river), that stretch is shore, not water: otherwise the water would stand part way up
+  // the face, or out over the low ground, as a sheet. Where the other ground is water too (a fall between painted
+  // levels), the slope is the fall and stays water.
+  for (let q = 0; q < nbox; q++) {
+    const i = box[q];
+    if (M[i] < 0.5) continue;
+    const gx = i % GN, gz = (i / GN) | 0, tx = Math.min(N - 1, (gx / K2) | 0), tz = Math.min(N - 1, (gz / K2) | 0);
+    let waterLv = -Infinity, waterLo = Infinity, dryHi = -Infinity, dryLo = Infinity;
+    for (let z = Math.max(0, tz - 1); z <= Math.min(N - 1, tz + 1); z++) for (let x = Math.max(0, tx - 1); x <= Math.min(N - 1, tx + 1); x++) {
+      if (!W.hasLand(x, z)) continue;
+      const lv = W.level(x, z);
+      if (wet[z * N + x]) { waterLv = Math.max(waterLv, lv); waterLo = Math.min(waterLo, lv); }
+      else { dryHi = Math.max(dryHi, lv); dryLo = Math.min(dryLo, lv); }
+    }
+    if (waterLv === -Infinity) continue;
+    const ground = W.G0[i] - W.hillAt(gx / K2 - HALF, gz / K2 - HALF);
+    // up toward higher dry land: the foot of its bank is shore
+    if (dryHi > waterLv && ground > waterLv * LH + 0.04) M[i] = Math.min(M[i], 0.3);
+    // down toward lower dry land (ground dug away beside a river): water doesn't stand out over it; the bank
+    // drops away dry from the water's edge (unless the lower ground is water too: then it's a fall)
+    else if (dryLo < waterLo && ground < waterLo * LH - 0.1) M[i] = Math.min(M[i], 0.3);
+  }
+  // A levee: where water stands above lower dry land, the water's own tile keeps a strip of bank along that edge, at
+  // the tile's full height (a little above the water), so something holds the water in before the ground drops
+  // away; the water doesn't run right to the brink. Its width wanders along the edge; the corner of a lower tile
+  // rounds it. (Where the drop is tall, or meets a path or a building, the terrain also builds a stone wall there.)
+  for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
+    const t = tz * N + tx;
+    if (!wet[t] || !work[t]) continue;
+    const lv = W.level(tx, tz), low: number[] = [];
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const x = tx + dx, z = tz + dz;
+      if (!(dx || dz) || !W.hasLand(x, z) || wet[z * N + x] || W.level(x, z) >= lv) continue;
+      // a corner beside a fall (the lower water's own banks) isn't a levee: the fall keeps its full width
+      const fallsBy = (fx: number, fz: number) => W.hasLand(fx, fz) && wet[fz * N + fx] > 0 && W.level(fx, fz) < lv;
+      if (dx && dz && (fallsBy(tx + dx, tz) || fallsBy(tx, tz + dz))) continue;
+      low.push(x, z);
+    }
+    if (!low.length) continue;
+    for (let gz = tz * K2; gz <= Math.min(GN - 1, tz * K2 + K2); gz++) for (let gx = tx * K2; gx <= Math.min(GN - 1, tx * K2 + K2); gx++) {
+      let e = Infinity;
+      for (let k = 0; k < low.length; k += 2) {
+        const ox = Math.max(low[k] * K2 - gx, 0, gx - (low[k] + 1) * K2), oz = Math.max(low[k + 1] * K2 - gz, 0, gz - (low[k + 1] + 1) * K2);
+        e = Math.min(e, Math.hypot(ox, oz));
+      }
+      const i = gz * GN + gx, w = LEVEE + LEVEE_WANDER * vnoise(gx / 3.5, gz / 3.5, 77);
+      M[i] = Math.min(M[i], clamp01((e - w) / LEVEE_SLOPE));
+    }
+  }
+
   // ---------- 3. surface by priority flood ----------
   const G0 = W.G0, core = (i: number) => M[i] >= 0.5, heap = SCR.heap;
   const nb = (i: number, out: number[]) => {
@@ -441,7 +495,8 @@ export function settle(W: World): [number, number, number, number] | null {
     for (let q = 0; q < nf; q++) {
       const i = front[q];
       for (const j of nb(i, tmp)) {
-        if (!Number.isNaN(S[j]) || M[j] <= 0.02) continue;
+        // only in under a bank (the ground hides it there), never out over ground lower than the water
+        if (!Number.isNaN(S[j]) || M[j] <= 0.02 || G0[j] < S[i] - 0.05) continue;
         S[j] = S[i]; FX[j] = FX[i]; FZ[j] = FZ[i]; next[nn++] = j;
       }
     }

@@ -70,6 +70,18 @@ canvas.over-object { cursor: grab; }
 canvas.grabbing, canvas.grabbing:active { cursor: grabbing; }
 .cursor-tip { position: fixed; left: 0; top: 0; font-size: 12px; color: #fff; background: rgba(150, 40, 30, .85); padding: 4px 8px; border-radius: 6px; pointer-events: none; white-space: nowrap; z-index: 10; }
 .cursor-tip[hidden] { display: none; }
+/* a selected tree's handles: a dashed box with grips for its height (top) and spread (sides) */
+.tree-gizmo { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; overflow: visible; }
+.tree-gizmo .edge { fill: none; stroke: #fff; stroke-width: 1.5; stroke-dasharray: 5 4; opacity: .9; filter: drop-shadow(0 0 1px rgba(0, 0, 0, .45)); }
+.tree-gizmo .edge.back { opacity: .35; }
+.tree-gizmo .handle { pointer-events: all; cursor: grab; }
+.tree-gizmo .handle .hit { fill: transparent; stroke: none; }
+.tree-gizmo .handle circle:not(.hit) { fill: #fff; stroke: rgba(30, 36, 32, .55); stroke-width: 1; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .35)); transition: r .12s ease; }
+.tree-gizmo .handle path { fill: #2d3530; }
+.tree-gizmo .handle:hover circle:not(.hit), .tree-gizmo .handle.held circle:not(.hit) { r: 9.5; }
+.tree-gizmo .handle.held { cursor: grabbing; }
+.tree-gizmo-label { position: fixed; left: 0; top: 0; font-size: 12px; color: #fff; background: rgba(20, 26, 22, .72); padding: 4px 8px; border-radius: 6px; pointer-events: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tree-gizmo-label[hidden] { display: none; }
 
 /* ---------- sky & season card (top right) ---------- */
 .sky { position: fixed; top: 16px; right: 16px; width: 280px; display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 10px; border-radius: 16px; font-size: 13px; }

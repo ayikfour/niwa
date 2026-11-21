@@ -121,7 +121,108 @@ function ribbonDist(r: Ribbon, x: number, z: number) {
 }
 
 /** Repaint the path image over a block of tiles (default: all of it). */
-function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 1]) {
+/** Something standing in raked gravel (a rock, a lantern, a basin): the rake circles it. `r` is its radius. */
+export interface GravelIsland { x: number; z: number; r: number }
+
+/** For each tile of an area surface (gravel, paddy), whether its body (same surface, same level) runs longer
+ * along x than along z: gravel is raked, and rice planted, along a body's long side. */
+function bodyAxes(W: World, surface: Surface) {
+  const along = new Int8Array(N * N).fill(-1), seen = new Uint8Array(N * N);
+  const is = (x: number, z: number) => W.hasLand(x, z) && W.surface(x, z) === surface;
+  for (let t0 = 0; t0 < N * N; t0++) {
+    if (seen[t0] || !is(t0 % N, (t0 / N) | 0)) continue;
+    const body = [t0]; seen[t0] = 1;
+    let x0 = N, x1 = -1, z0 = N, z1 = -1;
+    for (let q = 0; q < body.length; q++) {
+      const t = body[q], x = t % N, z = (t / N) | 0;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+      for (const [dx, dz] of DIRS) {
+        const nx = x + dx, nz = z + dz, u = nz * N + nx;
+        if (W.inBounds(nx, nz) && !seen[u] && is(nx, nz) && W.level(nx, nz) === W.level(x, z)) { seen[u] = 1; body.push(u); }
+      }
+    }
+    for (const t of body) along[t] = x1 - x0 >= z1 - z0 ? 1 : 0;
+  }
+  return along;
+}
+
+/**
+ * Raked gravel (karesansui), one tile of it: pale gravel combed into even grooves along its body's long side,
+ * in rings around whatever stands in it, edged with a kerb of small stones and a little moss where it meets
+ * other ground.
+ */
+function paintGravel(W: World, tx: number, tz: number, put: (px: number, pz: number, c: number[]) => void, islands: readonly GravelIsland[], alongX: boolean) {
+  const SP = Math.round(4 * S), RINGS = 4;
+  const near = islands.filter((o) => Math.abs(o.x - (tx - HALF + 0.5)) < 1.5 + o.r && Math.abs(o.z - (tz - HALF + 0.5)) < 1.5 + o.r);
+  const open = (dx: number, dz: number) => !W.isGravel(tx + dx, tz + dz);
+  for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
+    const px = tx * P + i, pz = tz * P + j, x = (px + 0.5) / P - HALF, z = (pz + 0.5) / P - HALF;
+    // how far (in art pixels) to the nearest side or corner that meets other ground
+    let edge = Infinity;
+    if (open(-1, 0)) edge = Math.min(edge, i + 0.5); if (open(1, 0)) edge = Math.min(edge, P - i - 0.5);
+    if (open(0, -1)) edge = Math.min(edge, j + 0.5); if (open(0, 1)) edge = Math.min(edge, P - j - 0.5);
+    for (const [dx, dz, cx, cz] of [[-1, -1, 0, 0], [1, -1, P, 0], [-1, 1, 0, P], [1, 1, P, P]]) if (open(dx, dz)) edge = Math.min(edge, Math.hypot(i + 0.5 - cx, j + 0.5 - cz));
+    edge += (vnoise(px / (3 * S), pz / (3 * S), 61) - 0.5) * 1.6 * S;
+    if (edge < 2.6 * S) {
+      // the kerb: small rounded stones, moss and grass between them
+      const cell = Math.floor(px / (2.5 * S)) * 31 + Math.floor(pz / (2.5 * S)) * 17, h = hash3(cell, 0, 0, 62);
+      if (edge < 0.8 * S || hash3(px, pz, 0, 63) < 0.22) put(px, pz, h > 0.5 ? [86, 104, 72] : [74, 92, 64]);
+      else put(px, pz, h > 0.66 ? [150, 146, 136] : h > 0.33 ? [128, 125, 117] : [112, 110, 104]);
+      continue;
+    }
+    // the rake: rings around anything standing in the gravel, straight grooves elsewhere
+    let v = alongX ? pz : px, ring = Infinity;
+    for (const o of near) ring = Math.min(ring, (Math.hypot(x - o.x, z - o.z) - o.r) * P);
+    if (ring < RINGS * SP) v = Math.max(0, ring);
+    const k = ((v % SP) + SP) % SP, grain = hash3(px, pz, 0, 64);
+    let c = k < S ? [168, 165, 154] : k < 2 * S ? [231, 228, 218] : [211, 207, 195];
+    if (grain < 0.07) c = c.map((q) => q - 14); else if (grain > 0.97) c = c.map((q) => q + 8);
+    put(px, pz, c);
+  }
+}
+
+/** A rice field's look by season: 0 flooded with seedlings (spring), 1 green rice (summer), 2 gold (autumn), 3 stubble (winter). */
+export type PaddyPhase = 0 | 1 | 2 | 3;
+const PADDY: Record<PaddyPhase, { base: number[]; row: number[]; fleck: number[]; bund: number[] }> = {
+  0: { base: [96, 132, 146], row: [102, 150, 72], fleck: [140, 172, 182], bund: [96, 134, 64] },
+  1: { base: [86, 134, 60], row: [64, 104, 46], fleck: [128, 172, 84], bund: [88, 126, 58] },
+  2: { base: [196, 158, 70], row: [158, 122, 52], fleck: [224, 192, 106], bund: [146, 138, 70] },
+  3: { base: [116, 96, 70], row: [160, 136, 98], fleck: [104, 122, 128], bund: [118, 106, 80] },
+};
+
+/**
+ * A rice paddy, one tile of it, in its season: flooded and mirror-bright with rows of seedlings in spring, rows of
+ * green rice in summer, gold in autumn, wet stubble with puddles in winter. Rows run along the long side of its
+ * field; a grass bund (aze) rings the field wherever it meets other ground or a paddy on another level.
+ */
+function paintPaddy(W: World, tx: number, tz: number, put: (px: number, pz: number, c: number[]) => void, alongX: boolean, phase: PaddyPhase) {
+  const C = PADDY[phase], lv = W.level(tx, tz);
+  const open = (dx: number, dz: number) => !W.isPaddy(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) !== lv;
+  for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
+    const px = tx * P + i, pz = tz * P + j;
+    let edge = Infinity;
+    if (open(-1, 0)) edge = Math.min(edge, i + 0.5); if (open(1, 0)) edge = Math.min(edge, P - i - 0.5);
+    if (open(0, -1)) edge = Math.min(edge, j + 0.5); if (open(0, 1)) edge = Math.min(edge, P - j - 0.5);
+    for (const [dx, dz, cx, cz] of [[-1, -1, 0, 0], [1, -1, P, 0], [-1, 1, 0, P], [1, 1, P, P]]) if (open(dx, dz)) edge = Math.min(edge, Math.hypot(i + 0.5 - cx, j + 0.5 - cz));
+    edge += (vnoise(px / (4 * S), pz / (4 * S), 71) - 0.5) * 1.2 * S;
+    if (edge < 2.4 * S) { put(px, pz, edge > 1.7 * S ? C.bund.map((v) => v - 26) : hash3(px, pz, 0, 72) > 0.85 ? C.bund.map((v) => v + 14) : C.bund); continue; }
+    const row = alongX ? pz : px, plant = alongX ? px : pz, n = vnoise(px / (6 * S), pz / (6 * S), 73), h = hash3(px, pz, 0, 74);
+    let c = C.base;
+    if (phase === 0) {
+      if (n > 0.62) c = C.fleck; // the sky in the flooded field
+      if (row % Math.round(4 * S) < S && plant % Math.round(3 * S) < S) c = C.row;
+    } else if (phase === 3) {
+      if (n > 0.66) c = C.fleck; // puddles
+      else if (row % Math.round(3 * S) < S && plant % Math.round(2 * S) < S) c = C.row;
+    } else {
+      if (row % Math.round(3 * S) < 0.8 * S) c = C.row;
+      else if (h > 0.93) c = C.fleck;
+    }
+    put(px, pz, c);
+  }
+}
+
+function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 1], islands: readonly GravelIsland[] = [], phase: PaddyPhase = 0) {
   const tx0 = Math.max(0, r[0]), tz0 = Math.max(0, r[1]), tx1 = Math.min(N - 1, r[2]), tz1 = Math.min(N - 1, r[3]);
   if (tx0 > tx1 || tz0 > tz1) return;
   const img = layer.img, data = img.data;
@@ -135,8 +236,10 @@ function paintPaths(W: World, layer: PathLayer, r: TileRect = [0, 0, N - 1, N - 
     if (!v) { v = W.isPath(x, z) ? ribbonOf(W, x, z) : { seg: [], box: [], bridge: [] }; rib.set(k, v); }
     return v;
   };
-  const worn = rgb(TUNE.paths.dirtMid), wornLight = rgb(TUNE.paths.dirtLight);
+  const worn = rgb(TUNE.paths.dirtMid), wornLight = rgb(TUNE.paths.dirtLight), axes = bodyAxes(W, Surface.Gravel), rows = bodyAxes(W, Surface.Paddy);
   for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
+    if (W.isGravel(tx, tz)) { paintGravel(W, tx, tz, put, islands, axes[tz * N + tx] === 1); continue; }
+    if (W.isPaddy(tx, tz)) { paintPaddy(W, tx, tz, put, rows[tz * N + tx] === 1, phase); continue; }
     if (!W.isPath(tx, tz)) {
       if (!W.hasLand(tx, tz) || W.surface(tx, tz) !== Surface.Grass) continue;
       const mouths = bankMouths(W, tx, tz);
@@ -335,8 +438,9 @@ export class Features {
     this.group.traverse((o) => { if ((o as THREE.Mesh).geometry) (o as THREE.Mesh).geometry.dispose(); });
     this.group.clear();
     this.bridgeGroup.clear(); this.supportGroup.clear();
-    if (repaint === true) paintPaths(this.world, this.paths);
-    else if (repaint) for (const area of repaint) paintPaths(this.world, this.paths, area);
+    const islands = this.gravelIslands?.() ?? [];
+    if (repaint === true) paintPaths(this.world, this.paths, undefined, islands, this.paddyPhase);
+    else if (repaint) for (const area of repaint) paintPaths(this.world, this.paths, area, islands, this.paddyPhase);
     const paths = this.buildPaths();
     if (paths) this.group.add(paths);
     const b = new Batch();
@@ -345,6 +449,26 @@ export class Features {
     b.into(this.group);
     this.group.add(this.bridgeGroup, this.supportGroup, this.bridgePreviewGroup);
     this.rebuildBridges();
+  }
+
+  /** What stands in raked gravel (set by the game; the rake circles it). */
+  gravelIslands?: () => GravelIsland[];
+  /** Repaint every tile of raked gravel (after something in it was placed, moved or removed). */
+  repaintGravel() {
+    const W = this.world, mask = new Uint8Array(N * N);
+    for (let t = 0; t < N * N; t++) if (W.isGravel(t % N, (t / N) | 0)) mask[t] = 1;
+    const islands = this.gravelIslands?.() ?? [];
+    for (const area of tileRegions(mask)) paintPaths(W, this.paths, area, islands, this.paddyPhase);
+  }
+  /** The rice fields' season look; changing it repaints them. */
+  paddyPhase: PaddyPhase = 0;
+  setPaddyPhase(phase: PaddyPhase) {
+    if (phase === this.paddyPhase) return;
+    this.paddyPhase = phase;
+    const W = this.world, mask = new Uint8Array(N * N);
+    for (let t = 0; t < N * N; t++) if (W.isPaddy(t % N, (t / N) | 0)) mask[t] = 1;
+    const islands = this.gravelIslands?.() ?? [];
+    for (const area of tileRegions(mask)) paintPaths(W, this.paths, area, islands, phase);
   }
 
   /** Bridge posts standing in water (for the wakes around them), as of the last bridge build. */
@@ -416,7 +540,7 @@ export class Features {
   private buildPaths() {
     const W = this.world, pos: number[] = [], uv: number[] = [], idx: number[] = [];
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
-      if (!W.isPath(tx, tz) && !(W.hasLand(tx, tz) && W.surface(tx, tz) === Surface.Grass && bankMouths(W, tx, tz).length)) continue;
+      if (!W.isPath(tx, tz) && !W.isGravel(tx, tz) && !W.isPaddy(tx, tz) && !(W.hasLand(tx, tz) && W.surface(tx, tz) === Surface.Grass && bankMouths(W, tx, tz).length)) continue;
       // Follow the rendered cliff shoulder and bridge landing. A coarser, unwarped overlay can
       // cut across planks or stick out from the bank even when the ground itself fits the bridge.
       const x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;

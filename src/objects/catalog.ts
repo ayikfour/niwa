@@ -4,6 +4,7 @@ import { buildHouseVariant, HOUSE_VARIANTS } from './houseModels';
 import * as V from './buildingModels';
 import * as N from './natureModels';
 import * as GM from './gardenModels';
+import { sakura, type Shape, type Site } from './sakura';
 import { buildShrineStudy, SELECTED_SHRINE_NUMBERS, SHRINE_STUDIES } from './shrineStudies';
 
 export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
@@ -30,7 +31,9 @@ export interface ItemDef {
   rotates?: boolean;
   /** A dry footprint needs water ahead: the wheel's corner or the landing's full front edge. */
   shore?: 'wheel' | 'landing';
-  build(rng: Rng): Model;
+  /** Grows to suit where it stands (its neighbours, slope, water and the rim): built with a Site, regrown when that changes. */
+  adapts?: boolean;
+  build(rng: Rng, site?: Site, shape?: Shape): Model;
 }
 
 const studyByNumber = new Map(SHRINE_STUDIES.map(study => [study.number, study]));
@@ -55,7 +58,7 @@ function shrineVariant(number: typeof SELECTED_SHRINE_NUMBERS[number]): ItemDef 
 }
 
 export const ITEMS: Record<ItemId, ItemDef> = {
-  oak:       { label: 'Sakura',     category: 'Nature',    radius: 0.75, canopy: 1.3, density: 0.1,  grass: true, build: B.oak },
+  oak:       { label: 'Sakura',     category: 'Nature',    radius: 0.75, canopy: 1.3, density: 0.1,  grass: true, adapts: true, build: sakura },
   pine:      { label: 'Black pine', category: 'Nature',   radius: 0.6,  canopy: 0.95, density: 0.14, grass: true, build: B.pine },
   maple:     { label: 'Maple',      category: 'Nature',    radius: 0.68, canopy: 1.1, density: 0.11, grass: true, build: B.maple },
   bamboo:    { label: 'Bamboo',     category: 'Nature',    radius: 0.45, canopy: 0.55, density: 0.23, grass: true, build: B.bamboo },

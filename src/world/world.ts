@@ -41,7 +41,8 @@ export function vnoise(x: number, y: number, salt: number) {
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
-export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3 }
+/** Gravel: raked white gravel (karesansui); Paddy: a rice field (tanada on a slope). Both painted by area, neither a path. */
+export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3, Gravel = 4, Paddy = 5 }
 /** Neighbour directions; a tile's `flow` is an index into this list (-1 = still water / none). */
 export const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 export const dirIndex = (dx: number, dz: number) => DIRS.findIndex(([x, z]) => x === dx && z === dz);
@@ -201,9 +202,37 @@ export class World {
   /** Water on the tile: painted, or a stream running on from it. */
   isWater(x: number, z: number) { return this.hasLand(x, z) && this.wet[this.idx(x, z)] > 0; }
   /** Water the player painted on the tile (what erase and the water brush work on). */
+  /** Raked gravel (karesansui) on the tile. */
+  isGravel(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Gravel; }
+  /** A rice paddy on the tile. */
+  isPaddy(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Paddy; }
   isPainted(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Water; }
   isPath(x: number, z: number) { if (!this.hasLand(x, z)) return false; const s = this.surf[this.idx(x, z)]; return s === Surface.Dirt || s === Surface.Stone; }
   flowOf(x: number, z: number) { return this.flow[this.idx(x, z)]; }
+  /**
+   * What a shore is like at a point near the water, as weights adding to 1: rocky where the bank is steep, muddy
+   * (with reeds) along some stretches of calm water, sandy elsewhere. The ground's colour, the reeds, pebbles and
+   * boulders all follow it, so a stretch of shore is one kind throughout.
+   */
+  bankKind(x: number, z: number) {
+    // rocky: where the land beside the water stands a level or more above it (not just the short lip of a bank)
+    const [tx, tz] = this.tileAt(x, z);
+    let rise = 0;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const ax = tx + dx, az = tz + dz;
+      if (!this.hasLand(ax, az)) continue;
+      for (const [ex, ez] of DIRS) {
+        const bx = ax + ex, bz = az + ez;
+        if (!this.isWater(ax, az) && this.isWater(bx, bz)) rise = Math.max(rise, this.level(ax, az) - this.level(bx, bz));
+      }
+    }
+    const rock = rise >= 1 ? Math.max(0, Math.min(1, (this.slopeAt(x, z) - 0.3) / 0.5)) : 0;
+    const flow = Math.hypot(this.field(this.wfx, x, z), this.field(this.wfz, x, z));
+    const calm = 1 - Math.max(0, Math.min(1, (flow - 0.25) / 0.3));
+    const stretch = Math.max(0, Math.min(1, (vnoise(x * 0.55, z * 0.55, 241) - 0.4) / 0.15));
+    const mud = (1 - rock) * calm * stretch;
+    return { rock, mud, sand: Math.max(0, 1 - rock - mud) };
+  }
   /** Water on (x, z) drops over its side `d` into lower water inside the island (a fall within the island). */
   dropsInto(x: number, z: number, d: number) {
     const nx = x + DIRS[d][0], nz = z + DIRS[d][1];

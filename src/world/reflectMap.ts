@@ -20,13 +20,15 @@ const CROWNS: Record<string, [top: number, kind: number]> = {
 };
 
 /** Trees from placed objects (item, position, crown radius), for the reflections. */
-export function mirroredTrees(records: readonly { item: string; x: number; z: number }[], canopyOf: (item: string) => number | undefined) {
+export function mirroredTrees(records: readonly { item: string; x: number; z: number; crown?: { x: number; z: number; r: number; top: number } }[], canopyOf: (item: string) => number | undefined) {
   const out: Mirrored[] = [];
   for (const r of records) {
     const size = canopyOf(r.item);
     if (!size) continue;
     const [top, kind] = CROWNS[r.item] ?? [1.4 + size, 3];
-    out.push({ x: r.x, z: r.z, r: size * 0.8, top: top * TUNE.trees.scale, kind });
+    // a grown tree says where its crown actually came out; the others are their kind's usual shape
+    if (r.crown) out.push({ x: r.x + r.crown.x, z: r.z + r.crown.z, r: r.crown.r * 0.85, top: r.crown.top, kind });
+    else out.push({ x: r.x, z: r.z, r: size * 0.8, top: top * TUNE.trees.scale, kind });
   }
   return out;
 }

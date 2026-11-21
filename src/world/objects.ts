@@ -5,9 +5,11 @@ import { makeRng } from '../render/shared';
 import type { Season } from './seasons';
 import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/sakura';
 
 /** One placed object. Everything needed to rebuild it exactly (the seed picks its variant). */
-export interface Rec { id: number; item: ItemId; x: number; z: number; rot: number; seed: number }
+/** `h` and `s`: a grown tree's height and spread as the player set them (multiples of its own; absent: as it grows). */
+export interface Rec { id: number; item: ItemId; x: number; z: number; rot: number; seed: number; h?: number; s?: number }
 export interface Check { ok: boolean; clears: Rec[] }
 
 const tmpV = new THREE.Vector3();
@@ -100,7 +102,9 @@ export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 /** Everything the player has placed on the island, plus the rules for where things may go. */
 export class Objects {
   readonly group = new THREE.Group();
-  private live = new Map<number, { rec: Rec; model: Model; holder: THREE.Group; blobs: THREE.Mesh | null }>();
+  private live = new Map<number, { rec: Rec; model: Model; holder: THREE.Group; blobs: THREE.Mesh | null; site?: string }>();
+  /** Trees that grow to suit their place, waiting to see whether their place changed (regrown a few per frame). */
+  private regrow = new Set<number>();
   private hidden = new Set<number>();
   /** Tile → id of the grid object standing on it (0 = free). */
   private occ = new Int32Array(N * N);
@@ -112,12 +116,79 @@ export class Objects {
 
   get records() { return [...this.live.values()].map((l) => l.rec); }
   /** Each placed object's record and model (for the reflections). */
-  models() { return [...this.live.values()].map((l) => ({ rec: l.rec, root: l.model.root })); }
+  models() { return [...this.live.values()].map((l) => ({ rec: l.rec, root: l.model.root, crown: l.model.crown })); }
+  /** Counts trees regrown to suit their place (what's built from the models, like the reflections, looks again). */
+  grown = 0;
   /** Run the moving parts of the objects that have them (t: seconds). */
   update(t: number) {
     for (const l of this.live.values()) if (l.model.animate && l.holder.visible) l.model.animate(t);
+    // a few a frame after an edit (no hitch); all at once when many wait (an island loading: no visible regrowth)
+    let budget = this.regrow.size > 6 ? Infinity : 3;
+    for (const id of this.regrow) {
+      this.regrow.delete(id);
+      const l = this.live.get(id);
+      if (!l) continue;
+      const site = this.siteFor(l.rec), key = siteKey(site);
+      if (key === l.site) continue;
+      this.swapModel(l, this.build(l.rec, site), key);
+      if (--budget <= 0) break;
+    }
+  }
+  private swapModel(l: { rec: Rec; model: Model; holder: THREE.Group; site?: string }, model: Model, key?: string) {
+    l.holder.remove(l.model.root);
+    l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
+    l.model = model; l.site = key;
+    l.holder.add(model.root);
+    this.grown++;
+  }
+  /** Trees near (x, z) that grow to suit their place look again at it (something was put down, taken away or the land changed). */
+  private touch(x: number, z: number, reach: number, except = 0) {
+    for (const [id, l] of this.live) {
+      if (id === except || !ITEMS[l.rec.item].adapts) continue;
+      if (Math.abs(l.rec.x - x) <= reach && Math.abs(l.rec.z - z) <= reach) this.regrow.add(id);
+    }
+  }
+
+  /**
+   * What a tree at the record's spot knows of its place: the slope, how far its crown can reach each way before
+   * it meets another crown or a building, the nearest water and the island's rim.
+   */
+  siteFor(rec: Pick<Rec, 'id' | 'x' | 'z'>): Site {
+    const W = this.world, { x, z } = rec, e = 0.3;
+    const downhill: [number, number] = [(W.groundAt(x - e, z) - W.groundAt(x + e, z)) / (2 * e), (W.groundAt(x, z - e) - W.groundAt(x, z + e)) / (2 * e)];
+    const room = new Array<number>(ROOM_DIRS).fill(ROOM_MAX);
+    let stand = 0;
+    for (const { rec: o } of this.live.values()) {
+      if (o.id === rec.id) continue;
+      const def = ITEMS[o.item], dx = o.x - x, dz = o.z - z, d = Math.hypot(dx, dz);
+      if (d > ROOM_MAX + 2.5 || d < 1e-3) continue;
+      if (def.canopy) stand += Math.max(0, 1 - Math.max(0, d - 1.5) / 3); // a tree within 1.5 counts fully, none past 4.5
+      // another crown: they meet about halfway (a bigger one gets more of the gap); a building: its walls
+      let gap: number, wide: number;
+      // (a crown the player spread wider claims more of the gap)
+      if (def.canopy) { const c = def.canopy * (o.s ?? 1); gap = d * 0.62 * (1.3 / (1.3 + (c - 1.3))); wide = c; }
+      else if (def.grid) { const [w, dd] = Objects.dims(o.item, o.rot); wide = Math.hypot(w, dd) / 2; gap = Math.max(0.2, d - wide * 0.85); }
+      else continue;
+      const half = Math.atan2(wide, d) + 0.25, a0 = Math.atan2(dz, dx);
+      for (let k = 0; k < ROOM_DIRS; k++) {
+        let da = Math.abs(k / ROOM_DIRS * Math.PI * 2 - a0) % (Math.PI * 2);
+        if (da > Math.PI) da = Math.PI * 2 - da;
+        if (da > half) continue;
+        room[k] = Math.min(room[k], gap / Math.max(0.35, Math.cos(da)));
+      }
+    }
+    // nearest water and the nearest edge of the land, looking out in rings
+    let water: Site['water'] = null, rim: Site['rim'] = null;
+    for (let r = 0.4; r <= 3 && (!water || !rim); r += 0.2) for (let k = 0; k < ROOM_DIRS; k++) {
+      const a = k / ROOM_DIRS * Math.PI * 2, c = Math.cos(a), s = Math.sin(a), px = x + c * r, pz = z + s * r, [tx, tz] = W.tileAt(px, pz);
+      if (!water && W.wetAt(px, pz) > 0.5 && W.hasLand(tx, tz)) water = [c, s, r];
+      if (!rim && !W.hasLand(tx, tz)) rim = [c, s, r];
+    }
+    return { downhill, room, water, rim, stand };
   }
   get count() { return this.live.size; }
+  /** The model standing for a placed object. */
+  modelOf(id: number) { return this.live.get(id)?.model; }
   has(id: number) { return this.live.has(id); }
   get(id: number) { return this.live.get(id)?.rec; }
   occupied(tx: number, tz: number) { return this.occ[this.world.idx(tx, tz)] !== 0; }
@@ -241,8 +312,8 @@ export class Objects {
 
   // ---------- models ----------
   /** Build the model for a record, positioned in the world (also used for the placement ghost). */
-  build(rec: Rec): Model {
-    const m = ITEMS[rec.item].build(makeRng(rec.seed));
+  build(rec: Rec, site = ITEMS[rec.item].adapts ? this.siteFor(rec) : undefined): Model {
+    const m = ITEMS[rec.item].build(makeRng(rec.seed), site, { h: rec.h, s: rec.s });
     this.place(m.root, rec);
     m.recolor(this.season);
     return m;
@@ -271,15 +342,17 @@ export class Objects {
 
   add(rec: Rec) {
     if (this.live.has(rec.id)) return;
-    const model = this.build(rec), holder = new THREE.Group();
+    const def = ITEMS[rec.item], site = def.adapts ? this.siteFor(rec) : undefined;
+    const model = this.build(rec, site), holder = new THREE.Group();
     holder.userData.id = rec.id;
     holder.add(model.root);
     const blobs = makeBlobs(rec, this.world);
     if (blobs) { blobs.position.set(rec.x, 0, rec.z); holder.add(blobs); }
     holder.visible = !this.hidden.has(rec.id);
     this.group.add(holder);
-    this.live.set(rec.id, { rec, model, holder, blobs });
+    this.live.set(rec.id, { rec, model, holder, blobs, site: siteKey(site) });
     this.nextId = Math.max(this.nextId, rec.id + 1);
+    if (def.canopy || def.grid) this.touch(rec.x, rec.z, ROOM_MAX + 2.5, rec.id);
     if (ITEMS[rec.item].grid) {
       for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot)) {
         this.occ[this.world.idx(tx, tz)] = rec.id;
@@ -296,6 +369,8 @@ export class Objects {
     l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
     l.blobs?.geometry.dispose();
     this.live.delete(id);
+    this.regrow.delete(id);
+    if (ITEMS[l.rec.item].canopy || ITEMS[l.rec.item].grid) this.touch(l.rec.x, l.rec.z, ROOM_MAX + 2.5);
     if (ITEMS[l.rec.item].grid) {
       for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot)) {
         this.occ[this.world.idx(tx, tz)] = 0;
@@ -312,6 +387,7 @@ export class Objects {
       if (area && (rec.x < area[0] - BLOB_REACH || rec.x > area[2] + BLOB_REACH || rec.z < area[1] - BLOB_REACH || rec.z > area[3] + BLOB_REACH)) continue;
       this.place(model.root, rec);
       if (blobs) this.placeBlobs(blobs, rec);
+      if (ITEMS[rec.item].adapts) this.regrow.add(rec.id);
     }
   }
 
@@ -333,10 +409,8 @@ export class Objects {
   rebuild(match: (item: Rec['item']) => boolean) {
     for (const l of this.live.values()) {
       if (!match(l.rec.item)) continue;
-      l.holder.remove(l.model.root);
-      l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
-      l.model = this.build(l.rec);
-      l.holder.add(l.model.root);
+      const site = ITEMS[l.rec.item].adapts ? this.siteFor(l.rec) : undefined;
+      this.swapModel(l, this.build(l.rec, site), siteKey(site));
     }
   }
 

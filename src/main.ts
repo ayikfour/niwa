@@ -83,6 +83,12 @@ const water = new Water(world), features = new Features(world, true), ambient = 
 // what lives on the water, and the heights its reflections are traced over
 const life = new WaterLife(world), reflectMap = new ReflectMap();
 let waterSaw = '', waterLifeDirty = false;
+// what stands in raked gravel: the rake draws rings around it
+features.gravelIslands = () => objects.records.filter((r) => world.isGravel(...world.tileAt(r.x, r.z)) && !ITEMS[r.item].grid)
+  .map((r) => ({ x: r.x, z: r.z, r: ITEMS[r.item].radius * 0.6 }));
+let gravelSaw = '';
+const gravelKey = () => features.gravelIslands!().map((o) => `${o.x.toFixed(2)},${o.z.toFixed(2)}`).join(';');
+gravelSaw = gravelKey(); features.repaintGravel(); // the first paint ran before it knew what stands in the gravel
 /** How bridges (red lacquer and dark decks), buildings (dark roofs and timber) and stonework look in the water. */
 const MIRROR_BRIDGE = '#7c3a2c', MIRROR_BUILDING = '#4b4540', MIRROR_STONE = '#8e8f88';
 scene.add(water.group, features.group, ambient.group, life.group);
@@ -142,7 +148,7 @@ function refreshWorld() {
 
 /** Re-read the water, banks and trees for the reflections and the life on the water. */
 function refreshWaterLife() {
-  const records = objects.records, trees = mirroredTrees(records, (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
+  const records = objects.records, trees = mirroredTrees(objects.models().map(({ rec, crown }) => ({ ...rec, crown })), (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
   // buildings, lanterns and basins, and the bridges with their supports, mirror too (trees go in as crowns)
   const solids: MirroredSolid[] = [{ root: features.bridgeGroup, kind: MIRROR.bridge }, { root: features.supportGroup, kind: MIRROR.bridge }];
   for (const { rec, root } of objects.models()) {
@@ -159,7 +165,7 @@ function refreshWaterLife() {
 }
 /** The placed objects as the water last saw them: placing, moving or removing one refreshes its reflections. */
 function mirrorKey() {
-  return objects.records.map((r) => `${r.item}@${r.x.toFixed(2)},${r.z.toFixed(2)},${r.rot}`).sort().join(';');
+  return objects.grown + '|' + objects.records.map((r) => `${r.item}@${r.x.toFixed(2)},${r.z.toFixed(2)},${r.rot}`).sort().join(';');
 }
 
 // ---------- local refresh after an edit ----------
@@ -180,7 +186,7 @@ function refreshLand() {
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
   let fenceChanged = false, bridgeChanged = false, pinned = false, onlyPinned = true;
   const banks = new Uint8Array(N * N), outlines = new Uint8Array(N * N), repaint = new Uint8Array(N * N);
-  const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone;
+  const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone || v === Surface.Gravel || v === Surface.Paddy; // drawn in the path image
   const mark = (r: Rect | null, x: number, z: number): Rect => r ? [Math.min(r[0], x), Math.min(r[1], z), Math.max(r[2], x), Math.max(r[3], z)] : [x, z, x, z];
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
@@ -332,7 +338,7 @@ const buildMenu = createBuildMenu({
 const syncToolbar = () => {
   U.uEditorGrid.value = tools.tool || tools.selected || tools.selectedBridge ? 1 : 0;
   buildMenu.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo,
-    tools.selected ? ITEMS[tools.selected.item].label : tools.selectedBridge ? 'Bridge' : null);
+    tools.selected ? ITEMS[tools.selected.item].label : tools.selectedBridge ? 'Bridge' : null, tools.selected ? tools.selected.item : null);
   renderer.domElement.classList.toggle('tool', tools.tool !== null);
 };
 /** Trees were placed, moved or removed: refresh the shade under their crowns, then the ground and grass there. */
@@ -341,7 +347,11 @@ function refreshShade() {
   if (!areas.length) return;
   ecology.refresh(areas); terrain.retint(areas); grass.rebuildAreas(areas);
 }
-tools.onChange = syncToolbar; history.onChange = () => { syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); if (mirrorKey() !== waterSaw) refreshWaterLife(); }; syncToolbar();
+tools.onChange = syncToolbar; history.onChange = () => {
+  syncToolbar(); scheduleSave(); snowDirty = true; refreshShade();
+  if (mirrorKey() !== waterSaw) refreshWaterLife();
+  const g = gravelKey(); if (g !== gravelSaw) { gravelSaw = g; features.repaintGravel(); }
+}; syncToolbar();
 
 // ---------- autosave ----------
 let saveTimer = 0;
@@ -396,6 +406,7 @@ function applySeason(S: Season) {
   terrain.recolor(S.ground); grass.recolor(S.ground, S.snow, S.flowers); objects.setSeason(S); tools.setSeason(S);
   U.uIce.value = S.ice; U.uSnow.value = S.snow;
   life.setSeason(S);
+  features.setPaddyPhase(Math.max(0, ['Spring', 'Summer', 'Autumn', 'Winter'].indexOf(S.label)) as 0 | 1 | 2 | 3); // the rice fields' look
   // what the water mirrors: the season's grass on the banks and its tree colours, all a little darker
   const rc = (hex: string, out: THREE.Vector3, k: number) => { const c = new THREE.Color(hex); out.set(c.r * k, c.g * k, c.b * k); };
   rc(S.ground, U.uReflGround.value, 0.62);

@@ -343,8 +343,24 @@ export class WaterLife {
         const j = (gz + dz * r) * GN + gx + dx * r;
         if (!Number.isNaN(S[j]) && M[j] > m) { level = S[j]; flow = Math.hypot(W.wfx[j], W.wfz[j]); break; }
       }
-      if (Number.isNaN(level) || flow > 0.35 || W.G[i] - level > 0.16) continue;
-      const x0 = gx / K2 - HALF, z0 = gz / K2 - HALF;
+      if (Number.isNaN(level)) continue;
+      const x0 = gx / K2 - HALF, z0 = gz / K2 - HALF, bank = W.bankKind(x0, z0);
+      // a rocky bank: a few rough boulders at the waterline instead of pebbles
+      if (bank.rock > 0.5) {
+        if (hash3(gx, gz, 0, 950) > 0.05 * amount) continue;
+        const r = (salt: number) => hash3(gx, gz, 1, 950 + salt), size = 0.07 + 0.07 * r(1);
+        const x = x0 + (r(2) - 0.5) / K2, z = z0 + (r(3) - 0.5) / K2, y = Math.max(level - size * 0.3, W.groundAt(x, z) - size * 0.4);
+        const c = tones[5 - Math.floor(r(4) * 2)], turn = r(5) * Math.PI, cs = Math.cos(turn), sn = Math.sin(turn);
+        for (let v = 0; v < ip.count; v++) {
+          tmp.fromBufferAttribute(ip, v);
+          const lx = tmp.x * size * 1.2, lz = tmp.z * size;
+          pos.push(x + lx * cs - lz * sn, y + tmp.y * size * 0.75, z + lx * sn + lz * cs);
+          col.push(c.r * 0.85, c.g * 0.85, c.b * 0.85);
+          n.copy(tmp).normalize(); nrm.push(n.x, n.y, n.z);
+        }
+        continue;
+      }
+      if (bank.mud > 0.5 || flow > 0.35 || W.G[i] - level > 0.16) continue; // mud has reeds, not pebbles
       if (W.slopeAt(x0, z0) > 0.7) continue;
       // densest along the waterline itself
       const near = 1 - Math.abs(m - 0.5) / 0.35;

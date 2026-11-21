@@ -343,6 +343,8 @@ export interface ToonOpts {
   clumps?: boolean;
   /** With clumps: sprinkle the season's accent colour as flecks. */
   accent?: boolean;
+  /** Sway in the wind like a tree crown (clumps always do): branches that carry a crown. */
+  sway?: boolean;
   /**
    * How much of the shadow tint's hue this surface takes (1 = all of it; lower keeps warm colours warm in
    * shade, e.g. bark, which otherwise turns grey under the cool blue shadow).
@@ -362,7 +364,7 @@ export interface ToonOpts {
   strata?: number;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0 }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0 }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
@@ -382,7 +384,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
     if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
     if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vDepth = aDepth; vFlow = aFlow; vSteep = aSteep; vFoot = aFoot;');
-    if (clumps) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
+    if (clumps || sway) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
@@ -401,22 +403,63 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
   #include <opaque_fragment>`);
     }
     if (strata) {
-      // Steep faces show a thin lit ledge at every level with a shadow line just under it, so a cliff's height
-      // in levels can be counted. World height, so the lines stay crisp however few vertices the face has.
+      // Steep ground (the faces between levels) is drawn as a cliff, worked out per art pixel in world space: a
+      // dark earth band under each lip with roots hanging into it, then rock in courses and blocks (lit top edges,
+      // shadowed undersides and joints, so blocks stand out of the face), mossy where the face turns from the sun,
+      // with wet gullies where rain runs down and a ragged undercut shadow under the lip. Some stretches are
+      // mostly rock, others mostly earth. The ground's own colour (season, damp, soil) tints all of it.
       const LH = strata.toFixed(4);
       fs = 'uniform float uStrata;\n' + fs.replace('#include <color_fragment>', `#include <color_fragment>
   {
-    float steepness = smoothstep(0.35, 0.6, 1.0 - normalize(vWNrm).y);
+    vec3 n = normalize(vWNrm);
+    float steepness = smoothstep(0.35, 0.6, 1.0 - n.y);
     if (steepness > 0.0 && uStrata > 0.0) {
-      float above = fract(vWPos.y / ${LH}) * ${LH};
+      vec2 side = length(n.xz) > 1e-3 ? normalize(vec2(-n.z, n.x)) : vec2(1.0, 0.0);
+      float u = floor(dot(vWPos.xz, side) * uPPU) / uPPU, y = floor(vWPos.y * uPPU) / uPPU, px = 1.0 / uPPU;
+      float band = floor(y / ${LH}), above = y - band * ${LH}, below = ${LH} - above; // below the lip of this level
+      vec3 soil = diffuseColor.rgb, c = soil;
+      float rocky = smoothstep(0.35, 0.65, vnoise(vec2(u * 0.45, band * 3.7 + 1.0)));
+      float earthDepth = 0.1 + 0.07 * vnoise(vec2(u * 2.0, band * 5.1)) + 0.12 * (1.0 - rocky);
+      if (below < earthDepth) {
+        // the earth under the turf, roots hanging into it
+        c = soil * 0.78;
+        float col = floor(u * uPPU), root = hash2(vec2(col, band + 7.0));
+        if (root > 0.82 && below < earthDepth * (0.6 + 0.7 * hash2(vec2(col, band + 9.0)))) c = soil * 0.52;
+      } else {
+        // rock in rough courses broken into blocks: the bedding wavers and swells, blocks step in and out, and
+        // only some joints and undersides catch a shadow, so it reads as weathered rock rather than masonry
+        float h = above + 0.03 * band + 0.035 * (vnoise(vec2(u * 2.7, band * 1.3)) - 0.5);
+        h += 0.03 * sin(h * 23.0 + band * 1.7); // courses of varying thickness
+        float courseH = 0.13, ci = floor(h / courseH), cy = h - ci * courseH;
+        float blockL = 0.2 + 0.4 * hash2(vec2(ci, band + 5.0)), shift = hash2(vec2(ci, band + 11.0)) * blockL;
+        float bi = floor((u + shift) / blockL), bx = u + shift - bi * blockL, tone = hash2(vec2(bi, ci + band * 17.0));
+        float proud = hash2(vec2(bi + 3.0, ci + band * 7.0)); // how far this block stands out of the face
+        vec3 stone = mix(vec3(0.2, 0.19, 0.165), soil, 0.35) * (0.82 + 0.36 * tone);
+        c = mix(soil * (0.9 + 0.2 * tone), stone, rocky);
+        bool topEdge = proud > 0.35 && cy > courseH - 1.5 * px, under = proud > 0.45 && cy < (1.0 + 2.0 * proud) * px;
+        bool joint = hash2(vec2(bi, ci + 29.0)) > 0.35 && bx < px;
+        if (topEdge) c *= 1.12 + 0.12 * proud;
+        if (under) c *= 0.66; else if (joint) c *= 0.75;
+        // moss on block tops and in the joints, more on faces turned from the sun and toward the foot
+        float shade = 0.5 - 0.5 * dot(normalize(n.xz + 1e-4), uFormDir);
+        float mossy = vnoise(vec2(u * 3.0, y * 3.0 + band)) + shade * 0.35;
+        if ((topEdge || joint) && mossy > 0.78) c = vec3(0.12, 0.18, 0.07) * (0.9 + 0.3 * tone);
+        else if (mossy > 0.93 && hash2(floor(vec2(u, y) * uPPU)) > 0.4) c = vec3(0.1, 0.15, 0.06);
+      }
+      // wet gullies where rain runs down the face, darker toward its foot
+      float gully = vnoise(vec2(u * 2.6, band * 2.3 + 4.0));
+      if (gully > 0.78) c *= 1.0 - 0.28 * smoothstep(0.78, 0.9, gully) * (0.4 + 0.6 * below / ${LH});
+      // the turf overhangs the lip a little: a ragged shadow just under it
+      if (below < 0.035 + 0.03 * hash2(vec2(floor(u * uPPU / 2.0), band))) c *= 0.55;
+      // the old ledge line at each level's foot still marks the levels
       float ledge = 1.0 - smoothstep(0.02, 0.045, above);
-      float under = 1.0 - smoothstep(0.03, 0.07, ${LH} - above);
-      diffuseColor.rgb *= 1.0 + uStrata * steepness * (0.26 * ledge - 0.5 * under);
+      c *= 1.0 + 0.2 * ledge;
+      diffuseColor.rgb = mix(diffuseColor.rgb, c, steepness * min(1.0, uStrata));
     }
   }`);
     }
     s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${!!rock}-${!!gridTiles}-${strata}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${sway}-${!!rock}-${!!gridTiles}-${strata}`;
   return m;
 }

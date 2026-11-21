@@ -135,6 +135,12 @@ export class CameraRig {
   }
 
   /** Screen point → ray, using the un-snapped camera (what the user sees after the offset). */
+  /** Where a world point shows on screen (client pixels): the inverse of `ray`. */
+  toScreen(p: THREE.Vector3, out = new THREE.Vector2()) {
+    const rw = this.post.uniforms.uRes.value.x, rh = this.post.uniforms.uRes.value.y, s = this.post.uniforms.uScale.value;
+    const n = p.clone().project(this.camera);
+    return out.set(innerWidth / 2 + n.x * (rw / 2) * s, innerHeight / 2 - n.y * (rh / 2) * s);
+  }
   ray(clientX: number, clientY: number, out = new THREE.Raycaster()) {
     // The frustum spans the render target (slightly larger than the screen), shown at dispScale.
     const rw = this.post.uniforms.uRes.value.x, rh = this.post.uniforms.uRes.value.y;

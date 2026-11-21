@@ -5,6 +5,7 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import { hash3, SPRITE, SPRITE_COUNT, sstep, toonMat } from '../render/shared';
 import { atlas, boxGeo, CELLS, colMat, texMat, type TexName } from '../render/textures';
 import type { Season } from '../world/seasons';
+import type { Shape } from './sakura';
 
 /**
  * Procedural generators for every placeable object. Each takes a seeded rng, so the same
@@ -20,6 +21,12 @@ export interface Model {
   chimney?: THREE.Vector3;
   /** Moving parts (a shishi-odoshi tipping, water trickling), run each frame with the time in seconds. */
   animate?: (t: number) => void;
+  /** A grown tree's crown as it came out (world units, offset from where it stands): for the reflections. */
+  crown?: { x: number; z: number; r: number; top: number };
+  /** A grown tree's extent (world units, relative to where it stands): the box its handles are drawn on. */
+  box?: THREE.Box3;
+  /** Stretch a grown tree to a height and spread in place (while its handles are dragged). */
+  reshape?: (shape: Shape) => void;
 }
 
 const UP = new THREE.Vector3(0, 1, 0), WHITE = new THREE.Color(1, 1, 1);

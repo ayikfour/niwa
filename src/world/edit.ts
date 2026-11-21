@@ -1,4 +1,4 @@
-import { ITEMS, type ItemId } from '../objects/catalog';
+import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
 import { DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import { DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
@@ -7,6 +7,8 @@ import { DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './wo
 export const UNDER_FENCE: ItemId[] = ['flowers', 'tallGrass'];
 /** Water brush radii (tiles from the centre tile) per width step: 1 tile, 3×3, rounded 5×5, rounded 7×7. */
 export const WATER_R = [0, 1.5, 2.3, 3.2];
+/** What may stand in raked gravel: rocks, moss, lanterns, basins and the like (not grass plants). */
+const IN_GRAVEL: ItemId[] = ITEM_IDS.filter((id) => !ITEMS[id].grass && !ITEMS[id].habitat);
 
 export type BridgePlan = ReadonlyMap<number, number>;
 
@@ -282,6 +284,23 @@ export class Editor {
     return changed ? out : null;
   }
 
+  // ---------- raked gravel ----------
+  /** Lay raked gravel (karesansui) on a dry tile; grass plants on it go, rocks and ornaments stay. */
+  gravel(x: number, z: number): Rec[] | null {
+    const W = this.world;
+    if (!W.hasLand(x, z) || W.isWater(x, z) || this.building(x, z) || W.bridge[W.idx(x, z)] || W.isGravel(x, z)) return null;
+    W.surf[W.idx(x, z)] = Surface.Gravel;
+    return this.sweep(x, z, IN_GRAVEL);
+  }
+
+  /** Make a dry tile a rice paddy; whatever stood on it is cleared (a field is all paddy). */
+  paddy(x: number, z: number): Rec[] | null {
+    const W = this.world;
+    if (!W.hasLand(x, z) || W.isWater(x, z) || this.building(x, z) || W.bridge[W.idx(x, z)] || W.isPaddy(x, z)) return null;
+    W.surf[W.idx(x, z)] = Surface.Paddy; W.fence[W.idx(x, z)] = 0;
+    return this.sweep(x, z);
+  }
+
   // ---------- fences ----------
   /** Put a fence post on a tile (rails to neighbouring posts are drawn automatically). */
   fence(x: number, z: number): Rec[] | null {
@@ -358,7 +377,7 @@ export class Editor {
   }
 
   // ---------- erase ----------
-  /** Remove the land feature on a tile: fence, else bridge, path, then water. */
+  /** Remove the land feature on a tile: fence, else bridge, path, gravel, then water. */
   erase(wx: number, wz: number, onlyPeek = false): string | null {
     const W = this.world, [x, z] = W.tileAt(wx, wz);
     if (!W.inBounds(x, z)) return null;
@@ -369,6 +388,8 @@ export class Editor {
       return 'bridge';
     }
     if (W.isPath(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'path'; }
+    if (W.isGravel(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'gravel'; }
+    if (W.isPaddy(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'paddy'; }
     if (W.isPainted(x, z)) {
       if (!onlyPeek) { W.surf[i] = Surface.Grass; W.hint[i] = -1; }
       return 'water';

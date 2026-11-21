@@ -227,9 +227,12 @@ export class Grass {
     // reeds along river banks and pond shores
     DIRS.forEach(([dx, dz], d) => {
       if (!W.isWater(tx + dx, tz + dz)) return;
-      for (let k = 0; k < 2 * SPRITE_COUNT; k++) {
-        if (hash3(tx, tz, d * 3 + k, 41) < (this.buried ? 0.85 : 0.45)) continue; // about one reed clump per bank side (few in winter)
-        const t = 0.15 + hash3(tx, tz, d * 3 + k, 42) * 0.7, inset = 0.08 + hash3(tx, tz, d * 3 + k, 43) * 0.12;
+      // thick on muddy banks, a few on sandy ones, none where the bank is rock
+      const bank = W.bankKind(tx - HALF + 0.5 + dx * 0.45, tz - HALF + 0.5 + dz * 0.45), clumps = bank.mud > 0.5 ? 5 : 2;
+      for (let k = 0; k < clumps * SPRITE_COUNT; k++) {
+        const keep = (this.buried ? 0.15 : 0.55) * (bank.sand * 0.6 + bank.mud * 1.4) * (1 - bank.rock);
+        if (hash3(tx, tz, d * 7 + k, 41) > keep) continue; // fewer in winter
+        const t = 0.1 + hash3(tx, tz, d * 7 + k, 42) * 0.8, inset = 0.08 + hash3(tx, tz, d * 7 + k, 43) * 0.12;
         const x = tx - HALF + (dx ? (dx > 0 ? 1 - inset : inset) : t), z = tz - HALF + (dz ? (dz > 0 ? 1 - inset : inset) : t);
         if (inEntrance(x, z) || W.wetAt(x, z) > 0.62) continue; // reeds stand in the shallows
         out.push({ x, z, tall: true, v: 0.4 + k * 0.2, reed: true, sway: 1.1, cell: CELLS.reeds[k % 2] });

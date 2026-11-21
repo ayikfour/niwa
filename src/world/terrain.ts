@@ -19,6 +19,8 @@ const FORM = 0.45;
 const FOOT_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]] as const;
 /** River bed (where the carve is deep) and the sandy band along the shore. */
 const BED = new THREE.Color(), SAND = new THREE.Color(); // set from TUNE.water on each recolour
+/** Steep, rocky banks and calm, muddy ones (the sandy ones take TUNE.water.sand). */
+const ROCKY = new THREE.Color('#77746b'), MUD = new THREE.Color('#4e4434'), shore = new THREE.Color();
 const SOIL = new THREE.Color('#84725b');
 /** Exposed ground leans toward this golden multiple of its green. */
 const DRY_TINT = new THREE.Color(1.2, 1.07, 0.74);
@@ -125,6 +127,58 @@ function blockGeometry(b: RimBlock) {
     if (b.wet > 0) tint.lerp(WET_ROCK, b.wet * 0.8).lerp(WET_MOSS, b.wet * (n.y > 0.5 ? 0.85 : 0.3 + 0.4 * Math.max(0, 1 - t * 2)));
     return tint;
   });
+}
+
+/** Does water on this tile stand above a stone wall on its edge toward d (a tall drop, or one beside built ground)? */
+function riverWall(W: World, tx: number, tz: number, d: number) {
+  const nx = tx + DIRS[d][0], nz = tz + DIRS[d][1];
+  if (!W.isWater(tx, tz) || !W.hasLand(nx, nz) || W.isWater(nx, nz)) return false;
+  const drop = W.level(tx, tz) - W.level(nx, nz);
+  if (drop < 1) return false;
+  return drop >= 2 || W.isPath(nx, nz) || W.isPaddy(nx, nz) || W.isGravel(nx, nz) || W.pinned[W.idx(nx, nz)] > 0;
+}
+
+/**
+ * Ishigaki: a dry-stone wall down the face of a tile's edge toward d, from its top to the ground below: courses
+ * of stones a little under a fifth of a level high, laid in an irregular bond, each course set back a touch (the
+ * wall leans into the slope). `capped` lays a row of flat coping stones along the top, set into the bank.
+ */
+function stoneWall(W: World, parts: THREE.BufferGeometry[], tx: number, tz: number, d: number, capped: boolean) {
+  const [dx, dz] = DIRS[d], nx = tx + dx, nz = tz + dz;
+  const ax = Math.abs(dz), az = Math.abs(dx), top = W.topY(tx, tz), bottom = W.topY(nx, nz), H = top - bottom;
+  const ex = tx - HALF + 0.5 + dx * 0.5, ez = tz - HALF + 0.5 + dz * 0.5, rows = Math.max(3, Math.round(H / 0.17)), rh = H / rows;
+  // the face at height y, a distance `mid` along the edge: walk in from the low side until the ground rises to it
+  // (from outside in, so water carved into the high side beyond the face doesn't count)
+  const face = (mid: number, y: number): [number, number] | null => {
+    let px = NaN, pz = NaN;
+    for (let step = 0.6; step >= -0.45; step -= 1 / 32) {
+      const fx = ex + ax * mid + dx * step, fz = ez + az * mid + dz * step;
+      if (W.groundAt(fx, fz) >= y) return Number.isNaN(px) ? null : [px, pz];
+      px = fx; pz = fz;
+    }
+    return null;
+  };
+  // the courses, then (when capped) one more row for the coping
+  for (let row = 0; row < rows + (capped ? 1 : 0); row++) {
+    const cap = row === rows;
+    const y0 = bottom + row * rh, y1 = cap ? top + 0.035 : y0 + rh, ym = cap ? top - 0.03 : (y0 + y1) / 2, back = 0.05 * (row + 0.5) / rows;
+    let u = -0.5 - hash3(tx, tz, d * 16 + row, 391) * 0.15;
+    for (let k = 0; u < 0.5 && k < 9; k++) {
+      const r = (salt: number) => hash3(tx * 64 + k, tz * 64 + row, d, salt);
+      const w = (cap ? 0.22 : 0.17) + 0.14 * r(392), mid = Math.max(-0.5, Math.min(0.5, u + w / 2)), a0 = Math.max(-0.5, u), a1 = Math.min(0.5, u + w);
+      u += w;
+      if (a1 - a0 < 0.04) continue;
+      const at = face(mid, ym);
+      if (!at) continue;
+      // a coping stone reaches back over the bank; a wall stone sits in the face
+      const deep = cap ? 0.1 : 0.09, px = at[0] - dx * (cap ? deep - 0.02 : back), pz = at[1] - dz * (cap ? deep - 0.02 : back);
+      parts.push(blockGeometry({
+        x: px + ax * ((a0 + a1) / 2 - mid), z: pz + az * ((a0 + a1) / 2 - mid), ax, az, ox: dx, oz: dz,
+        along: (a1 - a0) / 2 - 0.008, across: deep, top: y1 - 0.008, bottom: cap ? top - rh * 0.7 : y0 + 0.004, lip: top,
+        seed: r(393), tier: 1, wet: cap ? 0.15 : 0.25 * r(394),
+      }));
+    }
+  }
 }
 
 /** A flat slab showing through the turf. */
@@ -244,9 +298,13 @@ export class Terrain {
         if (!W.isWater(tile % N, Math.floor(tile / N))) c.lerp(ROCK_TOP, edge * TUNE.islandEdge.exposedAmount * 0.7);
       }
       if (m > 0.12) {
-        // sand rises out of the water along the shore; under the water the bed goes dark and muddy
+        // The shore rises out of the water, rocky where the bank is steep, muddy along some calm stretches, sandy
+        // elsewhere (see World.bankKind), darker where the water wets it; under the water the bed goes dark and muddy.
         const sand = Math.min(1, (m - 0.12) / 0.16), bed = Math.min(1, Math.max(0, (m - 0.5) / 0.25));
-        c.lerp(SAND, sand * (1 - bed)).lerp(BED, bed);
+        const k = W.bankKind((si % GN) / K2 - HALF, ((si / GN) | 0) / K2 - HALF);
+        shore.setRGB(SAND.r * k.sand + MUD.r * k.mud + ROCKY.r * k.rock, SAND.g * k.sand + MUD.g * k.mud + ROCKY.g * k.rock, SAND.b * k.sand + MUD.b * k.mud + ROCKY.b * k.rock);
+        shore.multiplyScalar(1 - 0.24 * Math.min(1, Math.max(0, (m - 0.3) / 0.18))); // the wet line
+        c.lerp(shore, sand * (1 - bed)).lerp(BED, bed);
       }
       col.setXYZ(i, c.r, c.g, c.b);
     }
@@ -399,6 +457,15 @@ export class Terrain {
       // Sandstone blocks along a dry rim, and slabs through the turf beside it.
       for (const block of rimBlocks(W, tx, tz)) parts.push(blockGeometry(block));
       for (const slab of rimSlabs(W, tx, tz)) parts.push(slabGeometry(slab));
+      // Ishigaki: under each rice terrace, its step down is a dry-stone wall.
+      if (W.isPaddy(tx, tz)) DIRS.forEach(([dx, dz], d) => {
+        const nx = tx + dx, nz = tz + dz;
+        if (!W.hasLand(nx, nz) || W.isWater(nx, nz) || W.level(tx, tz) - W.level(nx, nz) < 1) return;
+        stoneWall(W, parts, tx, tz, d, false);
+      });
+      // Gogan: where water stands high above dry land (two levels or more, or one beside a path, a terrace, gravel
+      // or a building), its bank is a fitted stone wall like a canal's, capped with flat stones along the levee.
+      if (W.isWater(tx, tz)) DIRS.forEach((_, d) => { if (riverWall(W, tx, tz, d)) stoneWall(W, parts, tx, tz, d, true); });
       // Stones set around a fall within the island, as in a garden waterfall: one framing each end of the lip
       // (where the bank beside is dry), and a receiving stone in the pool below that the water breaks on.
       for (let d = 0; d < 4; d++) {
@@ -452,11 +519,31 @@ export class Terrain {
           if (!Number.isNaN(wy)) stone(x, z, wy - size * 0.15, size, 0.6, tx * 11 + tz * 173 + d * 5);
         }
       }
-      if (!W.hasLand(tx, tz) || W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPath(tx, tz) ||
+      if (!W.hasLand(tx, tz) || W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPath(tx, tz) || W.isPaddy(tx, tz) ||
           W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz)) continue;
       DIRS.forEach(([dx, dz], d) => {
         const drop = W.hasLand(tx + dx, tz + dz) ? W.level(tx + dx, tz + dz) - W.level(tx, tz) : 0;
-        if (drop < SCREE_MIN) return;
+        // a terrace step or a walled bank is built stone: no scree or ledges
+        if (drop < SCREE_MIN || W.isPaddy(tx + dx, tz + dz) || riverWall(W, tx + dx, tz + dz, d ^ 1)) return;
+        // Rock ledges standing out of a tall face, part way up: real relief (and a little overhang) on the cliff,
+        // their tops mossy. From inside the higher tile, walk out until the ground drops below the ledge's height.
+        const ledges = hash3(tx, tz, d, 380) < 0.18 ? 2 : hash3(tx, tz, d, 381) < 0.55 ? 1 : 0;
+        for (let k = 0; k < ledges; k++) {
+          const r = (salt: number) => hash3(tx, tz, d * 8 + k, salt);
+          const t = 0.2 + 0.6 * r(382) - 0.5, base = W.topY(tx, tz), y = base + drop * LH * (0.35 + 0.35 * r(383));
+          const ex = tx - HALF + 0.5 + dx * 0.5 + Math.abs(dz) * t, ez = tz - HALF + 0.5 + dz * 0.5 + Math.abs(dx) * t;
+          let fx = ex, fz = ez, found = false;
+          for (let step = -0.45; step <= 0.6 && !found; step += 1 / 32) {
+            fx = ex - dx * step; fz = ez - dz * step;
+            found = W.groundAt(fx, fz) < y;
+          }
+          if (!found) continue;
+          const across = 0.11 + 0.08 * r(384), along = 0.16 + 0.14 * r(385), height = 0.16 + 0.14 * r(386);
+          parts.push(blockGeometry({
+            x: fx - dx * across * 0.35, z: fz - dz * across * 0.35, ax: Math.abs(dz), az: Math.abs(dx), ox: -dx, oz: -dz,
+            along, across, top: y + height * 0.35, bottom: y - height * 0.65, lip: base + drop * LH, seed: r(387), tier: 1, wet: 0.55,
+          }));
+        }
         const count = Math.min(4, drop - 1 + Math.floor(hash3(tx, tz, d, 301) * 2));
         for (let k = 0; k < count; k++) {
           const r = (salt: number) => hash3(tx, tz, d * 8 + k, salt);

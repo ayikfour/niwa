@@ -1,4 +1,4 @@
-import { ITEM_IDS, ITEMS } from '../objects/catalog';
+import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import { THUMB, type ThumbId } from '../render/thumbs';
 import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 
@@ -12,7 +12,9 @@ export interface BuildHandlers {
   cancelThumbs(): void;
 }
 
-const CATEGORIES = ['Paths', 'Water & land', 'Decor'] as const;
+const CATEGORIES = ['Paths', 'Water & land', 'Nature', 'Decor'] as const;
+/** The plants offered so far: only the trees grown to suit their place (the older models stay out of the menu). */
+const NATURE: readonly ItemId[] = ['oak'];
 type Cat = typeof CATEGORIES[number];
 
 const svg = (d: string) => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -67,6 +69,7 @@ export function createBuildMenu(h: BuildHandlers) {
   panel.append(side, grid);
   const entries: { id: Exclude<ToolId, null | 'delete'>; label: string; cat: Cat }[] = [
     ...WORLD_TOOLS.map((w) => ({ id: w.id, label: w.label, cat: w.category as Cat })),
+    ...NATURE.map((id) => ({ id, label: ITEMS[id].label, cat: 'Nature' as Cat })),
     // garden decorations (stone lantern, water features); the other object categories stay out of the menu
     ...ITEM_IDS.filter((id) => ITEMS[id].category === 'Decor').map((id) => ({ id, label: ITEMS[id].label, cat: 'Decor' as Cat })),
   ];
@@ -123,7 +126,7 @@ export function createBuildMenu(h: BuildHandlers) {
       const t = catGrids.get(cat)!.children[n - 1] as HTMLButtonElement | undefined;
       t?.click(); return !!t;
     },
-    update(tool: ToolId, rot: number, brush: number, brushRadius: number, canUndo: boolean, canRedo: boolean, selected: string | null) {
+    update(tool: ToolId, rot: number, brush: number, brushRadius: number, canUndo: boolean, canRedo: boolean, selected: string | null, selectedItem: ItemId | null = null) {
       tiles.forEach((b, id) => b.classList.toggle('on', id === tool));
       select.classList.toggle('on', tool === null); erase.classList.toggle('on', tool === 'delete');
       undo.disabled = !canUndo; redo.disabled = !canRedo;
@@ -131,7 +134,10 @@ export function createBuildMenu(h: BuildHandlers) {
       const e = entries.find((x) => x.id === tool);
       if (e && e.cat !== cat) showCat(e.cat);
       let text = '';
-      if (tool === null && selected) text = `${selected} · Drag: move · R: rotate · Delete: remove · Esc: deselect`;
+      const item = selectedItem ? ITEMS[selectedItem] : null;
+      // a grown tree has handles for its height and spread (and, being round, doesn't turn)
+      if (tool === null && selected && item?.adapts) text = `${selected} · Drag: move · Handles: height and spread · Delete: remove · Esc: deselect`;
+      else if (tool === null && selected) text = `${selected} · Drag: move${item && !item.rotates ? '' : ' · R: rotate'} · Delete: remove · Esc: deselect`;
       else if (tool === 'delete') text = `Delete (brush ${brush + 1}/4) · Click or drag to erase · [ ]: brush size · Esc: done`;
       else if (tool && !(tool in ITEMS)) {
         const w = WORLD_TOOLS.find((x) => x.id === tool)!;

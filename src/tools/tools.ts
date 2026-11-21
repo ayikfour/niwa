@@ -8,19 +8,22 @@ import { Editor } from '../world/edit';
 import type { Features } from '../world/features';
 import { GridStroke } from './gridStroke';
 import { newSeed, Objects, type Rec } from '../world/objects';
+import { TreeGizmo } from './treeGizmo';
 import type { Season } from '../world/seasons';
 import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
 
-export type WorldTool = 'dirtPath' | 'stonePath' | 'bridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
+export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'paddy' | 'bridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
 /** null = the default hand: click to select, drag an object to move it, drag the ground to pan. */
 export type ToolId = ItemId | WorldTool | 'delete' | null;
 export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'Water & land'; hint: string }[] = [
   { id: 'dirtPath', label: 'Dirt path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · Shift: force straight' },
   { id: 'stonePath', label: 'Stone path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · Shift: force straight' },
+  { id: 'gravel', label: 'Raked gravel', category: 'Paths', hint: 'Click or drag: lay raked gravel · rocks and lanterns in it get raked rings · [ ]: brush size' },
   { id: 'bridge', label: 'Bridge', category: 'Paths', hint: 'Drag between banks or decks · Click waypoints for bends · Shift: add a waypoint on land' },
   { id: 'fence', label: 'Fence', category: 'Paths', hint: 'Drag across tiles: posts, joined by rails · Shift: force straight' },
   { id: 'water', label: 'Water', category: 'Water & land', hint: 'Click or drag: paint water · it runs downhill and pours over drops · [ ]: width' },
+  { id: 'paddy', label: 'Rice terrace', category: 'Water & land', hint: 'Click or drag: lay rice paddies · on stepped ground each step gets a stone wall · [ ]: brush size' },
   { id: 'raise', label: 'Raise', category: 'Water & land', hint: 'Click or drag: raise the ground one step · [ ]: brush size' },
   { id: 'lower', label: 'Lower', category: 'Water & land', hint: 'Click or drag: dig the ground down one step · [ ]: brush size' },
   { id: 'flatten', label: 'Flatten', category: 'Water & land', hint: 'Click or drag: return ground to the default level · [ ]: brush size' },
@@ -69,6 +72,7 @@ export class Tools {
   rot = 0;
   brush = 0;
   selected: Rec | null = null;
+  private gizmo: TreeGizmo;
   selectedBridge: BridgeTile | null = null;
   private selectedBridgeSide?: number;
   onChange?: () => void;
@@ -117,6 +121,15 @@ export class Tools {
     this.overlay.add(this.ring);
     this.editor = new Editor(world, objects);
     scene.add(this.overlay);
+    // a selected grown tree's height and spread handles; a change is one undoable step (the tree regrows to it)
+    this.gizmo = new TreeGizmo(rig, el, (id) => objects.modelOf(id), (rec, shape) => {
+      const next: Rec = { ...rec, h: shape.h, s: shape.s };
+      if (shape.h === undefined) delete next.h;
+      if (shape.s === undefined) delete next.s;
+      this.history.do({ add: [next], remove: [rec] });
+      this.selected = next;
+      this.onChange?.();
+    });
     this.hideOverlay();
 
     // Registered before the camera's listeners, so a press on an object can claim the drag.
@@ -173,7 +186,8 @@ export class Tools {
     if (k === 'x') { this.setTool('delete'); return true; }
     if ((k === 'delete' || k === 'backspace') && (this.selected || this.selectedBridge)) { this.deleteSelected(); return true; }
     if (k === 'escape') {
-      if (this.grab) this.release(true);
+      if (this.gizmo.active) this.gizmo.cancel();
+      else if (this.grab) this.release(true);
       else if (this.bridgeGrab) this.releaseBridge(true);
       else if (this.tool === 'bridge' && (this.bridgeWaypoints.length || this.down)) this.cancelBridgeDraft();
       else if (this.tool) this.setTool(null);
@@ -187,6 +201,8 @@ export class Tools {
 
   // ---------- per frame ----------
   update() {
+    const sel = this.selected, held = this.grab?.moving || this.bridgeGrab;
+    this.gizmo.update(!this.tool && sel && ITEMS[sel.item].adapts && !held && this.objects.has(sel.id) ? sel : null);
     const t = this.tool, hit = this.pointer ? this.groundHit() : null;
     if (!t) { this.updateHand(hit); return; }
     if (!hit) { this.clearPreview(); return; }
@@ -258,7 +274,7 @@ export class Tools {
       }
       return;
     }
-    if (t === 'water' || t === 'raise' || t === 'lower' || t === 'flatten' || t === 'removeLand' || t === 'restoreLand') {
+    if (t === 'water' || t === 'gravel' || t === 'paddy' || t === 'raise' || t === 'lower' || t === 'flatten' || t === 'removeLand' || t === 'restoreLand') {
       // the brush footprint: blue where water goes, red on buildings
       const tiles = t === 'water' ? this.editor.brushTiles(tx, tz, this.brush)
         : t === 'restoreLand' ? this.editor.emptyTiles(tx, tz, this.brush) : this.editor.landTiles(tx, tz, this.brush);
@@ -319,6 +335,8 @@ export class Tools {
           sweep(this.pathBridgeStep([x, z]));
         }
         else if (t === 'fence') sweep(E.fence(x, z));
+        else if (t === 'gravel') { for (const [bx, bz] of E.landTiles(x, z, this.brush)) sweep(E.gravel(bx, bz)); }
+        else if (t === 'paddy') { for (const [bx, bz] of E.landTiles(x, z, this.brush)) sweep(E.paddy(bx, bz)); }
         else for (const [bx, bz] of (t === 'restoreLand' ? E.emptyTiles(x, z, this.brush) : E.landTiles(x, z, this.brush))) {
           if (t === 'removeLand') sweep(E.removeLand(bx, bz));
           else if (t === 'restoreLand') { if (E.restoreLand(bx, bz)) changed = true; }

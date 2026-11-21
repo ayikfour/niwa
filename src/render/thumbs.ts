@@ -146,7 +146,12 @@ export class Thumbs {
     const x0 = N - rw, z0 = N - rd;
     W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.hint.fill(-1); W.hill.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));
-    if (id === 'dirtPath' || id === 'stonePath') {
+    if (id === 'paddy') {
+      // two terraces, the back one a step up, so its stone wall shows
+      for (const [lx, lz, lv] of [[0, 0, 1], [1, 0, 1], [2, 0, 1], [0, 1, 0], [1, 1, 0], [2, 1, 0], [0, 2, 0], [1, 2, 0], [2, 2, 0]]) set(lx, lz, (i) => { W.surf[i] = Surface.Paddy; W.h[i] = lv; });
+    } else if (id === 'gravel') {
+      for (const [lx, lz] of [[0, 1], [1, 1], [0, 2], [1, 2], [2, 2]]) set(lx, lz, (i) => { W.surf[i] = Surface.Gravel; });
+    } else if (id === 'dirtPath' || id === 'stonePath') {
       const s = id === 'dirtPath' ? Surface.Dirt : Surface.Stone;
       for (const [lx, lz] of [[0, 1], [1, 1], [1, 2]]) set(lx, lz, (i) => { W.surf[i] = s; });
     } else if (id === 'bridge') {
@@ -182,7 +187,7 @@ export class Thumbs {
     const key = `${kind === 'item' ? kind : `${kind}:${rw}x${rd}`}:${season.ground}`;
     if (key !== this.landKey) {
       const wantsWater = id === 'water' || id === 'bridge' || !!item?.shore || item?.habitat === 'water' || item?.habitat === 'shore';
-      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'bridge' || id === 'fence';
+      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || id === 'bridge' || id === 'fence';
       const wasFirstPlain = !this.landKey && kind === 'item';
       this.landKey = key;
       if (wantsWater || this.hadWater) W.solveWater(PATCH);
