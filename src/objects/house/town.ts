@@ -57,10 +57,10 @@ export interface TownPlan {
    */
   veranda: { d: Dir; from: number; to: number; deep: number; skirt: { out: number; slope: number; y: number } | null } | null;
   /**
-   * A courtyard house (a large one, both ways): the rooms run round an open court in the middle of the body, `hw`
-   * by `hd` (ken, about the body's middle), under one ring of roof.
+   * The ground under the house where it falls away below the floor: each tile's drop (world units; i along the
+   * frontage, then j toward the front). Built up in stone, or on stilts where it falls far.
    */
-  court: { hw: number; hd: number } | null;
+  ground: { under: number[] } | null;
   /** A row house (nagaya: long and shallow): its front a run of units, each its own door and window. */
   nagaya: boolean;
   /** Lanterns, a sign, plants, a bicycle… (see props.ts). */
@@ -101,6 +101,8 @@ const GROUND_H = 1.0, UPPER_H = 0.92, BAND = 0.4;
 const TIER_SLOPE = 0.32;
 /** How much taller a storey makes the house (ken), near enough: what a handle drag counts a storey as. */
 export const STOREY_RISE = UPPER_H + BAND + 0.14;
+/** How much an upper storey adds to a house's height exactly (ken): what a part on low ground grows downward by. */
+export const STOREY_UP = UPPER_H + BAND;
 
 export const STOREYS = [1, 3] as const, FRONTAGE = [2, 6] as const;
 const whole = (v: number | undefined, [lo, hi]: readonly [number, number], dflt: number) =>
@@ -115,10 +117,10 @@ const FRONT_REACH = 0.5;
 const PARTY_GAP = 0.04;
 /** A veranda's deck, and its pent roof's reach, from the wall. */
 const VERANDA_DECK = 0.36, VERANDA_OUT = 0.46;
-/** A courtyard house's rooms: how deep they run round the court (ken), and the least the court may be across (half). */
-const COURT_ROOM = 1.5, COURT_MIN = 0.6;
 /** How far a wing builds on past its lot, in under the eaves of the part it joins (whose wall stands at least this far in). */
 const JOIN_REACH = 0.25;
+/** The most a roof rises from eave to ridge (ken): this, and this much more per ken of run to the ridge. */
+const ROOF_RISE = 1.05, ROOF_RISE_PER = 0.14;
 
 type Geo = Pick<TownPlan, 'tw' | 'td' | 'scale' | 'cx' | 'cz' | 'hw' | 'hd'>;
 // a side's own axis runs from the body's middle; the lot's middle is `off` along it
@@ -201,19 +203,33 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
     if (b - a + 1 > openRun) { openRun = b - a + 1; open = d; }
   }
 
-  const reach = [0, 1, 2, 3].map((d) => d === 0 ? FRONT_REACH : Math.max(eave, tierSides.includes(d as Dir) ? tierOut : 0, d === open ? VERANDA_OUT : 0));
+  // (the main house's front stands back with the street's; a wing's is just a wall)
+  const reach = [0, 1, 2, 3].map((d) => d === 0 && role === 'main' ? FRONT_REACH : Math.max(eave, tierSides.includes(d as Dir) ? tierOut : 0, d === open ? VERANDA_OUT : 0));
   const inset = reach.map((r, d) => (party[d] ? PARTY_GAP : joined[d] ? -JOIN_REACH : r - OVERHANG)) as TownPlan['inset'];
-  if (!joined[0]) inset[0] += 0.22;
+  if (!joined[0] && role === 'main') inset[0] += 0.22;
   // the roof stops at a party wall's line, and at a wing's end in under the part it joins
   const cut = (d: number) => (party[d] ? PARTY_GAP - 0.01 : joined[d] ? 0.01 : eave);
-  roof.verges = [cut(3), cut(1)];
-  if (joined[0] || joined[2]) roof.eaves = [cut(0), cut(2)];
   const hw = (fw - inset[1] - inset[3]) / 2, cx = (inset[3] - inset[1]) / 2;
   const hd = (fd - inset[0] - inset[2]) / 2, cz = (inset[2] - inset[0]) / 2;
+  // a wing runs its ridge along its length (an L's or a T's arm meets the main house gable end on); the main house
+  // along the street. Then its ends (cut at a join) are the ridge's: the sides, or the front and back.
+  // (against a party wall: along the street, so its cut end, not an eave, meets the neighbour)
+  roof.ridgeX = role === 'main' || hd <= hw * 1.1 || anyParty;
+  if (roof.ridgeX) { roof.verges = [cut(3), cut(1)]; if (joined[0] || joined[2]) roof.eaves = [cut(0), cut(2)]; }
+  else { roof.verges = [cut(0), cut(2)]; if (joined[1] || joined[3]) roof.eaves = [cut(1), cut(3)]; }
+  // a hip-and-gable needs its gable: too short a ridge would close it to a pyramid, so a gable roof instead
+  if (roof.form === 'irimoya') {
+    const ax = (roof.ridgeX ? hw : hd) + eave, az = (roof.ridgeX ? hd : hw) + eave;
+    if (ax - Math.min(az, roof.hip * az) < 0.5) { roof.form = 'kirizuma'; roof.hip = 0; }
+  }
+  // a deep house's roof would tower over its walls at the usual pitch: it eases as the run to the ridge grows, so
+  // a large house has a broad, low roof (as large Japanese houses do)
+  {
+    // (by the lot, not the walls: the same house resized keeps its roof)
+    const run = (roof.ridgeX ? fd : fw) / 2, most = ROOF_RISE + ROOF_RISE_PER * run;
+    if (roof.slope * run > most) roof.slope = most / run;
+  }
   const nx = Math.max(2, Math.round(2 * hw / KEN)), nz = Math.max(2, Math.round(2 * hd / KEN));
-  // large both ways: the rooms round a court (not when built against a neighbour or another part of the house)
-  const court = role === 'main' && tw >= 4 && td >= 4 && !anyParty && !anyJoin && hw - COURT_ROOM >= COURT_MIN && hd - COURT_ROOM >= COURT_MIN
-    ? { hw: hw - COURT_ROOM, hd: hd - COURT_ROOM } : null;
   // long and shallow: a row of homes
   let nagaya = role === 'main' && tw >= 5 && td <= 2 && !closed(0);
   const count = (d: number) => (d % 2 === 0 ? nx : nz), bwOf = (d: number) => (d % 2 === 0 ? 2 * hw : 2 * hd) / count(d);
@@ -396,6 +412,7 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
   }, propRolls);
 
   return {
-    props, storeys, tw, td, scale, fw, fd, cx, cz, hw, hd, plinth, levels, roof, balcony, sidePent, veranda, court, nagaya, doorEnd: end, entry, role, joined, party, inset, ...look,
+    props, storeys, tw, td, scale, fw, fd, cx, cz, hw, hd, plinth, levels, roof, balcony, sidePent, veranda, nagaya, doorEnd: end,
+    ground: site?.under && Math.max(...site.under) > 0.06 ? { under: site.under } : null, entry, role, joined, party, inset, ...look,
   };
 }

@@ -5,8 +5,8 @@
  * the highest and largest one the main house, the rest its wings. Pure: shared by the world, the plan and the audit.
  */
 export interface Block { i: number; j: number; w: number; d: number; h: number }
-/** A rectangle of the union to build as one body: its storeys, and its rank (0: the main house). */
-export interface Part extends Block { rank: number }
+/** A rectangle of the union to build as one body: its storeys, and its rank (0: the main house); or a court left open. */
+export interface Part extends Block { rank: number; court?: boolean }
 
 export const STOREYS = [1, 3] as const, SIDE = [2, 6] as const;
 const clampInt = (v: number | undefined, [lo, hi]: readonly [number, number], dflt: number) =>
@@ -70,6 +70,8 @@ export function connected(bs: Block[]) {
  * ranked by storeys and size (rank 0: the main house). Coordinates are the normalized union's.
  */
 export function partition(bs: Block[]): Part[] {
+  const ring = courtyard(bs);
+  if (ring) return ring;
   const g = grid(normalize(bs)), left = Uint8Array.from(g.h, (v) => (v ? 1 : 0)), parts: Block[] = [];
   const { W, D } = g;
   while (left.some((v) => v)) {
@@ -101,4 +103,27 @@ export function sideCells(p: Pick<Block, 'i' | 'j' | 'w' | 'd'>, side: number): 
     : side === 1 ? Array.from({ length: p.d }, (_, k) => [p.i + p.w, p.j + p.d - 1 - k])
     : side === 2 ? Array.from({ length: p.w }, (_, k) => [p.i + p.w - 1 - k, p.j - 1])
     : Array.from({ length: p.d }, (_, k) => [p.i - 1, p.j + k]);
+}
+
+/** Courtyard houses: from this size both ways, a house all of one rectangle keeps an open court in its middle. */
+export const COURT_FROM = 5;
+
+/**
+ * A large house of one rectangle, cut as a courtyard house: a range two tiles deep along the street (the house's
+ * storeys, the main house), one storey of rooms one tile deep down the sides and across the back, and the court
+ * they all look onto in the middle.
+ */
+function courtyard(bs: Block[]): Part[] | null {
+  const g = grid(normalize(bs)), { W, D } = g;
+  if (W < COURT_FROM || D < COURT_FROM || g.h.some((v) => !v)) return null;
+  const count = [0, 0, 0, 0];
+  for (const v of g.h) count[v]++;
+  const h = count.reduce((m, c, k) => (c >= count[m] && k ? k : m), 1);
+  return [
+    { i: 0, j: D - 2, w: W, d: 2, h, rank: 0 },
+    { i: 0, j: 0, w: W, d: 1, h: 1, rank: 1 },
+    { i: 0, j: 1, w: 1, d: D - 3, h: 1, rank: 2 },
+    { i: W - 1, j: 1, w: 1, d: D - 3, h: 1, rank: 3 },
+    { i: 1, j: 1, w: W - 2, d: D - 3, h: 0, rank: 4, court: true },
+  ];
 }

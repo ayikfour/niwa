@@ -3,10 +3,11 @@ import { colMat, texMat } from '../../render/textures';
 import type { Model, Rng } from '../build';
 import { mergeStatic } from '../mergeStatic';
 import { box, fill, hole, shojiPaper, STONE, type Mats, type WallCtx } from './houseMesh';
-import { isDoor, isPaper, windowHole } from './openings';
+import { isDoor, isPaper } from './openings';
+import { STONE_D } from './houseMesh';
 import type { Dir } from './plan';
-import { courtRoof, karahafuRoof, mainRoof, roofMats, skirtRoof } from './roof';
-import { planTown, type Level, type TownPlan } from './town';
+import { karahafuRoof, mainRoof, roofMats, skirtRoof } from './roof';
+import { bayTile, planTown, type Level, type TownPlan } from './town';
 import type { HouseSite } from './site';
 import { bounds, grid, normalize, partition, sideCells, type Block, type Part } from './blocks';
 import { makeRng } from '../../render/shared';
@@ -110,64 +111,74 @@ function storeySide(k: THREE.Object3D, p: TownPlan, L: Level, i: number, d: Dir,
     }
     box(g, 0.4, Math.max(0.06, y - 0.05), 0.2, cx + (rng() - 0.5) * Math.max(0, w - 0.5), Math.max(0.06, y - 0.05) / 2, D + 0.09, STONE);
   }
-  // a step up to a door on the ground floor
+  // a step up to a door on the ground floor; stone steps down where the ground falls away below it
   if (i === 0) bays.forEach((b, j) => {
     if (!b.hole || !isDoor(b.hole)) return;
-    const w = Math.min(bw, b.hole.w + 0.16), x = bx(j) + b.hole.dx;
-    box(g, w, p.plinth * 0.9, 0.24, x, p.plinth * 0.45, 0.2, STONE);
+    const w = Math.min(bw, b.hole.w + 0.16), x = bx(j) + b.hole.dx, drop = sideDrop(p, d, bayTile(p, n, d, j));
+    if (drop < 0.08) { box(g, w, p.plinth * 0.9, 0.24, x, p.plinth * 0.45, 0.2, STONE); return; }
+    const steps = Math.min(6, Math.max(2, Math.ceil((drop + p.plinth) / 0.22))), rise = (drop + p.plinth) / steps, run = 0.22;
+    for (let q = 0; q < steps; q++) {
+      const top = p.plinth - q * rise;
+      box(g, w, top + drop, run, x, (top - drop) / 2, 0.1 + run * (q + 0.5), q % 2 ? STONE_D : STONE);
+    }
   });
 }
 
-/**
- * A wall round a courtyard house's court, facing into it (`d`: the way it faces, 0 toward the front): shoji all
- * along the ground floor behind a veranda, paper windows above; posts, the head rail, the white band.
- */
-function courtSide(k: THREE.Object3D, p: TownPlan, L: Level, i: number, d: Dir, m: Mats, rng: Rng, lights: THREE.Vector3[]) {
-  const c = p.court!, len = d % 2 === 0 ? 2 * c.hw : 2 * c.hd, n = Math.max(2, Math.round(len / 0.92)), bw = len / n;
-  const g = new THREE.Group();
-  // (the wall on the court's far edge from the way it faces)
-  const [x, z] = d === 0 ? [p.cx, p.cz - c.hd] : d === 1 ? [p.cx - c.hw, p.cz] : d === 2 ? [p.cx, p.cz + c.hd] : [p.cx + c.hw, p.cz];
-  g.position.set(x, 0, z); g.rotation.y = d * Math.PI / 2; k.add(g);
-  const wall: WallCtx = { floor: L.floor, head: L.head, plate: L.plate, kind: 'machiya', lower: 'board', plaster: p.plaster, koshi: true };
-  const ctx = { kind: 'machiya' as const, floor: L.floor, head: L.head, plate: L.plate, doorEnd: 'left' as const, solid: 'board' as const, walls: [] as never };
-  for (let j = 0; j < n; j++) {
-    const bx = -len / 2 + (j + 0.5) * bw;
-    if (i === 0) fill(g, { fill: 'shoji' }, bx, bw, wall, m, rng);
-    else if (j % 2 === (n > 2 ? 1 : 0)) { const h = windowHole('paper', bw, ctx, rng); fill(g, { fill: 'board', hole: h }, bx, bw, wall, m, rng); hole(g, h, bx, wall, m, rng, false); }
-    else fill(g, { fill: 'board' }, bx, bw, wall, m, rng);
-    box(g, bw - 0.07, L.plate - L.head - 0.1, 0.03, bx, (L.head + L.plate) / 2 - 0.02, 0.024, m.plaster);
-  }
-  for (let j = 0; j <= n; j++) box(g, 0.075, L.plate - L.floor, 0.075, -len / 2 + j * bw, (L.plate + L.floor) / 2, 0.035, m.timber);
-  box(g, len, 0.05, 0.06, 0, L.head + 0.025, 0.04, m.timber);
-  box(g, len + 0.1, 0.09, 0.1, 0, L.plate - 0.045, 0.045, m.timber);
-  if (i === 0) {
-    // the veranda round the court, and its lamp (behind the shoji) at night
-    const D = 0.34;
-    box(g, len, 0.05, D, 0, L.floor + 0.03, D / 2, m.deck);
-    box(g, len, 0.06, 0.05, 0, L.floor, D - 0.025, m.timber);
-    lights.push(new THREE.Vector3(0, L.floor + 0.55, 0.15).applyAxisAngle(new THREE.Vector3(0, 1, 0), d * Math.PI / 2).add(g.position));
-  }
+const MOSS = colMat('#5d7a3e'), GRAVEL = colMat('#d9d4c6');
+
+/** Ground falling further than this (world units) below a house: stilts, not a stone base. */
+const STILTS_FROM = 0.8;
+const GROUND_PROPS = new Set(['bench', 'pots', 'bicycle', 'buckets', 'firewood', 'barrel', 'toro']);
+
+/** How far the ground under the house's tile (i along the frontage, j toward the front) falls below its floor (ken). */
+function dropAt(p: TownPlan, i: number, j: number) {
+  if (!p.ground) return 0;
+  const ci = Math.max(0, Math.min(p.tw - 1, i)), cj = Math.max(0, Math.min(p.td - 1, j));
+  return (p.ground.under[cj * p.tw + ci] ?? 0) / p.scale;
+}
+/** The same for the tile just inside side `d`'s tile `t` (as the site lists a side's tiles, left to right from outside). */
+function sideDrop(p: TownPlan, d: Dir, t: number) {
+  const [i, j] = d === 0 ? [t, p.td - 1] : d === 1 ? [p.tw - 1, p.td - 1 - t] : d === 2 ? [p.tw - 1 - t, 0] : [0, t];
+  return dropAt(p, i, j);
 }
 
-/** The court's garden (on the house's stone base): moss, raked gravel, stepping stones, a stone lantern, a small pine. */
-function courtGarden(k0: THREE.Object3D, p: TownPlan, m: Mats, rng: Rng, lights: THREE.Vector3[]) {
-  const k = new THREE.Group(); k.position.y = p.plinth; k0.add(k);
-  const c = p.court!, w = 2 * c.hw - 0.7, d = 2 * c.hd - 0.7, x = p.cx, z = p.cz;
-  box(k, w, 0.05, d, x, 0.025, z, MOSS);
-  box(k, w * 0.55, 0.055, d * 0.45, x + w * 0.18, 0.03, z - d * 0.2, GRAVEL);
-  for (let q = 0; q < 4; q++) box(k, 0.2, 0.06, 0.16, x - w * 0.35 + q * w * 0.2, 0.04, z + d * 0.3 - q * d * 0.12, STONE);
-  // the lantern by the gravel, the pine in the far corner
-  const lx = x - w * 0.28, lz = z - d * 0.25;
-  box(k, 0.2, 0.06, 0.2, lx, 0.03, lz, STONE);
-  box(k, 0.08, 0.32, 0.08, lx, 0.22, lz, STONE);
-  box(k, 0.13, 0.12, 0.13, lx, 0.44, lz, shojiPaper);
-  box(k, 0.26, 0.06, 0.26, lx, 0.53, lz, STONE);
-  lights.push(new THREE.Vector3(lx, p.plinth + 0.44, lz));
-  const px = x + w * 0.3, pz = z + d * 0.28, trunk = 0.5 + rng() * 0.25;
-  box(k, 0.07, trunk, 0.07, px, trunk / 2, pz, m.timber);
-  for (const [dy, s] of [[0, 0.55], [0.22, 0.4], [0.4, 0.26]]) box(k, s, 0.14, s * 0.8, px + (rng() - 0.5) * 0.1, trunk + dy, pz, PINE);
+/**
+ * What a house stands on where the ground falls away below its floor: a stone base (ishigaki) down to the ground
+ * under each tile, or, where it falls far, stilts (kakezukuri): a grid of posts on stone pads, tied by cross beams.
+ * `rect`: the base's extent (ken), x0, x1, z0, z1.
+ */
+function foundation(k: THREE.Object3D, p: TownPlan, m: Mats, [x0, x1, z0, z1]: number[], stilts: boolean) {
+  const s = p.scale, tileOf = (v: number, n: number) => Math.floor(v * s + n / 2);
+  if (!stilts) {
+    const stone = texMat('stone', '#99968b');
+    for (let j = 0; j < p.td; j++) for (let i = 0; i < p.tw; i++) {
+      const drop = dropAt(p, i, j);
+      if (drop < 0.04) continue;
+      const a = Math.max(x0, (i - p.tw / 2) / s), b = Math.min(x1, (i + 1 - p.tw / 2) / s);
+      const c = Math.max(z0, (j - p.td / 2) / s), e = Math.min(z1, (j + 1 - p.td / 2) / s);
+      if (b - a > 0.01 && e - c > 0.01) box(k, b - a, drop, e - c, (a + b) / 2, -drop / 2, (c + e) / 2, stone);
+    }
+    return;
+  }
+  const nx = Math.max(2, Math.round((x1 - x0) / 0.9)), nz = Math.max(2, Math.round((z1 - z0) / 0.9));
+  const xs = Array.from({ length: nx + 1 }, (_, q) => x0 + 0.06 + (x1 - x0 - 0.12) * q / nx);
+  const zs = Array.from({ length: nz + 1 }, (_, q) => z0 + 0.06 + (z1 - z0 - 0.12) * q / nz);
+  const depth = xs.map((x) => zs.map((z) => dropAt(p, tileOf(x, p.tw), tileOf(z, p.td))));
+  xs.forEach((x, a) => zs.forEach((z, b) => {
+    const d = depth[a][b];
+    if (d < 0.05) return;
+    box(k, 0.11, d, 0.11, x, -d / 2, z, m.timber);
+    box(k, 0.2, 0.08, 0.2, x, -d + 0.04, z, STONE);
+  }));
+  // the cross beams (nuki), a level every so far down, where the posts at both ends reach below them
+  for (let y = -0.32; y > -4; y -= 0.62) {
+    xs.forEach((x, a) => zs.forEach((z, b) => {
+      if (depth[a][b] < -y + 0.08) return;
+      if (a + 1 < xs.length && depth[a + 1][b] >= -y + 0.08) box(k, xs[a + 1] - x, 0.07, 0.06, (x + xs[a + 1]) / 2, y, z, m.timber);
+      if (b + 1 < zs.length && depth[a][b + 1] >= -y + 0.08) box(k, 0.06, 0.07, zs[b + 1] - z, x, y, (z + zs[b + 1]) / 2, m.timber);
+    }));
+  }
 }
-const MOSS = colMat('#5d7a3e'), GRAVEL = colMat('#d9d4c6'), PINE = colMat('#3f5a35');
 
 /** Night lamps in front of lit paper, in the house's local space (ken). */
 function lamps(p: TownPlan) {
@@ -190,26 +201,18 @@ export function buildTownFromPlan(p: TownPlan, rng: Rng): Model {
   // stone plinth (flush with a party wall)
   const lip = (d: Dir) => (p.party[d] || p.joined[d] ? 0 : 0.07), x0 = p.cx - p.hw - lip(3), x1 = p.cx + p.hw + lip(1);
   const z0 = p.cz - p.hd - lip(2), z1 = p.cz + p.hd + lip(0);
-  box(k, x1 - x0, p.plinth, z1 - z0, (x0 + x1) / 2, p.plinth / 2, (z0 + z1) / 2, texMat('stone', '#a29f94'));
-  const c = p.court, courtLights: THREE.Vector3[] = [];
+  const stilts = !!p.ground && Math.max(...p.ground.under) > STILTS_FROM;
+  box(k, x1 - x0, p.plinth, z1 - z0, (x0 + x1) / 2, p.plinth / 2, (z0 + z1) / 2, stilts ? m.amado : texMat('stone', '#a29f94'));
+  if (p.ground) foundation(k, p, m, [x0, x1, z0, z1], stilts);
   p.levels.forEach((L, i) => {
-    const h = L.plate - L.floor, y = (L.plate + L.floor) / 2;
-    if (!c) box(k, 2 * p.hw, h, 2 * p.hd, p.cx, y, p.cz, m.board);
-    else {
-      // the rooms round the court: four bands of body, the court open in the middle
-      const rz = p.hd - c.hd, rx = p.hw - c.hw;
-      for (const s of [-1, 1]) {
-        box(k, 2 * p.hw, h, rz, p.cx, y, p.cz + s * (c.hd + rz / 2), m.board);
-        box(k, rx, h, 2 * c.hd, p.cx + s * (c.hw + rx / 2), y, p.cz, m.board);
-      }
-      for (const d of [0, 1, 2, 3] as Dir[]) courtSide(k, p, L, i, d, m, rng, courtLights);
-    }
+    box(k, 2 * p.hw, L.plate - L.floor, 2 * p.hd, p.cx, (L.plate + L.floor) / 2, p.cz, m.board);
     for (const d of [0, 1, 2, 3] as Dir[]) storeySide(k, p, L, i, d, m, rng);
   });
-  if (c) courtGarden(k, p, m, rng, courtLights);
   // the things about the house, and the lanterns among them that light up
   const propLights: THREE.Vector3[] = [];
   for (const pr of p.props) {
+    // (things on the ground stay off a side where it falls away below the floor)
+    if (GROUND_PROPS.has(pr.kind) && [...Array(pr.d % 2 === 0 ? p.tw : p.td).keys()].some((t) => sideDrop(p, pr.d, t) > 0.08)) continue;
     const { g } = frame(p, pr.d), L = p.levels[pr.level], t = p.levels[0].tier;
     k.add(g);
     const roofY = t ? t.y - t.slope * 0.18 : L.plate;
@@ -218,12 +221,13 @@ export function buildTownFromPlan(p: TownPlan, rng: Rng): Model {
   // main roof over the top storey, its ridge along the street
   const top = p.levels[p.levels.length - 1], rg = new THREE.Group();
   rg.position.set(p.cx, 0, p.cz); k.add(rg);
-  if (c) courtRoof(rg, p.roof, p.hw, p.hd, c.hw, c.hd, top.plate, m.roof);
-  else mainRoof(rg, p.roof, p.hw, p.hd, top.plate, m.roof);
+  if (p.roof.ridgeX) mainRoof(rg, p.roof, p.hw, p.hd, top.plate, m.roof);
+  // (a ridge front to back: the roof's frame turned a quarter, its −x end at the front)
+  else { rg.rotation.y = Math.PI / 2; mainRoof(rg, p.roof, p.hd, p.hw, top.plate, m.roof); }
   mergeStatic(root);
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = o.receiveShadow = true; });
   // (measured before it is placed: the box is in the house's own frame, for the size handles)
-  return { root, recolor: () => {}, lights: [...lamps(p), ...propLights, ...courtLights].map((v) => v.multiplyScalar(p.scale)), box: new THREE.Box3().setFromObject(root), doors: doors(p) };
+  return { root, recolor: () => {}, lights: [...lamps(p), ...propLights].map((v) => v.multiplyScalar(p.scale)), box: new THREE.Box3().setFromObject(root), doors: doors(p) };
 }
 
 /** The ground floor's doors, in the house's local space (world units): where a path coming up to it should lead. */
@@ -257,7 +261,7 @@ export function buildTownHouse(seed: number | undefined, rng: Rng, blocks: Block
   const own = (k: number): HouseSite => structuredClone(sites?.[k] ?? plainSite(parts, k, g));
   const at = sites ? sites.map((_, k) => own(k)) : parts.map((_, k) => own(k));
   // the porch: no wider than three tiles, two deep, out from the main house's front between its ends, touching nothing else
-  const porch = parts.find((p) => p.rank > 0 && p.j === main.j + main.d && p.i >= main.i + 1 && p.i + p.w <= main.i + main.w - 1 && p.d <= 2 && p.w <= 3
+  const porch = parts.find((p) => p.rank > 0 && !p.court && p.j === main.j + main.d && p.i >= main.i + 1 && p.i + p.w <= main.i + main.w - 1 && p.d <= 2 && p.w <= 3
     && [0, 1, 3].every((d) => sideCells(p, d).every(([i, j]) => !g.at(i, j))));
   // the spaces the house wraps, inside its bounds: a garden
   parts.forEach((p, k) => {
@@ -276,10 +280,21 @@ export function buildTownHouse(seed: number | undefined, rng: Rng, blocks: Block
   }
   const root = new THREE.Group(), box = new THREE.Box3(), lights: THREE.Vector3[] = [], doors: NonNullable<Model['doors']> = [];
   const off = (p: Block) => new THREE.Vector3(p.i + p.w / 2 - W / 2, 0, p.j + p.d / 2 - D / 2);
-  const plans = parts.map((p, k) => (p === porch ? null : planTown(seed !== undefined ? makeRng(seed) : rng, p.h, p.w, p.d, undefined, at[k], p.rank === 0 ? 'main' : 'wing')));
+  const plans = parts.map((p, k) => (p === porch || p.court ? null : planTown(seed !== undefined ? makeRng(seed) : rng, p.h + (at[k].extra ?? 0), p.w, p.d, undefined, at[k], p.rank === 0 ? 'main' : 'wing')));
+  // roof order: no wing's ridge reaches the main house's (lowered by easing its pitch where it would)
+  const ridgeOf = (q: TownPlan, k: number) => q.levels[q.levels.length - 1].plate + q.roof.slope * (q.roof.ridgeX ? q.hd : q.hw) + (at[k].base ?? 0) / q.scale;
+  const mainRidge = plans[0] ? ridgeOf(plans[0], 0) : Infinity;
+  plans.forEach((q, k) => {
+    if (!q || k === 0 || ridgeOf(q, k) <= mainRidge - 0.12) return;
+    const half = q.roof.ridgeX ? q.hd : q.hw, plate = q.levels[q.levels.length - 1].plate + (at[k].base ?? 0) / q.scale;
+    q.roof.slope = Math.max(0.22, (mainRidge - 0.12 - plate) / half);
+  });
   parts.forEach((p, k) => {
     const plan = plans[k], o = off(p);
-    const m = plan ? buildTownFromPlan(plan, seed !== undefined ? makeRng(seed) : rng) : buildPorch(p, plans[0]!);
+    if (p.court) { const m = buildCourt(p, plans[0]!, seed !== undefined ? makeRng(seed) : rng); m.root.position.copy(o); root.add(m.root); lights.push(...m.lights.map((v) => v.clone().add(o))); return; }
+    const m = plan ? buildTownFromPlan(plan, seed !== undefined ? makeRng(seed) : rng) : buildPorch(p, plans[0]!, Math.max(0, (at[0].base ?? 0) - (at[k].base ?? 0) + Math.max(0, ...(at[k].under ?? [0]))));
+    // (each part on its own floor: a merged house steps down a slope)
+    o.y = plan ? at[k].base ?? 0 : at[0].base ?? 0;
     m.root.position.copy(o); root.add(m.root);
     lights.push(...m.lights.map((v) => v.clone().add(o)));
     doors.push(...(m.doors ?? []).map((q) => ({ at: q.at.clone().add(o), d: q.d })));
@@ -295,8 +310,9 @@ function plainSite(parts: Part[], k: number, g: ReturnType<typeof grid>): HouseS
   const p = parts[k], partOf = (i: number, j: number) => parts.findIndex((q) => i >= q.i && i < q.i + q.w && j >= q.j && j < q.j + q.d);
   return {
     sides: ([0, 1, 2, 3] as Dir[]).map((d) => {
-      const inner = sideCells(p, d).map(([i, j]) => (g.at(i, j) ? partOf(i, j) : -1));
-      const side: HouseSite['sides'][0] = { tiles: inner.map((q) => (q >= 0 ? 'house' : 'open')), party: false };
+      const at = sideCells(p, d).map(([i, j]) => (g.at(i, j) ? partOf(i, j) : -1)), court = at.map((q) => q >= 0 && !!parts[q].court);
+      const inner = at.map((q, t) => (court[t] ? -1 : q));
+      const side: HouseSite['sides'][0] = { tiles: inner.map((q, t) => (court[t] ? 'garden' : q >= 0 ? 'house' : 'open')), party: false };
       if (inner.some((q) => q >= 0 && parts[q].rank < p.rank)) side.join = 'wing';
       else if (inner.some((q) => q >= 0)) side.wing = inner.map((q) => (q >= 0 ? parts[q].h : 0));
       return side;
@@ -305,17 +321,48 @@ function plainSite(parts: Part[], k: number, g: ReturnType<typeof grid>): HouseS
 }
 
 /**
+ * A courtyard house's court: moss, a bed of raked gravel, stepping stones across it, a stone lantern, and a tree
+ * grown tall enough to show over the roofs round it (the sign, from outside, of the garden within). In the court's
+ * tiles, at the house's floor; built in ken like the house.
+ */
+function buildCourt(part: Block, mainPlan: TownPlan, rng: Rng): Model {
+  const root = new THREE.Group(), k = new THREE.Group(), s = mainPlan.scale, m = mats(mainPlan);
+  k.scale.setScalar(s); root.add(k);
+  const w = part.w / s, d = part.d / s, y = mainPlan.plinth;
+  box(k, w, y, d, 0, y / 2, 0, texMat('stone', '#a29f94'));
+  box(k, w - 0.5, 0.05, d - 0.5, 0, y + 0.025, 0, MOSS);
+  box(k, (w - 0.5) * 0.5, 0.055, (d - 0.5) * 0.45, w * 0.14, y + 0.03, -d * 0.12, GRAVEL);
+  for (let q = 0; q < 4; q++) box(k, 0.22, 0.06, 0.18, -w * 0.32 + q * w * 0.17, y + 0.04, d * 0.28 - q * d * 0.1, STONE);
+  const lx = -w * 0.28, lz = -d * 0.24;
+  box(k, 0.22, 0.07, 0.22, lx, y + 0.035, lz, STONE);
+  box(k, 0.09, 0.36, 0.09, lx, y + 0.25, lz, STONE);
+  box(k, 0.15, 0.14, 0.15, lx, y + 0.5, lz, shojiPaper);
+  box(k, 0.3, 0.07, 0.3, lx, y + 0.6, lz, STONE);
+  // the tree: a maple's trunk forking up, its crown in tiers, over the roofs of the rooms round it
+  const tx = w * 0.22, tz = d * 0.18, trunk = 2.1 + rng() * 0.4;
+  box(k, 0.12, trunk, 0.12, tx, y + trunk / 2, tz, m.timber);
+  box(k, 0.07, 0.5, 0.07, tx + 0.15, y + trunk - 0.1, tz, m.timber);
+  for (const [dy, r, dx] of [[-0.3, 1.0, 0], [0.15, 1.15, 0.12], [0.55, 0.9, -0.08], [0.9, 0.55, 0.05]]) {
+    box(k, r, 0.38, r * 0.9, tx + dx, y + trunk + dy, tz + (rng() - 0.5) * 0.15, rng() < 0.5 ? LEAF_D : LEAF);
+  }
+  mergeStatic(root);
+  return { root, recolor: () => {}, lights: [new THREE.Vector3(lx, y + 0.5, lz).multiplyScalar(s)], box: new THREE.Box3().setFromObject(root), doors: [] };
+}
+const LEAF = colMat('#5f7f3c'), LEAF_D = colMat('#4a6a33');
+
+/**
  * An entrance porch out from the main house's front: a raised floor on a stone base, posts at its corners, low
  * lattice either side, a curtain under the front beam, and the cusped karahafu gable over it, running back to
  * the main house's wall. In the porch part's lot (tiles), built in ken like the house.
  */
-function buildPorch(part: Block, mainPlan: TownPlan): Model {
+function buildPorch(part: Block, mainPlan: TownPlan, drop: number): Model {
   const root = new THREE.Group(), k = new THREE.Group(), p = mainPlan, m = mats(p), s = p.scale;
   k.scale.setScalar(s); root.add(k);
   const lw = part.w / s, ld = part.d / s, back = -ld / 2 - p.inset[0] + 0.02, front = ld / 2 - 0.14, w = Math.min(lw - 0.5, 2.2);
   const L = p.levels[0], floor = L.floor, head = L.head + 0.04, len = front - back;
   // the base and floor, the step up at the front
-  box(k, w + 0.1, floor, len, 0, floor / 2, (back + front) / 2, texMat('stone', '#a29f94'));
+  const down = drop / s;
+  box(k, w + 0.1, floor + down, len, 0, (floor - down) / 2, (back + front) / 2, texMat('stone', '#a29f94'));
   box(k, w, 0.04, len, 0, floor + 0.02, (back + front) / 2, m.deck);
   box(k, w * 0.6, floor * 0.6, 0.3, 0, floor * 0.3, front + 0.16, STONE);
   // posts, the front beam, low lattice along the sides

@@ -88,7 +88,7 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
 // ---------- the townhouse ----------
 {
   const t: Tally = byKind.townhouse = { houses: 0, doors: 0, windows: 0, shapes: {}, broken: {} };
-  let courts = 0, rows = 0;
+  let rows = 0;
   for (let st = STOREYS[0]; st <= STOREYS[1]; st++) for (let tw = 1; tw <= FRONTAGE[1]; tw++) for (let td = 1; td <= FRONTAGE[1]; td++) for (let s = 0; s < 300; s++) {
     // (from 1 tile: a merged house's parts may be that narrow)
     // half alone (no site: the door at the front), half in made-up surroundings; now and then a wing of a merged house
@@ -119,12 +119,11 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
       if (e && e.d !== 1 && e.d !== 3 && e.d !== 0) fail('door away from the path');
     } else if (!paths(0).length && role === 'wing' && e) fail('a door on a wing no path comes to');
     if ((p.party.some((x) => x) || p.joined.some((x) => x)) && p.roof.form !== 'kirizuma') fail('hipped end on a party wall or join');
-    // a large house (both ways) keeps a court in its middle, the rooms as deep all round; a long shallow one is a row of homes
-    if (p.court) {
-      courts++;
-      if (p.court.hw < 0.6 || p.court.hd < 0.6) fail('court too small');
-      if (Math.abs((p.hw - p.court.hw) - (p.hd - p.court.hd)) > 1e-6) fail('court rooms not as deep all round');
-    } else if (role === 'main' && tw >= 4 && td >= 4 && !closed(1) && !closed(3) && !p.joined.some((x) => x) && p.hw >= 2.1 && p.hd >= 2.1) fail('no court in a large house');
+    if (p.roof.form === 'irimoya') {
+      const ax = (p.roof.ridgeX ? p.hw : p.hd) + p.roof.eave, az = (p.roof.ridgeX ? p.hd : p.hw) + p.roof.eave;
+      if (ax - Math.min(az, p.roof.hip * az) < 0.3) fail('hip-and-gable closed to a pyramid');
+    }
+    // a long shallow house is a row of homes
     if (p.nagaya) {
       rows++;
       if (p.levels[0].sides[0].filter((b) => isDoor(b.hole)).length < 2) fail('a row house of one door');
@@ -166,7 +165,11 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
     const reach = (d: number) => Math.max(p.roof.eave, p.levels.some((L) => L.tier?.sides.includes(d as 0)) ? Math.max(...p.levels.map((L) => (L.tier?.sides.includes(d as 0) ? L.tier.out : 0))) : 0);
     // each side: what reaches past the wall (the roof's end, short at a party wall; a pent roof) against the room to the lot's edge
     const verandaReach = (d: number) => (v && v.d === d ? Math.max(v.deep, v.skirt?.out ?? 0) : 0);
-    const roofReach = (d: number) => p.roof.form !== 'kirizuma' ? p.roof.eave : (d === 1 || d === 3) ? p.roof.verges?.[d === 3 ? 0 : 1] ?? p.roof.eave : p.roof.eaves?.[d === 0 ? 0 : 1] ?? p.roof.eave;
+    // (a roof's ridge ends reach out by its verges, its long sides by its eaves: which sides those are follows the ridge)
+    const ends = (d: number) => (p.roof.ridgeX ? d === 1 || d === 3 : d === 0 || d === 2);
+    const roofReach = (d: number) => p.roof.form !== 'kirizuma' ? p.roof.eave
+      : ends(d) ? p.roof.verges?.[p.roof.ridgeX ? (d === 3 ? 0 : 1) : (d === 0 ? 0 : 1)] ?? p.roof.eave
+      : p.roof.eaves?.[p.roof.ridgeX ? (d === 0 ? 0 : 1) : (d === 1 ? 0 : 1)] ?? p.roof.eave;
     const room = [p.fd / 2 - (p.cz + p.hd), p.fw / 2 - (p.cx + p.hw), p.fd / 2 + (p.cz - p.hd), p.fw / 2 + (p.cx - p.hw)];
     for (let d = 0; d < 4; d++) {
       const tierReach = Math.max(0, ...p.levels.map((L) => (L.tier?.sides.includes(d as 0) ? L.tier.out : 0)));
@@ -207,7 +210,7 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
       });
     });
   }
-  console.log(`courtyard  ${courts} of the townhouses · row houses ${rows}`);
+  console.log(`row houses ${rows} of the townhouses`);
   // the handles resize a house without turning it into another: the same seed keeps its colours, roof and entrance
   // at every storey count and frontage
   const same = (q: ReturnType<typeof planTown>) => [q.timber, q.board, q.plaster, q.roofTone, q.lattice, q.noren, q.doorEnd, q.roof.slope.toFixed(4), q.roof.eave.toFixed(4)].join('|');
@@ -219,7 +222,8 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
         t.broken['changes when resized'] = (t.broken['changes when resized'] ?? 0) + 1;
         if (examples.length < 8) examples.push(`townhouse changes when resized: seed ${s} at ${st} storeys, ${tw} wide`);
       }
-      if (st > 1) forms.add(q.roof.form);
+      // (a narrow house can't hip: it has no room for the gable, and takes a gable roof)
+      if (st > 1 && tw >= 3) forms.add(q.roof.form);
     }
     if (forms.size > 1) t.broken['roof form changes when resized'] = (t.broken['roof form changes when resized'] ?? 0) + 1;
   }
@@ -248,7 +252,15 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
     }
     if (g.h.some((v, k) => v > 0 && !seen[k])) fail('a tile left out of the parts');
     if (cut[0].h !== Math.max(...cut.map((q) => q.h))) fail('the main part not the tallest');
-    if (cut.some((q) => q.h < 1 || q.h > 3)) fail('a part with no storeys');
+    if (cut.some((q) => !q.court && (q.h < 1 || q.h > 3))) fail('a part with no storeys');
+  }
+  // a large house of one rectangle: its rooms round a court, which is wide enough to see into (three tiles across, two deep)
+  for (let w = 2; w <= 6; w++) for (let d = 2; d <= 6; d++) {
+    const cut = partition([{ i: 0, j: 0, w, d, h: 2 }]), court = cut.find((q) => q.court);
+    if ((w >= 5 && d >= 5) !== !!court) fail(court ? 'a court in a small house' : 'no court in a large house');
+    if (court && (court.w < 3 || court.d < 2)) fail('a court too small to see into');
+    if (court && cut[0].j + cut[0].d !== d) fail('the main range not along the street');
+    if (court && cut.some((q) => !q.court && q !== cut[0] && q.h !== 1)) fail('rooms round the court above one storey');
   }
   console.log(`merged     ${shapes} shapes · ${(parts / shapes).toFixed(2)} parts each`);
   for (const [rule, k] of Object.entries(broken)) { console.log(`           ✗ ${rule}: ${k}`); examples.push(`merged: ${rule}`); }

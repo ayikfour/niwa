@@ -235,54 +235,6 @@ export function skirtRoof(g: THREE.Object3D, x0: number, x1: number, out: number
 }
 
 /**
- * The roof of a courtyard house, in its own frame: one ring over the rooms round an open court, hipped at the
- * outer corners, valleys at the inner ones, its ridge running round over the middle of the rooms. `bx, bz`: the
- * body's half sizes, `cx, cz`: the court's (the rooms as deep each way, so the hips and valleys meet true).
- */
-export function courtRoof(g: THREE.Object3D, roof: Roof, bx: number, bz: number, cx: number, cz: number, plate: number, m: RoofMats) {
-  const s = roof.slope, e = roof.eave, ei = Math.min(0.28, e);
-  const ax = bx + e, az = bz + e, ix = cx - ei, iz = cz - ei, rx = (bx + cx) / 2, rz = (bz + cz) / 2;
-  const ye = plate - s * e, ridge = ye + s * (ax - rx);
-  // outside the ridge ring: rising from the outer eaves; inside it: falling to the court's eaves
-  const outer = (x: number, z: number) => ye + s * Math.min(ax - Math.abs(x), az - Math.abs(z));
-  const inner = (x: number, z: number) => ridge - s * Math.max(0, Math.min(rx - Math.abs(x), rz - Math.abs(z)));
-  const nu = Math.max(6, Math.round(ax * 4));
-  for (const sz of [-1, 1]) {
-    patch(g, [[-ax, sz * az], [ax, sz * az], [rx, sz * rz], [-rx, sz * rz]], outer, nu, 4, m.top);
-    patch(g, [[-ix, sz * iz], [ix, sz * iz], [rx, sz * rz], [-rx, sz * rz]], inner, nu, 3, m.top);
-  }
-  for (const sx of [-1, 1]) {
-    patch(g, [[sx * ax, -az], [sx * ax, az], [sx * rx, rz], [sx * rx, -rz]], outer, Math.max(4, Math.round(az * 4)), 4, m.top);
-    patch(g, [[sx * ix, -iz], [sx * ix, iz], [sx * rx, rz], [sx * rx, -rz]], inner, Math.max(4, Math.round(az * 4)), 3, m.top);
-  }
-  // eave edges, out and round the court
-  const edge = (x0: number, z0: number, x1: number, z1: number, h: (x: number, z: number) => number, out: THREE.Vector3) => {
-    const pts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 12; i++) { const x = x0 + (x1 - x0) * i / 12, z = z0 + (z1 - z0) * i / 12; pts.push(new THREE.Vector3(x, h(x, z), z)); }
-    fascia(g, pts, roof.thick, m.edge, out);
-  };
-  for (const k of [-1, 1]) {
-    edge(-ax, k * az, ax, k * az, outer, new THREE.Vector3(0, 0, k)); edge(k * ax, -az, k * ax, az, outer, new THREE.Vector3(k, 0, 0));
-    edge(-ix, k * iz, ix, k * iz, inner, new THREE.Vector3(0, 0, -k)); edge(k * ix, -iz, k * ix, iz, inner, new THREE.Vector3(-k, 0, 0));
-  }
-  // the ridge running round, its mortar line, and the hips at the outer corners
-  const rw = 0.18, rh = 0.14;
-  for (const k of [-1, 1]) {
-    box(g, 2 * rx + rw, rh, rw, 0, ridge + rh / 2 - 0.04, k * rz, m.ridge);
-    box(g, rw, rh, 2 * rz, k * rx, ridge + rh / 2 - 0.04, 0, m.ridge);
-    if (roof.mat === 'kawara') {
-      box(g, 2 * rx + rw + 0.06, 0.035, rw + 0.06, 0, ridge - 0.045, k * rz, MORTAR);
-      box(g, rw + 0.06, 0.035, 2 * rz, k * rx, ridge - 0.045, 0, MORTAR);
-    }
-  }
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    beam(g, new THREE.Vector3(sx * ax, ye + 0.03, sz * az), new THREE.Vector3(sx * rx, ridge + 0.03, sz * rz), 0.1, 0.08, m.ridge);
-    box(g, 0.16, rh + 0.1, 0.16, sx * rx, ridge + rh / 2, sz * rz, m.ridge);
-  }
-  return { ridgeY: ridge };
-}
-
-/**
  * A karahafu: the cusped gable of an entrance porch, its roof rising from the eaves either side in a bell curve
  * (hollow low, swelling high) to a rounded ridge, the curve's board bold across the front. In its own frame:
  * the gable faces +z, from the wall (z = 0) out to z = len, `w` wide at the eaves, the eaves at `y`.

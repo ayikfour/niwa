@@ -8,6 +8,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/sakura';
 import { houseSiteKey, sideAxes, type Edge, type HouseSite, type SideSite } from '../objects/house/site';
 import { blocksOf, bounds, grid, partition, sideCells } from '../objects/house/blocks';
+import { STOREY_UP } from '../objects/house/town';
+import { TUNE } from '../tune';
 import type { Dir } from '../objects/house/plan';
 
 /** A site's key, whichever kind it is (a tree's or a house's). */
@@ -27,6 +29,8 @@ export interface Check { ok: boolean; clears: Rec[] }
 const tmpV = new THREE.Vector3();
 /** Most a building's footprint may rise and fall (world units) and still count as flat. */
 const FLAT_ENOUGH = 0.12;
+/** Most a house's ground may fall from its highest to its lowest (two level steps, and a little slope). */
+const HOUSE_SPAN = 1.65;
 
 // ---------- soft occlusion blobs on the ground ----------
 // Multiplied over whatever is already drawn; overlapping blobs compound, so woods get a darker floor.
@@ -216,7 +220,7 @@ export class Objects {
    */
   houseSitesFor(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'>): HouseSite[] {
     const W = this.world, bs = blocksOf(rec), parts = partition(bs), g = grid(bs), { W: w, D: d } = bounds(bs);
-    const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), lv = W.inBounds(...fp[0]) ? W.level(...fp[0]) : 0;
+    const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), houseBase = Objects.houseGround(W, fp).base;
     const { along, out: fwd } = sideAxes(rec.rot, 0);
     // the world tile of a local tile (also outside the union)
     const world = (i: number, j: number): [number, number] => {
@@ -232,7 +236,7 @@ export class Objects {
         && Math.abs(o.x - rec.x) < reach && Math.abs(o.z - rec.z) < reach;
     });
     const gardenAt = (px: number, pz: number) => garden.some((o) => Math.hypot(o.x - px, o.z - pz) < (ITEMS[o.item].canopy ? 2 : 1.1));
-    const edgeAt = (tx: number, tz: number, out: readonly [number, number], id: number): Edge => {
+    const edgeAt = (tx: number, tz: number, out: readonly [number, number], id: number, lv: number): Edge => {
       if (!W.hasLand(tx, tz)) return 'rim';
       if (W.level(tx, tz) !== lv) return 'step';
       if (id) return this.live.get(id)!.rec.item === rec.item ? 'house' : 'building';
@@ -245,19 +249,33 @@ export class Objects {
       if (W.hasLand(fx, fz) && W.isGravel(fx, fz)) return 'garden';
       return 'open';
     };
-    return parts.map((p) => ({
+    // (a side's tile is on the level of the house's tile just inside it)
+    const inward = [[0, -1], [-1, 0], [0, 1], [1, 0]];
+    const levelAt = (i: number, j: number) => { const [tx, tz] = world(i, j); return W.inBounds(tx, tz) ? W.level(tx, tz) : 0; };
+    return parts.map((p) => {
+      // the ground under the part: its floor where the house's ground puts it, each tile's drop below that floor
+      const ground = Array.from({ length: p.w * p.d }, (_, k) => { const [tx, tz] = world(p.i + (k % p.w), p.j + Math.floor(k / p.w)); return W.inBounds(tx, tz) ? Objects.groundOf(W, tx, tz) : houseBase; });
+      // one floor for the whole house (its roofs meet true); a part whose ground lies a full storey or more below
+      // it grows a storey downward instead of standing on a tall base (its roof stays level with the rest)
+      const rise = STOREY_UP * TUNE.buildings.houseScale, least = Math.min(...ground.map((g) => houseBase - g));
+      const extra = p.h < 3 && least >= rise - 0.05 ? 1 : 0;
+      return {
+      base: -extra * rise, extra,
+      under: ground.map((g) => Math.max(0, houseBase - extra * rise - g)),
       sides: ([0, 1, 2, 3] as Dir[]).map((side): SideSite => {
         // the local tiles just past this side of the part, left to right seen from outside
         const cells = sideCells(p, side);
         const out = sideAxes(rec.rot, side).out, ids: number[] = [], inner: number[] = [];
         const tiles = cells.map(([i, j]): Edge => {
+          // (the house's own court: the garden its rooms look onto)
+          if (g.at(i, j) && parts[partAt[j * w + i]]?.court) { ids.push(0); inner.push(-1); return 'garden'; }
           if (g.at(i, j)) { ids.push(0); inner.push(partAt[j * w + i]); return 'house'; }
           inner.push(-1);
-          const [tx, tz] = world(i, j);
+          const [tx, tz] = world(i, j), lv = levelAt(i + inward[side][0], j + inward[side][1]);
           const o = W.inBounds(tx, tz) && W.hasLand(tx, tz) && W.level(tx, tz) === lv ? this.occ[W.idx(tx, tz)] : 0;
           const id = o && o !== rec.id && this.live.get(o)?.rec.item !== 'torii' ? o : 0;
           ids.push(id);
-          return edgeAt(tx, tz, out, id);
+          return edgeAt(tx, tz, out, id, lv);
         });
         const site: SideSite = { tiles, party: inner.every((k) => k < 0) && this.isParty(rec, side, ids) };
         // against another part of this house: built in under it when it outranks this one, else marking where it stands
@@ -265,7 +283,8 @@ export class Objects {
         else if (inner.some((k) => k >= 0)) site.wing = inner.map((k) => (k >= 0 ? parts[k].h : 0));
         return site;
       }) as HouseSite['sides'],
-    }));
+      };
+    });
   }
 
   /** A left or right side wholly against one townhouse whose frontage runs the same way: the two build to the line between them. */
@@ -310,6 +329,17 @@ export class Objects {
     return tiles;
   }
 
+  /** The ground under a tile: its level's top and the lowest point of its hills. */
+  static groundOf(W: World, tx: number, tz: number) { return W.topY(tx, tz) + W.hillRange(tx, tz, tx, tz)[0]; }
+  /**
+   * The ground under a house's tiles: the highest and lowest of it, and where its floor's base goes (on ground near
+   * enough flat, its lowest point, as any building; else its highest, the lower ground built up under it).
+   */
+  static houseGround(W: World, tiles: [number, number][]) {
+    const gs = tiles.filter(([x, z]) => W.inBounds(x, z)).map(([x, z]) => Objects.groundOf(W, x, z));
+    const top = Math.max(...gs), low = Math.min(...gs);
+    return { top, low, base: top - low < FLAT_ENOUGH ? low : top };
+  }
   /** The lowest and highest hill points under a footprint (its bounding box: a building needs it all flat). */
   static hills(W: World, tiles: [number, number][]) {
     const xs = tiles.map(([x]) => x), zs = tiles.map(([, z]) => z);
@@ -351,9 +381,10 @@ export class Objects {
     if (def.grid) {
       const tiles = Objects.footprint(item, x, z, rot, size), [t0x, t0z] = tiles[0];
       if (!W.inBounds(t0x, t0z)) return no;
-      const lv = W.level(t0x, t0z);
+      // (a house may stand across level steps and slopes: it builds a stone base or stilts under its low side)
+      const lv = W.level(t0x, t0z), spans = !!def.sized;
       for (const [tx, tz] of tiles) {
-        if (!W.hasLand(tx, tz) || W.level(tx, tz) !== lv || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
+        if (!W.inBounds(tx, tz) || !W.hasLand(tx, tz) || (!spans && W.level(tx, tz) !== lv) || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
       if (def.shore) {
         const front = Objects.frontWaterTiles(item, x, z, rot, size);
@@ -366,9 +397,10 @@ export class Objects {
           if (!W.isWater(wheelTile[0], wheelTile[1])) return no;
         }
       }
-      // buildings need (nearly) flat ground: the Flatten brush makes room for them on a hill
-      const [lo, hi] = Objects.hills(W, tiles);
-      if (hi - lo > FLAT_ENOUGH) return no;
+      // buildings need (nearly) flat ground: the Flatten brush makes room for them on a hill (a house: no more than
+      // about two level steps from its highest ground to its lowest)
+      if (spans) { const g = Objects.houseGround(W, tiles); if (g.top - g.low > HOUSE_SPAN) return no; }
+      else { const [lo, hi] = Objects.hills(W, tiles); if (hi - lo > FLAT_ENOUGH) return no; }
       // Buildings sweep away the foliage in their way (it comes back on undo).
       const [w, d] = Objects.dims(item, rot, size), clears: Rec[] = [];
       for (const { rec } of this.live.values()) {
@@ -436,7 +468,7 @@ export class Objects {
     if (def.grid) {
       // on its plateau, at the lowest hill point of the footprint (so it never floats)
       const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), [tx, tz] = fp[0];
-      y = this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) + Objects.hills(this.world, fp)[0] : 0;
+      y = !this.world.inBounds(tx, tz) ? 0 : def.sized ? Objects.houseGround(this.world, fp).base : this.world.topY(tx, tz) + Objects.hills(this.world, fp)[0];
       if (rec.item === 'torii' && fp.some(([x, z]) => this.world.isWater(x, z))) {
         // The threshold follows the uncarved bank; the footings extend into the stream.
         y = this.world.landAt(rec.x, rec.z);

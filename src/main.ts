@@ -758,7 +758,8 @@ function houseStudy(seed: number) {
  * that a path comes up to at the front's left end, its right end, a side, the back, or all along; and neighbours
  * that only partly meet, or meet turned the other way; a house backing onto a pond, one with a garden at its side,
  * and houses with their backs to the island's edge; shapes: an L opening onto its inner corner, a T with an
- * entrance porch, courtyard houses, a row house, and four small houses put down over each other.
+ * entrance porch, courtyard houses, a row house, and four small houses put down over each other; on a terraced
+ * slope, houses across one level step and across two, and a merged house stepping down it.
  */
 function streetStudy(seed: number) {
   objects.clear(); world.restore(new World().snapshot());
@@ -776,6 +777,9 @@ function streetStudy(seed: number) {
   for (let x = 11; x <= 13; x++) ed.water(x, 24);
   for (let z = 27; z <= 29; z++) for (let x = 20; x <= 22; x++) ed.gravel(x, z);
   path(3, 29, 3, 31, false);
+  // a slope in terraces, one level step every two tiles, rising toward the back of the island
+  const lv0 = world.level(2, 34);
+  for (let z = 34; z <= 45; z++) for (let x = 2; x <= 20; x++) ed.setLevel(x, z, lv0 + Math.min(3, Math.floor((z - 34) / 2)));
   world.solveWater(); world.updatePlateau();
   let n = 0;
   const house = (tx: number, tz: number, w: number, h: number, rot = 0) => {
@@ -787,10 +791,10 @@ function streetStudy(seed: number) {
     objects.add(rec);
   };
   // a merged house: its blocks (i, j, w, d, storeys) as houses put down over each other would leave them
-  const merged = (tx: number, tz: number, b: number[]) => {
-    const size = { b }, [dw, dd] = Objects.dims('townhouse', 0, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
-    if (!objects.check('townhouse', x, z, 0, 0, size).ok) return;
-    const rec = objects.rec('townhouse', x, z, 0, seed * 1000 + n++);
+  const merged = (tx: number, tz: number, b: number[], rot = 0) => {
+    const size = { b }, [dw, dd] = Objects.dims('townhouse', rot, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check('townhouse', x, z, rot, 0, size).ok) return;
+    const rec = objects.rec('townhouse', x, z, rot, seed * 1000 + n++);
     rec.b = b;
     objects.add(rec);
   };
@@ -815,6 +819,11 @@ function streetStudy(seed: number) {
   merged(27, 23, [0, 0, 3, 2, 1, 3, 0, 3, 2, 1]);
   merged(35, 23, [0, 0, 2, 2, 2, 1, 0, 2, 2, 1, 0, 1, 2, 2, 1, 1, 1, 2, 2, 2]);
   merged(40, 23, [0, 0, 4, 4, 1]);
+  // on the slope: across one step (a stone base under its low side), across two (on stilts, facing down the
+  // slope), and a merged house stepping down it (each part on its own floor)
+  merged(3, 35, [0, 0, 3, 3, 2]);
+  merged(8, 35, [0, 0, 3, 4, 2], 2);
+  merged(13, 35, [0, 0, 4, 2, 2, 0, 2, 2, 2, 1]);
 }
 
 Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

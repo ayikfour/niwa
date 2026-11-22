@@ -25,10 +25,21 @@ export interface SideSite {
   /** Against other parts of the same house this one outranks: per tile, the storeys of the part standing there (0: none). */
   wing?: number[];
 }
-export interface HouseSite { sides: [SideSite, SideSite, SideSite, SideSite] }
+export interface HouseSite {
+  sides: [SideSite, SideSite, SideSite, SideSite];
+  /**
+   * The ground under this part: its floor's height above the house's (world units; a merged house's parts may stand
+   * at different heights on a slope), and how far the ground under each of its tiles (i along the frontage, then j
+   * toward the front) falls below that floor: built up with stone, or stilts.
+   */
+  base?: number;
+  under?: number[];
+  /** Storeys this part grows downward (its ground a full storey below the house's floor): 0 or 1. */
+  extra?: number;
+}
 
 /** Changes only when something a house would show changed (it is rebuilt then). */
-export const houseSiteKey = (s: HouseSite) => s.sides.map((d) => (d.party ? 'P' : '') + (d.join ? 'J' : '') + (d.wing ? `W${d.wing.join('')}` : '')
+export const houseSiteKey = (s: HouseSite) => (s.under ? `${s.extra ?? 0}/${(s.base ?? 0).toFixed(2)}:${s.under.map((v) => v.toFixed(2)).join(',')};` : '') + s.sides.map((d) => (d.party ? 'P' : '') + (d.join ? 'J' : '') + (d.wing ? `W${d.wing.join('')}` : '')
   + d.tiles.map((e) => e[0]).join('')).join('|');
 
 
