@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "audit:houses": "esbuild scripts/audit-houses.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-houses.mjs && node node_modules/.cache/audit-houses.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.160.0",

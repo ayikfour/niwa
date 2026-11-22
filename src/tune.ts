@@ -101,6 +101,8 @@ export const TUNE = {
   buildings: {
     /** Roof steepness (multiplies each building's roof rise). */
     roofPitch: 1,
+    /** Procedural houses: how big one ken (a bay) is in tiles. Smaller: lower walls, smaller doors, more bays. */
+    houseScale: 0.62,
     /** Lit windows at night. */
     windowGlow: '#ffd27a',
     /** Chimney smoke (0 = none). */

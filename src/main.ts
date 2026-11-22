@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
-import { PPU, U, srgb } from './render/shared';
+import { makeRng, PPU, U, srgb } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
 import type { Tuning } from './ui/lookPanel';
@@ -22,6 +22,8 @@ import { Editor } from './world/edit';
 import { bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
 import { markTiles, tileRegions, type TileRect } from './world/regions';
 import { Features, lanternPaper } from './world/features';
+import { shojiPaper } from './objects/house/houseMesh';
+import { chochinRed } from './objects/house/propsMesh';
 import { RAINBOW, Water } from './world/water';
 import { Grass } from './world/grass';
 import { Ecology, canopiesOf, type Canopy } from './world/ecology';
@@ -37,7 +39,8 @@ import { glassMat } from './objects/build';
 import { createClockPanel } from './ui/clockPanel';
 import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
-import { DIRS, HALF, HN, K, N, Surface, World } from './world/world';
+import { DIRS, dirIndex, HALF, HN, K, N, Surface, World } from './world/world';
+import { sideAxes } from './objects/house/site';
 
 // ---------- renderer ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -79,7 +82,12 @@ objects.onGridChange = () => { worldDirty = true; }; // buildings pin the ground
 starterLand(new Editor(world, objects));
 world.updatePlateau(); // objects are placed (and checked against slopes) on the land as it now is
 loadStarter(objects);
-if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
+/** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
+const studyArgs = new URLSearchParams(location.search);
+const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street'));
+if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
+else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
+else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
 // (the paths' first build waits until they know the buildings' doors and the growing conditions, further down)
 const water = new Water(world), features = new Features(world, true, false), ambient = new Ambient(world);
 // what lives on the water, and the heights its reflections are traced over
@@ -97,8 +105,22 @@ function thresholds(): Threshold[] {
   for (const r of objects.records) {
     const def = ITEMS[r.item];
     if (!def.grid || !def.rotates || r.item === 'torii') continue;
+    const model = objects.modelOf(r.id);
+    if (model?.doors) {
+      // a house that knows its doors: the tile just outside each one
+      const fp = new Set(Objects.footprint(r.item, r.x, r.z, r.rot, r).map(([x, z]) => `${x},${z}`));
+      model.root.updateMatrixWorld();
+      for (const door of model.doors) {
+        const p = model.root.localToWorld(door.at.clone()), { out: [ox, oz] } = sideAxes(r.rot, door.d);
+        for (let e = 0.05; e < 3; e += 0.1) {
+          const [tx, tz] = world.tileAt(p.x + ox * e, p.z + oz * e);
+          if (!fp.has(`${tx},${tz}`)) { out.push({ tx, tz, d: dirIndex(-ox, -oz) }); break; }
+        }
+      }
+      continue;
+    }
     const d = [3, 1, 2, 0][r.rot % 4]; // front +z, +x, -z, -x as turned: the way back is -z, -x, +z, +x
-    for (const [tx, tz] of Objects.frontWaterTiles(r.item, r.x, r.z, r.rot)) out.push({ tx, tz, d });
+    for (const [tx, tz] of Objects.frontWaterTiles(r.item, r.x, r.z, r.rot, r)) out.push({ tx, tz, d });
   }
   return out;
 }
@@ -313,6 +335,7 @@ function refreshLand(): boolean {
     const repaints = pathRepaints();
     if (fenceChanged || repaints.length) features.build(repaints, [], paths ? [paths] : []); // the ground didn't move
     else if (bridgeChanged) features.rebuildBridges();
+    for (const area of repaints) objects.reconsider(worldBox(area)); // a house may turn its door to a new path
     if (deco) {
       // A building pad or fence came or went: the wear around it changes too.
       const area = grow(deco, 2);
@@ -457,23 +480,26 @@ tools.onChange = syncToolbar; history.onChange = () => {
   syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); refreshAround();
   if (mirrorKey() !== waterSaw) refreshWaterLife();
   const g = gravelKey(); if (g !== gravelSaw) { gravelSaw = g; features.repaintGravel(); }
-  // a building came, went or turned: the paths at its front (old and new) lead to the door
-  const d = doorKey();
-  if (d !== doorsSaw) {
-    const mask = new Uint8Array(N * N);
-    for (const k of new Set([...doorsSaw.split(';'), ...d.split(';')])) if (k && !(doorsSaw.split(';').includes(k) && d.split(';').includes(k))) {
-      const [x, z] = k.split(',').map(Number);
-      markTiles(mask, [x, z, x, z], 3);
-    }
-    doorsSaw = d;
-    features.build(tileRegions(mask), []);
-  }
+  refreshDoors();
 }; syncToolbar();
+/** A building came, went, turned or moved its door (a house rebuilt to suit its place): the paths at its doors (old and new) lead to them. */
+function refreshDoors() {
+  const d = doorKey();
+  if (d === doorsSaw) return;
+  const mask = new Uint8Array(N * N);
+  for (const k of new Set([...doorsSaw.split(';'), ...d.split(';')])) if (k && !(doorsSaw.split(';').includes(k) && d.split(';').includes(k))) {
+    const [x, z] = k.split(',').map(Number);
+    markTiles(mask, [x, z, x, z], 3);
+  }
+  doorsSaw = d;
+  features.build(tileRegions(mask), []);
+}
 
 // ---------- autosave ----------
 let saveTimer = 0;
 function saveNow() {
   clearTimeout(saveTimer);
+  if (HOUSE_STUDY) return;
   writeSave(world, objects.records, { hour: clock.hour, day: clock.day, speed: clock.speed, playing: clock.playing, season, letChange, weather: weather.kind, autoWeather: weather.auto });
 }
 /** Save shortly after a change (edits come in bursts: a stroke, then undo, …). */
@@ -551,11 +577,12 @@ clockPanel.setSeason(season); clockPanel.setLetChange(letChange); hud.setInfo(SE
 applySeason(cur); // the starting (possibly saved) season, everywhere
 
 const sky: Sky = { look: { ...DEFAULT_LOOK }, tint: new THREE.Vector3(), night: 0 };
-const DAY_GLASS = new THREE.Color('#9fb4ba'), DAY_PAPER = new THREE.Color('#e6d8b8'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
+const DAY_CHOCHIN = new THREE.Color('#b5352b'), NIGHT_CHOCHIN = new THREE.Color('#ff8a4c');
+const DAY_SHOJI = new THREE.Color('#ddd6c2'), DAY_GLASS = new THREE.Color('#9fb4ba'), DAY_PAPER = new THREE.Color('#e6d8b8'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
 const FOG_DAY = srgb('#aab9c6'), FOG_NIGHT = srgb('#455269');
 
 // ---------- nature, world & building tuning ----------
-const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', 'lantern', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || id.startsWith('house'))]);
+const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', 'lantern', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || ITEMS[id as keyof typeof ITEMS].category === 'House')]);
 function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWorldPanels>[0]>) {
   U.uStrata.value = TUNE.terrain.strata;
   if (groups.has('wind')) { U.uTreeSway.value = TUNE.wind.treeSway; U.uGrassSway.value = TUNE.wind.grassSway; }
@@ -596,6 +623,8 @@ function updateSky(dt: number) {
   const lit = THREE.MathUtils.smoothstep(sky.night, 0.2, 0.75);
   glassMat.color.copy(DAY_GLASS).lerp(NIGHT_GLASS, lit);
   lanternPaper.color.copy(DAY_PAPER).lerp(NIGHT_GLASS, lit);
+  shojiPaper.color.copy(DAY_SHOJI).lerp(NIGHT_GLASS, lit);
+  chochinRed.color.copy(DAY_CHOCHIN).lerp(NIGHT_CHOCHIN, lit);
   U.uLampCount.value = features.lights(U.uLamps.value, objects.lights(U.uLamps.value));
   ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind);
   precip.update(dt, rig.target, weather.rain, weather.snow, weather.wind, rig.k);
@@ -690,7 +719,7 @@ function frame(now: number) {
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt, rig.k);
   objects.update(U.uTime.value);
-  if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); } // a tree regrew to suit its place
+  if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); refreshDoors(); } // a tree or house rebuilt to suit its place
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   const tScene = performance.now();
@@ -705,4 +734,96 @@ function frame(now: number) {
 renderer.setAnimationLoop(frame);
 
 // handy for debugging in the console
+/**
+ * The menu's house, many seeds of it: a row of one storey, then two, then three, repeating; along each row the
+ * frontage runs 2, 3, 4, 5 tiles and round again (`?houses=<n>` starts from another batch).
+ */
+function houseStudy(seed: number) {
+  objects.clear(); world.restore(new World().snapshot()); world.solveWater(); world.updatePlateau();
+  const id = 'townhouse', d = 3, gap = 2, rows = Math.floor((N - 2) / (d + gap));
+  let n = 0;
+  for (let r = 0; r < rows; r++) for (let c = 0, tx = 2; ; c++) {
+    const w = 2 + (c + r) % 4;
+    if (tx + w > N - 2) break;
+    const [x, z] = Objects.snap(id, tx + Math.floor((w - 1) / 2), 2 + r * (d + gap) + 1, 0, { s: w });
+    tx += w + gap;
+    if (!objects.check(id, x, z, 0, 0, { s: w }).ok) continue;
+    const rec = objects.rec(id, x, z, 0, seed * 1000 + n++);
+    rec.h = 1 + (r % 3); rec.s = w;
+    objects.add(rec);
+  }
+}
+/**
+ * Houses reading their surroundings (`?street[=<n>]`): a street of houses wall to wall along a stone path; houses
+ * that a path comes up to at the front's left end, its right end, a side, the back, or all along; and neighbours
+ * that only partly meet, or meet turned the other way; a house backing onto a pond, one with a garden at its side,
+ * and houses with their backs to the island's edge; shapes: an L opening onto its inner corner, a T with an
+ * entrance porch, courtyard houses, a row house, and four small houses put down over each other; on a terraced
+ * slope, houses across one level step and across two, and a merged house stepping down it.
+ */
+function streetStudy(seed: number) {
+  objects.clear(); world.restore(new World().snapshot());
+  const ed = new Editor(world, objects), path = (x0: number, z0: number, x1: number, z1: number, stone = true) => {
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) ed.path(x, z, stone);
+  };
+  const rng = makeRng(seed);
+  // the street: houses wall to wall, a stone path along their fronts
+  path(2, 7, 45, 7);
+  // a path up to: the front's left end, its right end, the right side, the left side, the back, all along the front
+  path(3, 13, 3, 15, false); path(11, 13, 11, 15, false); path(18, 11, 18, 15, false); path(22, 12, 22, 15, false);
+  path(30, 8, 30, 9, false); path(34, 13, 39, 13);
+  // a pond behind one house (and a strip of bank behind another, with water past it); raked gravel by a third
+  for (let z = 23; z <= 25; z++) for (let x = 2; x <= 8; x++) ed.water(x, z);
+  for (let x = 11; x <= 13; x++) ed.water(x, 24);
+  for (let z = 27; z <= 29; z++) for (let x = 20; x <= 22; x++) ed.gravel(x, z);
+  path(3, 29, 3, 31, false);
+  // a slope in terraces, one level step every two tiles, rising toward the back of the island
+  const lv0 = world.level(2, 34);
+  for (let z = 34; z <= 45; z++) for (let x = 2; x <= 20; x++) ed.setLevel(x, z, lv0 + Math.min(3, Math.floor((z - 34) / 2)));
+  world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const house = (tx: number, tz: number, w: number, h: number, rot = 0) => {
+    // (tx, tz: the footprint's corner tile)
+    const [dw, dd] = Objects.dims('townhouse', rot, { s: w }), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check('townhouse', x, z, rot, 0, { s: w }).ok) return;
+    const rec = objects.rec('townhouse', x, z, rot, seed * 1000 + n++);
+    rec.h = h; rec.s = w;
+    objects.add(rec);
+  };
+  // a merged house: its blocks (i, j, w, d, storeys) as houses put down over each other would leave them
+  const merged = (tx: number, tz: number, b: number[], rot = 0) => {
+    const size = { b }, [dw, dd] = Objects.dims('townhouse', rot, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check('townhouse', x, z, rot, 0, size).ok) return;
+    const rec = objects.rec('townhouse', x, z, rot, seed * 1000 + n++);
+    rec.b = b;
+    objects.add(rec);
+  };
+  for (let tx = 3; ;) {
+    const w = 2 + Math.floor(rng() * 4);
+    if (tx + w > 45) break;
+    house(tx, 4, w, 1 + Math.floor(rng() * 3)); tx += w;
+  }
+  house(3, 10, 3, 2); house(9, 10, 3, 2); house(15, 10, 3, 2); house(23, 10, 3, 2); house(29, 10, 3, 2); house(35, 10, 4, 2);
+  // neighbours: offset by a tile (partly meeting), and one turned across the other
+  house(3, 19, 3, 2); house(6, 20, 3, 3); house(12, 19, 3, 2); house(15, 19, 3, 2, 1);
+  // water and garden: a pond behind, water past a bank, raked gravel and a pine at the side
+  house(3, 26, 4, 2); house(11, 26, 3, 1); house(17, 26, 3, 2);
+  objects.add(objects.rec('pine', 21.5 - HALF, 30.5 - HALF, 0, seed));
+  // the island's edge behind
+  house(38, 0, 3, 1); house(42, 0, 3, 2);
+  // shapes (the front is +z: j counts toward it): an L, a T with its porch, a courtyard house, a row house, four
+  // small houses put down over each other (one house), a one-storey courtyard house
+  merged(27, 16, [0, 2, 4, 3, 2, 3, 0, 2, 4, 1]);
+  merged(34, 16, [0, 0, 5, 3, 2, 1, 2, 2, 2, 1]);
+  merged(40, 16, [0, 0, 5, 5, 2]);
+  merged(27, 23, [0, 0, 3, 2, 1, 3, 0, 3, 2, 1]);
+  merged(35, 23, [0, 0, 2, 2, 2, 1, 0, 2, 2, 1, 0, 1, 2, 2, 1, 1, 1, 2, 2, 2]);
+  merged(40, 23, [0, 0, 4, 4, 1]);
+  // on the slope: across one step (a stone base under its low side), across two (on stilts, facing down the
+  // slope), and a merged house stepping down it (each part on its own floor)
+  merged(3, 35, [0, 0, 3, 3, 2]);
+  merged(8, 35, [0, 0, 3, 4, 2], 2);
+  merged(13, 35, [0, 0, 4, 2, 2, 0, 2, 2, 2, 1]);
+}
+
 Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

@@ -56,7 +56,7 @@ const WORLD = {
   rendering: { _collapsed: true, pixelsPerTile: { type: 'select' as const, options: ['16', '32'], default: String(PPU) } },
 };
 const BUILDINGS = {
-  buildings: { roofPitch: [T.buildings.roofPitch, 0.6, 1.6, 0.05], windowGlow: col(T.buildings.windowGlow), smoke: [T.buildings.smoke, 0, 1, 0.05] },
+  buildings: { roofPitch: [T.buildings.roofPitch, 0.6, 1.6, 0.05], houseScale: [T.buildings.houseScale, 0.5, 1, 0.02], windowGlow: col(T.buildings.windowGlow), smoke: [T.buildings.smoke, 0, 1, 0.05] },
 };
 
 type Values = Record<string, Record<string, unknown>>;

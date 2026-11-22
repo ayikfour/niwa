@@ -1,6 +1,11 @@
 import * as B from './build';
 import type { Model, Rng } from './build';
 import { buildHouseVariant, HOUSE_VARIANTS } from './houseModels';
+import { buildFromPlan, buildHouse } from './house/houseMesh';
+import { buildTownHouse } from './house/townMesh';
+import { blocksOf, SIDE, STOREYS } from './house/blocks';
+import { isHouseSites, type HouseSite } from './house/site';
+import { HOME_SIZES, MODEL, planModel } from './house/plan';
 import * as V from './buildingModels';
 import * as N from './natureModels';
 import * as GM from './gardenModels';
@@ -9,7 +14,9 @@ import { buildShrineStudy, SELECTED_SHRINE_NUMBERS, SHRINE_STUDIES } from './shr
 
 export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
 export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
-export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | HouseVariantId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'waterwheelShed' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone';
+export { HOME_SIZES };
+export type HomeId = `home${typeof HOME_SIZES[number][0]}x${typeof HOME_SIZES[number][1]}`;
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'waterwheelShed' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone';
 export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
@@ -17,6 +24,8 @@ export interface ItemDef {
   category: Category;
   /** Grid items snap to tiles: footprint [w, d] in tiles before rotation. Others are free scatter. */
   grid?: [number, number];
+  /** A house: its footprint is its blocks (house/blocks.ts); handles set a block's storeys, frontage and depth in whole steps. */
+  sized?: { storeys: readonly [number, number]; side: readonly [number, number] };
   /** Scatter items: personal space (world units) used for spacing and picking. */
   radius: number;
   /** Trees: how far the crown reaches (world units); buildings must stay at least this far from the trunk. */
@@ -31,9 +40,12 @@ export interface ItemDef {
   rotates?: boolean;
   /** A dry footprint needs water ahead: the wheel's corner or the landing's full front edge. */
   shore?: 'wheel' | 'landing';
+  /** Every placement is a new design (procedural): V rolls another before placing. */
+  varies?: boolean;
   /** Grows to suit where it stands (its neighbours, slope, water and the rim): built with a Site, regrown when that changes. */
   adapts?: boolean;
-  build(rng: Rng, site?: Site, shape?: Shape): Model;
+  /** `shape`: a tree's height and spread, or a house's size (its storeys, frontage, blocks) and seed. */
+  build(rng: Rng, site?: Site | HouseSite[], shape?: Shape & { b?: number[]; seed?: number }): Model;
 }
 
 const studyByNumber = new Map(SHRINE_STUDIES.map(study => [study.number, study]));
@@ -46,6 +58,13 @@ function houseVariant(number: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9): ItemDef {
     build: () => buildHouseVariant(house),
   };
 }
+function home(fw: number, fd: number): ItemDef {
+  return {
+    label: `House ${fw}×${fd}`, category: 'House', grid: [fw, fd], radius: Math.max(fw, fd) / 2, density: 0, rotates: true, varies: true,
+    build: (rng) => buildHouse(fw, fd, rng),
+  };
+}
+const HOMES = Object.fromEntries(HOME_SIZES.map(([w, d]) => [`home${w}x${d}`, home(w, d)])) as Record<HomeId, ItemDef>;
 function shrineVariant(number: typeof SELECTED_SHRINE_NUMBERS[number]): ItemDef {
   const study = studyByNumber.get(number)!;
   const wide = study.lanterns || study.width > 3.8;
@@ -110,6 +129,22 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   house7: houseVariant(7),
   house8: houseVariant(8),
   house9: houseVariant(9),
+  ...HOMES,
+  /**
+   * The townhouse: the menu's house (house/town.ts). Its storeys come from the record's `h` (default 2) and its
+   * frontage in tiles from `s` (default 3); it is always 3 tiles deep.
+   */
+  townhouse: {
+    label: 'House', category: 'House', grid: [3, 3], radius: 1.5, density: 0, rotates: true, varies: true,
+    sized: { storeys: STOREYS, side: SIDE },
+    adapts: true,
+    build: (rng, site, shape) => buildTownHouse(shape?.seed, rng, blocksOf(shape ?? {}), isHouseSites(site) ? site : undefined),
+  },
+  /** The farmhouse model tried before the townhouse (house/plan.ts MODEL): loadable, out of the menu. */
+  minka: {
+    label: 'Farmhouse', category: 'House', grid: MODEL.tiles, radius: Math.max(...MODEL.tiles) / 2, density: 0, rotates: true, varies: true,
+    build: (rng) => buildFromPlan(planModel(rng), rng),
+  },
 };
 /** Legacy IDs remain loadable without appearing beside the new model choices. */
 export const ITEM_IDS = (Object.keys(ITEMS) as ItemId[]).filter(id => id !== 'shrine' && id !== 'cottage');

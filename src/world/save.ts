@@ -30,7 +30,8 @@ export function writeSave(world: World, objects: Rec[], meta: SaveMeta) {
   // hills: 1/1024-unit steps in 16 bits (well under an art pixel)
   land.hill = b64(Int16Array.from(world.hill, (v) => Math.round(v * HILL_Q)));
   const r3 = (v: number) => Math.round(v * 1000) / 1000;
-  const data = { v: VERSION, land, objects: objects.map((r) => r.h !== undefined || r.s !== undefined ? [r.item, r3(r.x), r3(r.z), r.rot, r.seed, r3(r.h ?? 0), r3(r.s ?? 0)] : [r.item, r3(r.x), r3(r.z), r.rot, r.seed]), meta: { ...meta, hour: r3(meta.hour) } };
+  const data = { v: VERSION, land, objects: objects.map((r) => r.b ? [r.item, r3(r.x), r3(r.z), r.rot, r.seed, r3(r.h ?? 0), r3(r.s ?? 0), r.b]
+    : r.h !== undefined || r.s !== undefined ? [r.item, r3(r.x), r3(r.z), r.rot, r.seed, r3(r.h ?? 0), r3(r.s ?? 0)] : [r.item, r3(r.x), r3(r.z), r.rot, r.seed]), meta: { ...meta, hour: r3(meta.hour) } };
   try { localStorage.setItem(KEY, JSON.stringify(data)); return true; } catch { return false; }
 }
 
@@ -64,12 +65,13 @@ export function readSave(): Save | null {
       }
     } // older saves have no hills: flat
     const objects: Rec[] = [];
-    // a grown tree's height and spread follow when the player set them (0: as it grows)
-    (d.objects as [ItemId, number, number, number, number, number?, number?][]).forEach(([item, x, z, rot, seed, h, sp], i) => {
+    // a grown tree's height and spread follow when the player set them (0: as it grows); then a house's blocks
+    (d.objects as [ItemId, number, number, number, number, number?, number?, number[]?][]).forEach(([item, x, z, rot, seed, h, sp, b], i) => {
       if (!(item in ITEMS && [x, z, rot, seed].every(Number.isFinite))) return;
       const rec: Rec = { id: i + 1, item, x, z, rot: rot & 3, seed };
       if (Number.isFinite(h) && h! > 0) rec.h = h;
       if (Number.isFinite(sp) && sp! > 0) rec.s = sp;
+      if (Array.isArray(b) && b.length && b.length % 5 === 0 && b.every(Number.isFinite)) rec.b = b;
       objects.push(rec);
     });
     const m = d.meta ?? {};
