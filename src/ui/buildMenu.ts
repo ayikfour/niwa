@@ -12,7 +12,7 @@ export interface BuildHandlers {
   cancelThumbs(): void;
 }
 
-const CATEGORIES = ['Paths', 'Water & land', 'Nature', 'Decor'] as const;
+const CATEGORIES = ['Paths', 'Water & land', 'Nature', 'Houses', 'Decor'] as const;
 /** The plants offered so far: only the trees grown to suit their place (the older models stay out of the menu). */
 const NATURE: readonly ItemId[] = ['oak'];
 type Cat = typeof CATEGORIES[number];
@@ -70,6 +70,8 @@ export function createBuildMenu(h: BuildHandlers) {
   const entries: { id: Exclude<ToolId, null | 'delete'>; label: string; cat: Cat }[] = [
     ...WORLD_TOOLS.map((w) => ({ id: w.id, label: w.label, cat: w.category as Cat })),
     ...NATURE.map((id) => ({ id, label: ITEMS[id].label, cat: 'Nature' as Cat })),
+    // one procedural house, refined until it's right (earlier designs and sizes stay loadable but out of the menu)
+    { id: 'townhouse' as const, label: ITEMS.townhouse.label, cat: 'Houses' as Cat },
     // garden decorations (stone lantern, water features); the other object categories stay out of the menu
     ...ITEM_IDS.filter((id) => ITEMS[id].category === 'Decor').map((id) => ({ id, label: ITEMS[id].label, cat: 'Decor' as Cat })),
   ];
@@ -136,7 +138,8 @@ export function createBuildMenu(h: BuildHandlers) {
       let text = '';
       const item = selectedItem ? ITEMS[selectedItem] : null;
       // a grown tree has handles for its height and spread (and, being round, doesn't turn)
-      if (tool === null && selected && item?.adapts) text = `${selected} · Drag: move · Handles: height and spread · Delete: remove · Esc: deselect`;
+      if (tool === null && selected && item?.adapts && !item.sized) text = `${selected} · Drag: move · Handles: height and spread · Delete: remove · Esc: deselect`;
+      else if (tool === null && selected && item?.sized) text = `${selected} · Drag: move · R: rotate · Handles: storeys, frontage and depth (on the block clicked) · Put a house over it: they join · Delete: remove · Esc: deselect`;
       else if (tool === null && selected) text = `${selected} · Drag: move${item && !item.rotates ? '' : ' · R: rotate'} · Delete: remove · Esc: deselect`;
       else if (tool === 'delete') text = `Delete (brush ${brush + 1}/4) · Click or drag to erase · [ ]: brush size · Esc: done`;
       else if (tool && !(tool in ITEMS)) {
@@ -145,6 +148,7 @@ export function createBuildMenu(h: BuildHandlers) {
       } else if (tool) {
         const def = ITEMS[tool as keyof typeof ITEMS], parts = [`${def.label}`];
         if (def.grid) parts.push('Click: place', `R: rotate (${rot * 90}°)`);
+        if (def.varies) parts.push('V: another design');
         else parts.push(brush === 0 ? 'Click or drag: place' : `Drag: paint (brush ${brushRadius})`, '[ ]: brush size');
         if (def.rotates && !def.grid) parts.push(`R: rotate (${rot * 90}°)`);
         parts.push('Esc: done');

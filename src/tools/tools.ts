@@ -9,6 +9,9 @@ import type { Features } from '../world/features';
 import { GridStroke } from './gridStroke';
 import { newSeed, Objects, type Rec } from '../world/objects';
 import { TreeGizmo } from './treeGizmo';
+import { HouseGizmo } from './houseGizmo';
+import { blockAt, mergeInto } from './houseShape';
+import { houseSiteKey } from '../objects/house/site';
 import type { Season } from '../world/seasons';
 import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
@@ -49,7 +52,8 @@ function overlayMat() {
   });
 }
 
-interface Spot { item: ItemId; x: number; z: number; rot: number }
+/** `h`, `s`: a house's storeys and frontage (see Rec). */
+interface Spot { item: ItemId; x: number; z: number; rot: number; h?: number; s?: number; b?: number[] }
 interface Grab { rec: Rec; offX: number; offZ: number; sx: number; sy: number; moving: boolean; rot: number }
 interface BridgeGrab {
   tile: BridgeTile; side?: number; x: number; z: number; y: number; sx: number; sy: number; dx: number; dz: number; moving: boolean;
@@ -73,6 +77,7 @@ export class Tools {
   brush = 0;
   selected: Rec | null = null;
   private gizmo: TreeGizmo;
+  private houseGizmo: HouseGizmo;
   selectedBridge: BridgeTile | null = null;
   private selectedBridgeSide?: number;
   onChange?: () => void;
@@ -130,6 +135,12 @@ export class Tools {
       this.selected = next;
       this.onChange?.();
     });
+    // a selected house's storey and frontage handles: one undoable step, sweeping away plants on new ground
+    this.houseGizmo = new HouseGizmo(rig, el, objects, (from, to, clears) => {
+      this.history.do({ add: [to], remove: [from, ...clears] });
+      this.selected = to;
+      this.onChange?.();
+    });
     this.hideOverlay();
 
     // Registered before the camera's listeners, so a press on an object can claim the drag.
@@ -171,6 +182,7 @@ export class Tools {
     if (this.bridgeGrab) this.releaseBridge(true);
     this.bridgeWaypoints = [];
     this.tool = this.tool === t ? null : t;
+    this.showTip('');
     if (this.tool) { this.selected = null; this.selectedBridge = null; }
     this.seed = newSeed();
     this.onChange?.();
@@ -186,9 +198,12 @@ export class Tools {
     if (mod) return false;
     if (k === 'r') { if (!this.tool && this.selected) this.rotateSelected(); else { this.rot = (this.rot + 1) % 4; this.onChange?.(); } return true; }
     if (k === 'x') { this.setTool('delete'); return true; }
+    // another roll of the dice for a procedural house about to be placed
+    if (k === 'v' && this.tool && this.tool in ITEMS && ITEMS[this.tool as keyof typeof ITEMS].varies) { this.seed = newSeed(); return true; }
     if ((k === 'delete' || k === 'backspace') && (this.selected || this.selectedBridge)) { this.deleteSelected(); return true; }
     if (k === 'escape') {
       if (this.gizmo.active) this.gizmo.cancel();
+      else if (this.houseGizmo.active) this.houseGizmo.cancel();
       else if (this.grab) this.release(true);
       else if (this.bridgeGrab) this.releaseBridge(true);
       else if (this.tool === 'bridge' && (this.bridgeWaypoints.length || this.down)) this.cancelBridgeDraft();
@@ -204,7 +219,16 @@ export class Tools {
   // ---------- per frame ----------
   update() {
     const sel = this.selected, held = this.grab?.moving || this.bridgeGrab;
-    this.gizmo.update(!this.tool && sel && ITEMS[sel.item].adapts && !held && this.objects.has(sel.id) ? sel : null);
+    this.gizmo.update(!this.tool && sel && ITEMS[sel.item].adapts && !ITEMS[sel.item].sized && !held && this.objects.has(sel.id) ? sel : null);
+    const house = !this.tool && sel && ITEMS[sel.item].sized && !held && this.objects.has(sel.id) ? sel : null, resized = this.houseGizmo.candidate;
+    if (resized) {
+      // a size handle held: the house as it would be, in place of the one standing
+      const r = resized.rec;
+      this.preview({ item: r.item, x: r.x, z: r.z, rot: r.rot, h: r.h, s: r.s, b: r.b }, r.seed, r.id);
+      this.houseGizmo.update(r, this.ghost?.model);
+      return;
+    }
+    this.houseGizmo.update(house, house ? this.objects.modelOf(house.id) : undefined);
     const t = this.tool, hit = this.pointer ? this.groundHit() : null;
     if (!t) { this.updateHand(hit); return; }
     if (!hit) { this.clearPreview(); return; }
@@ -215,8 +239,12 @@ export class Tools {
 
     const def = ITEMS[t];
     if (def.grid) {
-      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot);
-      this.preview({ item: t, x, z, rot: this.rot }, this.seed);
+      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot), spot: Spot = { item: t, x, z, rot: this.rot };
+      // a house put down over another joins it: shown as the one house they make
+      const into = this.mergeTarget(spot);
+      if (into) { const m = mergeInto(into, spot); this.preview(m, into.seed, into.id); this.showTip('Joins this house'); return; }
+      this.showTip('');
+      this.preview(spot, this.seed);
       return;
     }
 
@@ -229,12 +257,12 @@ export class Tools {
 
   /** Ghost + footprint for a spot; hides the plants a building there would sweep away. Returns validity. */
   private preview(s: Spot, seed: number, ignore = 0) {
-    const c = this.objects.check(s.item, s.x, s.z, s.rot, ignore);
-    this.showGhost(s, seed, c.ok);
+    const c = this.objects.check(s.item, s.x, s.z, s.rot, ignore, s);
+    this.showGhost(s, seed, c.ok, ignore);
     const hide = c.ok ? c.clears.map((r) => r.id) : [];
     if (ignore) hide.push(ignore);
     this.objects.setHidden(hide);
-    if (ITEMS[s.item].grid) { this.drawTiles(Objects.footprint(s.item, s.x, s.z, s.rot), c.ok ? VALID : INVALID); this.ring.visible = false; }
+    if (ITEMS[s.item].grid) { this.drawTiles(Objects.footprint(s.item, s.x, s.z, s.rot, s), c.ok ? VALID : INVALID); this.ring.visible = false; }
     else { this.drawTiles([], VALID); this.drawRing(new THREE.Vector3(s.x, 0, s.z), ITEMS[s.item].radius * 0.7, c.ok ? VALID : INVALID); }
     return c;
   }
@@ -473,17 +501,36 @@ export class Tools {
     if (!target) { if (this.selected || this.selectedBridge) { this.selected = null; this.selectedBridge = null; this.onChange?.(); } return; } // the camera pans
     this.selectedBridge = null;
     this.selected = target;
+    // a house's handles go on the block of it that was clicked (where the cursor meets the house, not the ground behind it)
+    if (ITEMS[target.item].sized) {
+      const on = this.ray.intersectObject(this.objects.group, true)[0]?.point ?? hit;
+      this.houseGizmo.pick(target, on ? Math.max(0, blockAt(target, on.x, on.z)) : 0);
+    }
     const at = hit ?? new THREE.Vector3(target.x, 0, target.z);
     this.grab = { rec: target, offX: target.x - at.x, offZ: target.z - at.z, sx: e.clientX, sy: e.clientY, moving: false, rot: target.rot };
     this.el.setPointerCapture(e.pointerId);
     this.onChange?.();
   }
 
+  /** The one house a house about to be put down at `s` would land on (and so join), if it lands on just one. */
+  private mergeTarget(s: Spot): Rec | null {
+    if (!ITEMS[s.item].sized) return null;
+    const ids = new Set<number>();
+    for (const [tx, tz] of Objects.footprint(s.item, s.x, s.z, s.rot, s)) {
+      if (!this.world.inBounds(tx, tz)) continue;
+      const r = this.objects.at(tx, tz);
+      if (r) ids.add(r.id);
+    }
+    if (ids.size !== 1) return null;
+    const r = this.objects.get([...ids][0]);
+    return r && r.item === s.item ? r : null;
+  }
+
   private grabSpot(g: Grab, hit: THREE.Vector3): Spot {
     const item = g.rec.item;
     let x = hit.x + g.offX, z = hit.z + g.offZ;
-    if (ITEMS[item].grid) [x, z] = Objects.snapCenter(item, x, z, g.rot);
-    return { item, x, z, rot: g.rot };
+    if (ITEMS[item].grid) [x, z] = Objects.snapCenter(item, x, z, g.rot, g.rec);
+    return { item, x, z, rot: g.rot, h: g.rec.h, s: g.rec.s, b: g.rec.b };
   }
 
   private updateHand(hit: THREE.Vector3 | null) {
@@ -582,7 +629,7 @@ export class Tools {
     const hit = this.groundHit();
     if (!cancel && g.moving && hit) {
       const s = this.grabSpot(g, hit);
-      const c = this.objects.check(s.item, s.x, s.z, s.rot, g.rec.id);
+      const c = this.objects.check(s.item, s.x, s.z, s.rot, g.rec.id, s);
       if (c.ok && (s.x !== g.rec.x || s.z !== g.rec.z || s.rot !== g.rec.rot)) {
         const moved: Rec = { ...g.rec, x: s.x, z: s.z, rot: s.rot };
         this.history.do({ add: [moved], remove: [g.rec, ...c.clears] });
@@ -602,8 +649,8 @@ export class Tools {
     for (let k = 1; k < 4; k++) {
       const rot = (r.rot + k) % 4;
       let [x, z] = [r.x, r.z];
-      if (ITEMS[r.item].grid) [x, z] = Objects.snapCenter(r.item, x, z, rot);
-      const c = this.objects.check(r.item, x, z, rot, r.id);
+      if (ITEMS[r.item].grid) [x, z] = Objects.snapCenter(r.item, x, z, rot, r);
+      const c = this.objects.check(r.item, x, z, rot, r.id, r);
       if (!c.ok) continue;
       const turned: Rec = { ...r, x, z, rot };
       this.history.do({ add: [turned], remove: [r, ...c.clears] });
@@ -663,7 +710,7 @@ export class Tools {
 
     const objects = new Map<number, Rec[]>();
     for (const rec of this.objects.records) {
-      const footprint = ITEMS[rec.item].grid ? Objects.footprint(rec.item, rec.x, rec.z, rec.rot) : [W.tileAt(rec.x, rec.z)];
+      const footprint = ITEMS[rec.item].grid ? Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec) : [W.tileAt(rec.x, rec.z)];
       for (const [x, z] of footprint) {
         if (!W.inBounds(x, z)) continue;
         const id = W.idx(x, z);
@@ -745,6 +792,15 @@ export class Tools {
     const def = ITEMS[t];
     if (def.grid) {
       const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot);
+      // over a house: the two become one (the older one's seed and way round), one undoable step
+      const into = this.mergeTarget({ item: t, x, z, rot: this.rot });
+      if (into) {
+        const m = mergeInto(into, { item: t, x, z, rot: this.rot }), c = this.objects.check(t, m.x, m.z, m.rot, into.id, m);
+        if (!c.ok) return;
+        this.history.do({ add: [m], remove: [into, ...c.clears] });
+        this.seed = newSeed(); this.showTip('');
+        return;
+      }
       const c = this.objects.check(t, x, z, this.rot);
       if (!c.ok) return;
       this.history.do({ add: [this.objects.rec(t, x, z, this.rot, this.seed)], remove: c.clears });
@@ -869,8 +925,10 @@ export class Tools {
    * The ghost is a solid copy of the exact variant (a see-through ghost let the void show through
    * wherever it overlapped the sky). Invalid spots tint it red.
    */
-  private showGhost(r: Spot | null, seed = this.seed, ok = true) {
-    const key = r ? `${r.item}:${seed}:${ITEMS[r.item].rotates ? r.rot : 0}` : '';
+  private showGhost(r: Spot | null, seed = this.seed, ok = true, ignore = 0) {
+    // a house is shown as it would be built there (its door to the path, its party walls; a new one ranks as the newest)
+    const site = r && ITEMS[r.item].sized ? this.objects.houseSitesFor({ id: ignore || Number.MAX_SAFE_INTEGER, item: r.item, x: r.x, z: r.z, rot: r.rot, s: r.s, h: r.h, b: r.b }) : undefined;
+    const key = r ? `${r.item}:${seed}:${ITEMS[r.item].rotates ? r.rot : 0}:${r.h ?? ''}:${r.s ?? ''}:${r.b?.join(',') ?? ''}:${site ? site.map(houseSiteKey).join('/') : ''}` : '';
     if (this.ghost && this.ghost.key !== key) {
       this.scene.remove(this.ghost.model.root);
       this.ghost.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
@@ -879,7 +937,7 @@ export class Tools {
     }
     if (!r) return;
     if (!this.ghost) {
-      const model = ITEMS[r.item].build(makeRng(seed));
+      const model = ITEMS[r.item].build(makeRng(seed), site, { h: r.h, s: r.s, b: r.b, seed });
       model.recolor(this.season);
       const mats: { m: THREE.MeshBasicMaterial; base: THREE.Color }[] = [], copies = new Map<THREE.Material, THREE.MeshBasicMaterial>();
       model.root.traverse((o) => {
@@ -903,7 +961,7 @@ export class Tools {
   }
 
   private highlight(rec: Rec, color: THREE.Color) {
-    if (ITEMS[rec.item].grid) { this.drawTiles(Objects.footprint(rec.item, rec.x, rec.z, rec.rot), color); this.ring.visible = false; }
+    if (ITEMS[rec.item].grid) { this.drawTiles(Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), color); this.ring.visible = false; }
     else { this.drawTiles([], color); this.drawRing(new THREE.Vector3(rec.x, 0, rec.z), ITEMS[rec.item].radius * 0.7, color); }
   }
 

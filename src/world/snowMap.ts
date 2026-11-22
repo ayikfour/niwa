@@ -64,7 +64,7 @@ export class SnowMap {
         const reach = r.item === 'bush' ? 0.55 : def.canopy! * 0.95, x0 = r.x + N / 2, z0 = r.z + N / 2;
         this.stampRadius(x0, z0, reach, (d) => 0.05 + 0.95 * sstep(reach * 0.35, reach, d));
       } else if (def.grid && def.grid[0] > 1) {
-        const [w, d] = Objects.dims(r.item, r.rot), x0 = r.x + N / 2 - w / 2, z0 = r.z + N / 2 - d / 2, eave = 0.5;
+        const [w, d] = Objects.dims(r.item, r.rot, r), x0 = r.x + N / 2 - w / 2, z0 = r.z + N / 2 - d / 2, eave = 0.5;
         this.stampRect(x0 - eave, z0 - eave, w + eave * 2, d + eave * 2, (px, pz) => {
           const out = Math.max(x0 - px, px - (x0 + w), z0 - pz, pz - (z0 + d), 0);
           return 0.15 + 0.85 * sstep(0.05, eave, out);

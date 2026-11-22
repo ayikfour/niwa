@@ -5,13 +5,21 @@ import type { CameraRig } from '../render/camera';
 import type { Rec } from '../world/objects';
 
 const NS = 'http://www.w3.org/2000/svg';
-const el = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}) => {
+export const el = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}) => {
   const e = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
   return e;
 };
 /** Box corners by bit: x (1), y (2), z (4); the 12 edges between them. */
-const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+export const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+/** A round handle with arrows on it, and a larger invisible ring to catch the pointer. */
+export function gizmoHandle(arrows: string, title: string) {
+  const g = el('g', { class: 'handle' });
+  const t = el('title'); t.textContent = title;
+  g.append(t, el('circle', { r: 11, class: 'hit' }), el('circle', { r: 8 }), el('path', { d: arrows }));
+  return g;
+}
+export const UP_DOWN = 'M0 -6 L-4 -1 L4 -1 Z M0 6 L-4 1 L4 1 Z', LEFT_RIGHT = 'M-6 0 L-1 -4 L-1 4 Z M6 0 L1 -4 L1 4 Z';
 const clamp = (v: number, k: 'h' | 's') => Math.min(SHAPE_RANGE[k][1], Math.max(SHAPE_RANGE[k][0], v));
 
 interface Drag { kind: 'h' | 's'; side: number; id: number; x0: number; y0: number; h0: number; s0: number; h: number; s: number; per: number; base: number }
@@ -26,8 +34,8 @@ export class TreeGizmo {
   private svg = el('svg', { class: 'tree-gizmo' });
   private front = el('path', { class: 'edge' });
   private back = el('path', { class: 'edge back' });
-  private hHandle = this.handle('M0 -6 L-4 -1 L4 -1 Z M0 6 L-4 1 L4 1 Z', 'Drag to change the height · double-click: as it grows');
-  private sHandles = [-1, 1].map(() => this.handle('M-6 0 L-1 -4 L-1 4 Z M6 0 L1 -4 L1 4 Z', 'Drag to change the spread · double-click: as it grows'));
+  private hHandle = gizmoHandle(UP_DOWN, 'Drag to change the height · double-click: as it grows');
+  private sHandles = [-1, 1].map(() => gizmoHandle(LEFT_RIGHT, 'Drag to change the spread · double-click: as it grows'));
   private label = document.createElement('div');
   private rec: Rec | null = null;
   private drag: Drag | null = null;
@@ -49,13 +57,6 @@ export class TreeGizmo {
 
   /** Is a handle being dragged (the hand tool leaves the pointer alone meanwhile)? */
   get active() { return !!this.drag; }
-
-  private handle(arrows: string, title: string) {
-    const g = el('g', { class: 'handle' });
-    const t = el('title'); t.textContent = title;
-    g.append(t, el('circle', { r: 11, class: 'hit' }), el('circle', { r: 8 }), el('path', { d: arrows }));
-    return g;
-  }
 
   private listen(h: SVGGElement, kind: 'h' | 's', side: number) {
     h.addEventListener('pointerdown', (e) => {

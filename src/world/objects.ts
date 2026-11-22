@@ -6,10 +6,22 @@ import type { Season } from './seasons';
 import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/sakura';
+import { houseSiteKey, sideAxes, type Edge, type HouseSite, type SideSite } from '../objects/house/site';
+import { blocksOf, bounds, grid, partition, sideCells } from '../objects/house/blocks';
+import type { Dir } from '../objects/house/plan';
+
+/** A site's key, whichever kind it is (a tree's or a house's). */
+const keyOf = (s: Site | HouseSite[] | undefined) => (Array.isArray(s) ? s.map(houseSiteKey).join('/') : siteKey(s));
 
 /** One placed object. Everything needed to rebuild it exactly (the seed picks its variant). */
-/** `h` and `s`: a grown tree's height and spread as the player set them (multiples of its own; absent: as it grows). */
-export interface Rec { id: number; item: ItemId; x: number; z: number; rot: number; seed: number; h?: number; s?: number }
+/**
+ * `h` and `s`: a grown tree's height and spread as the player set them (multiples of its own; absent: as it grows),
+ * or a house's storeys and frontage in tiles (absent: its defaults). `b`: a house's blocks (house/blocks.ts), which
+ * take the place of `h` and `s` once it has been resized or merged.
+ */
+export interface Rec { id: number; item: ItemId; x: number; z: number; rot: number; seed: number; h?: number; s?: number; b?: number[] }
+/** What sizes a grid item whose footprint the player sets (a house: its storeys, frontage, or blocks; see house/blocks.ts). */
+export type Size = Pick<Rec, 'h' | 's' | 'b'>;
 export interface Check { ok: boolean; clears: Rec[] }
 
 const tmpV = new THREE.Vector3();
@@ -30,9 +42,11 @@ const BLOB_MAT = new THREE.ShaderMaterial({
   polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 });
 /** Blobs per item: [radius x, radius z, strength]. A tight contact shadow plus, for trees, a wide soft canopy one. */
-function blobsFor(item: ItemId): [number, number, number][] {
+function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, number][] {
+  const item = r.item;
   if (item.startsWith('shrine')) return [[2.35, 2.15, 0.32]];
   if (item.startsWith('house')) return [[2.0, 1.8, 0.32]];
+  if (item.startsWith('home') || item === 'minka' || item === 'townhouse') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
   switch (item) {
     case 'oak': return [[0.75, 0.75, 0.55], [2.0, 2.0, 0.3]];
     case 'pine': return [[0.68, 0.68, 0.5], [1.55, 1.55, 0.28]];
@@ -66,11 +80,11 @@ function blobsFor(item: ItemId): [number, number, number][] {
 }
 const BLOB_STEP = 0.25; // grid spacing (world units) of the draped blob mesh
 /** Widest blob (oak canopy) plus a building's half-size: how far an object's draped parts reach. */
-const BLOB_REACH = 2.4;
+const BLOB_REACH = 3.2;
 
 /** Blob geometry for a record, draped over the land, in coordinates relative to the record's (x, z). */
 function blobGeo(rec: Rec, world: World) {
-  const list = blobsFor(rec.item);
+  const list = blobsFor(rec);
   if (!list.length) return null;
   const swap = ITEMS[rec.item].rotates && rec.rot % 2 === 1;
   const parts = list.map(([rx0, rz0, str]) => {
@@ -128,7 +142,7 @@ export class Objects {
       this.regrow.delete(id);
       const l = this.live.get(id);
       if (!l) continue;
-      const site = this.siteFor(l.rec), key = siteKey(site);
+      const site = this.siteOf(l.rec), key = keyOf(site);
       if (key === l.site) continue;
       this.swapModel(l, this.build(l.rec, site), key);
       if (--budget <= 0) break;
@@ -142,10 +156,16 @@ export class Objects {
     this.grown++;
   }
   /** Trees near (x, z) that grow to suit their place look again at it (something was put down, taken away or the land changed). */
+  /** A small garden thing came or went near (x, z): only the houses look again (trees don't mind a shrub). */
+  private touchHouses(x: number, z: number) {
+    for (const [id, l] of this.live) if (ITEMS[l.rec.item].sized && Math.abs(l.rec.x - x) <= 6 && Math.abs(l.rec.z - z) <= 6) this.regrow.add(id);
+  }
   private touch(x: number, z: number, reach: number, except = 0) {
     for (const [id, l] of this.live) {
       if (id === except || !ITEMS[l.rec.item].adapts) continue;
-      if (Math.abs(l.rec.x - x) <= reach && Math.abs(l.rec.z - z) <= reach) this.regrow.add(id);
+      // (a big house is reached across its own size too)
+      const r = reach + (ITEMS[l.rec.item].sized ? Math.max(...Objects.dims(l.rec.item, 0, l.rec)) / 2 : 0);
+      if (Math.abs(l.rec.x - x) <= r && Math.abs(l.rec.z - z) <= r) this.regrow.add(id);
     }
   }
 
@@ -167,7 +187,7 @@ export class Objects {
       let gap: number, wide: number;
       // (a crown the player spread wider claims more of the gap)
       if (def.canopy) { const c = def.canopy * (o.s ?? 1); gap = d * 0.62 * (1.3 / (1.3 + (c - 1.3))); wide = c; }
-      else if (def.grid) { const [w, dd] = Objects.dims(o.item, o.rot); wide = Math.hypot(w, dd) / 2; gap = Math.max(0.2, d - wide * 0.85); }
+      else if (def.grid) { const [w, dd] = Objects.dims(o.item, o.rot, o); wide = Math.hypot(w, dd) / 2; gap = Math.max(0.2, d - wide * 0.85); }
       else continue;
       const half = Math.atan2(wide, d) + 0.25, a0 = Math.atan2(dz, dx);
       for (let k = 0; k < ROOM_DIRS; k++) {
@@ -186,11 +206,80 @@ export class Objects {
     }
     return { downhill, room, water, rim, stand };
   }
+  /** What an object that suits its place knows of it: a house its parts' sides, a tree its room and slope. */
+  siteOf(rec: Rec): Site | HouseSite[] { return ITEMS[rec.item].sized ? this.houseSitesFor(rec) : this.siteFor(rec); }
+
+  /**
+   * What lies past each tile along each side of each part of a house (its blocks' union cut into rectangles, see
+   * house/blocks.ts; in that order): the world outside, a party wall, or another part of the same house (`join`
+   * where that part outranks this one, `wing` marks where this one outranks it).
+   */
+  houseSitesFor(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'>): HouseSite[] {
+    const W = this.world, bs = blocksOf(rec), parts = partition(bs), g = grid(bs), { W: w, D: d } = bounds(bs);
+    const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), lv = W.inBounds(...fp[0]) ? W.level(...fp[0]) : 0;
+    const { along, out: fwd } = sideAxes(rec.rot, 0);
+    // the world tile of a local tile (also outside the union)
+    const world = (i: number, j: number): [number, number] => {
+      const lx = -w / 2 + i + 0.5, lz = -d / 2 + j + 0.5;
+      return [Math.floor(rec.x + along[0] * lx + fwd[0] * lz + HALF), Math.floor(rec.z + along[1] * lx + fwd[1] * lz + HALF)];
+    };
+    const partAt = new Int16Array(w * d).fill(-1);
+    parts.forEach((p, k) => { for (let j = p.j; j < p.j + p.d; j++) for (let i = p.i; i < p.i + p.w; i++) partAt[j * w + i] = k; });
+    // garden things close by: trees (whose crowns keep them a tile or so off a building), shrubs, rocks, lanterns…
+    const reach = Math.max(w, d) / 2 + 3.5, garden = this.records.filter((o) => {
+      const def = ITEMS[o.item];
+      return !def.grid && (def.category === 'Nature' || def.category === 'Decor') && o.item !== 'tallGrass' && o.item !== 'moss'
+        && Math.abs(o.x - rec.x) < reach && Math.abs(o.z - rec.z) < reach;
+    });
+    const gardenAt = (px: number, pz: number) => garden.some((o) => Math.hypot(o.x - px, o.z - pz) < (ITEMS[o.item].canopy ? 2 : 1.1));
+    const edgeAt = (tx: number, tz: number, out: readonly [number, number], id: number): Edge => {
+      if (!W.hasLand(tx, tz)) return 'rim';
+      if (W.level(tx, tz) !== lv) return 'step';
+      if (id) return this.live.get(id)!.rec.item === rec.item ? 'house' : 'building';
+      if (W.isPath(tx, tz)) return 'path';
+      if (W.isWater(tx, tz)) return 'water';
+      if (W.isGravel(tx, tz) || gardenAt(tx - HALF + 0.5, tz - HALF + 0.5)) return 'garden';
+      // a strip of bank, with water or raked gravel just past it
+      const fx = tx + out[0], fz = tz + out[1];
+      if (W.hasLand(fx, fz) && W.level(fx, fz) === lv && W.isWater(fx, fz)) return 'water';
+      if (W.hasLand(fx, fz) && W.isGravel(fx, fz)) return 'garden';
+      return 'open';
+    };
+    return parts.map((p) => ({
+      sides: ([0, 1, 2, 3] as Dir[]).map((side): SideSite => {
+        // the local tiles just past this side of the part, left to right seen from outside
+        const cells = sideCells(p, side);
+        const out = sideAxes(rec.rot, side).out, ids: number[] = [], inner: number[] = [];
+        const tiles = cells.map(([i, j]): Edge => {
+          if (g.at(i, j)) { ids.push(0); inner.push(partAt[j * w + i]); return 'house'; }
+          inner.push(-1);
+          const [tx, tz] = world(i, j);
+          const o = W.inBounds(tx, tz) && W.hasLand(tx, tz) && W.level(tx, tz) === lv ? this.occ[W.idx(tx, tz)] : 0;
+          const id = o && o !== rec.id && this.live.get(o)?.rec.item !== 'torii' ? o : 0;
+          ids.push(id);
+          return edgeAt(tx, tz, out, id);
+        });
+        const site: SideSite = { tiles, party: inner.every((k) => k < 0) && this.isParty(rec, side, ids) };
+        // against another part of this house: built in under it when it outranks this one, else marking where it stands
+        if (inner.some((k) => k >= 0 && parts[k].rank < p.rank)) site.join = 'wing';
+        else if (inner.some((k) => k >= 0)) site.wing = inner.map((k) => (k >= 0 ? parts[k].h : 0));
+        return site;
+      }) as HouseSite['sides'],
+    }));
+  }
+
+  /** A left or right side wholly against one townhouse whose frontage runs the same way: the two build to the line between them. */
+  private isParty(r: Pick<Rec, 'item' | 'rot'>, d: Dir, ids: number[]) {
+    const n = ids[0] ? this.live.get(ids[0])?.rec : undefined;
+    return d % 2 === 1 && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
+  }
   get count() { return this.live.size; }
   /** The model standing for a placed object. */
   modelOf(id: number) { return this.live.get(id)?.model; }
   has(id: number) { return this.live.has(id); }
   get(id: number) { return this.live.get(id)?.rec; }
+  /** The grid object standing on tile (tx, tz), if any. */
+  at(tx: number, tz: number) { const id = this.occ[this.world.idx(tx, tz)]; return id ? this.live.get(id)?.rec : undefined; }
   occupied(tx: number, tz: number) { return this.occ[this.world.idx(tx, tz)] !== 0; }
   /** A torii occupies its footprint but lets paths and water pass underneath. */
   blocksLand(tx: number, tz: number) {
@@ -202,32 +291,53 @@ export class Objects {
   rec(item: ItemId, x: number, z: number, rot = 0, seed = newSeed()): Rec { return { id: this.nextId++, item, x, z, rot, seed }; }
 
   // ---------- grid geometry ----------
-  static dims(item: ItemId, rot: number): [number, number] {
-    const g = ITEMS[item].grid ?? [1, 1];
+  // (`size`: the record's size, for an item whose footprint the player sets: a house's blocks)
+  static dims(item: ItemId, rot: number, size?: Size): [number, number] {
+    const def = ITEMS[item], g: [number, number] = def.sized ? (({ W, D }) => [W, D] as [number, number])(bounds(blocksOf(size ?? {}))) : def.grid ?? [1, 1];
     return rot % 2 ? [g[1], g[0]] : [g[0], g[1]];
   }
   /** Centre of a grid item whose footprint is centred on tile (tx, tz). */
-  static snap(item: ItemId, tx: number, tz: number, rot: number): [number, number] {
-    const [w, d] = Objects.dims(item, rot), ax = tx - Math.floor((w - 1) / 2), az = tz - Math.floor((d - 1) / 2);
+  static snap(item: ItemId, tx: number, tz: number, rot: number, size?: Size): [number, number] {
+    const [w, d] = Objects.dims(item, rot, size), ax = tx - Math.floor((w - 1) / 2), az = tz - Math.floor((d - 1) / 2);
     return [ax - HALF + w / 2, az - HALF + d / 2];
   }
   /** Tiles covered by a grid item centred at (x, z). */
-  static footprint(item: ItemId, x: number, z: number, rot: number) {
+  static footprint(item: ItemId, x: number, z: number, rot: number, size?: Size) {
+    if (ITEMS[item].sized) return Objects.houseTiles(x, z, rot, size ?? {}).map(([tx, tz]) => [tx, tz] as [number, number]);
     const [w, d] = Objects.dims(item, rot), ax = Math.round(x + HALF - w / 2), az = Math.round(z + HALF - d / 2);
     const tiles: [number, number][] = [];
     for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) tiles.push([ax + i, az + j]);
     return tiles;
   }
 
+  /** The lowest and highest hill points under a footprint (its bounding box: a building needs it all flat). */
+  static hills(W: World, tiles: [number, number][]) {
+    const xs = tiles.map(([x]) => x), zs = tiles.map(([, z]) => z);
+    return W.hillRange(Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs));
+  }
+  /**
+   * A house's tiles in the world, each with the local tile (i along its frontage, j toward its front) of its
+   * blocks' union it is: the union's middle at (x, z), turned `rot`.
+   */
+  static houseTiles(x: number, z: number, rot: number, size: Size) {
+    const bs = blocksOf(size), { W: w, D: d } = bounds(bs), g = grid(bs), { along, out } = sideAxes(rot, 0), tiles: [number, number, number, number][] = [];
+    for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) {
+      if (!g.at(i, j)) continue;
+      const lx = -w / 2 + i + 0.5, lz = -d / 2 + j + 0.5;
+      tiles.push([Math.floor(x + along[0] * lx + out[0] * lz + HALF), Math.floor(z + along[1] * lx + out[1] * lz + HALF), i, j]);
+    }
+    return tiles;
+  }
+
   /** Snap a free centre position to the nearest valid grid-aligned centre for this item. */
-  static snapCenter(item: ItemId, x: number, z: number, rot: number): [number, number] {
-    const [w, d] = Objects.dims(item, rot), ax = Math.round(x + HALF - w / 2), az = Math.round(z + HALF - d / 2);
+  static snapCenter(item: ItemId, x: number, z: number, rot: number, size?: Size): [number, number] {
+    const [w, d] = Objects.dims(item, rot, size), ax = Math.round(x + HALF - w / 2), az = Math.round(z + HALF - d / 2);
     return [ax - HALF + w / 2, az - HALF + d / 2];
   }
 
   /** The tile just past each cell on the model's front edge after rotation. */
-  static frontWaterTiles(item: ItemId, x: number, z: number, rot: number): [number, number][] {
-    const fp = Objects.footprint(item, x, z, rot);
+  static frontWaterTiles(item: ItemId, x: number, z: number, rot: number, size?: Size): [number, number][] {
+    const fp = Objects.footprint(item, x, z, rot, size);
     const fx = rot % 4 === 1 ? 1 : rot % 4 === 3 ? -1 : 0;
     const fz = rot % 4 === 0 ? 1 : rot % 4 === 2 ? -1 : 0;
     const edge = Math.max(...fp.map(([tx, tz]) => tx * fx + tz * fz));
@@ -235,18 +345,18 @@ export class Objects {
   }
 
   // ---------- rules ----------
-  /** Can `item` go at (x, z)? `ignore` is an object being moved (it doesn't block itself). */
-  check(item: ItemId, x: number, z: number, rot: number, ignore = 0): Check {
+  /** Can `item` go at (x, z)? `ignore` is an object being moved (it doesn't block itself); `s` its size (see dims). */
+  check(item: ItemId, x: number, z: number, rot: number, ignore = 0, size?: Size): Check {
     const def = ITEMS[item], W = this.world, no = { ok: false, clears: [] };
     if (def.grid) {
-      const tiles = Objects.footprint(item, x, z, rot), [t0x, t0z] = tiles[0];
+      const tiles = Objects.footprint(item, x, z, rot, size), [t0x, t0z] = tiles[0];
       if (!W.inBounds(t0x, t0z)) return no;
       const lv = W.level(t0x, t0z);
       for (const [tx, tz] of tiles) {
         if (!W.hasLand(tx, tz) || W.level(tx, tz) !== lv || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
       if (def.shore) {
-        const front = Objects.frontWaterTiles(item, x, z, rot);
+        const front = Objects.frontWaterTiles(item, x, z, rot, size);
         if (def.shore === 'landing' && !front.every(([tx, tz]) => W.isWater(tx, tz))) return no;
         if (def.shore === 'wheel') {
           // Local +X is the wheel side. After turning, it is (fz, -fx).
@@ -257,10 +367,10 @@ export class Objects {
         }
       }
       // buildings need (nearly) flat ground: the Flatten brush makes room for them on a hill
-      const [ex, ez] = tiles[tiles.length - 1], [lo, hi] = W.hillRange(t0x, t0z, ex, ez);
+      const [lo, hi] = Objects.hills(W, tiles);
       if (hi - lo > FLAT_ENOUGH) return no;
       // Buildings sweep away the foliage in their way (it comes back on undo).
-      const [w, d] = Objects.dims(item, rot), clears: Rec[] = [];
+      const [w, d] = Objects.dims(item, rot, size), clears: Rec[] = [];
       for (const { rec } of this.live.values()) {
         const r = ITEMS[rec.item];
         if (r.grid || rec.id === ignore) continue;
@@ -271,12 +381,12 @@ export class Objects {
     // scatter
     const [tx, tz] = W.tileAt(x, z);
     if (!W.hasLand(tx, tz)) return no;
-    const s = W.surface(tx, tz);
+    const surf = W.surface(tx, tz);
     const wet = W.wetAt(x, z);
     if (def.habitat === 'water') {
       if (!W.isWater(tx, tz) || wet < 0.6 || !Number.isFinite(W.waterAt(x, z))) return no;
     } else {
-      if (W.isWater(tx, tz) || wet > 0.3 || (def.grass && s !== Surface.Grass)) return no;
+      if (W.isWater(tx, tz) || wet > 0.3 || (def.grass && surf !== Surface.Grass)) return no;
       if (def.habitat === 'shore' && ![[0.7, 0], [-0.7, 0], [0, 0.7], [0, -0.7]].some(([dx, dz]) => W.wetAt(x + dx, z + dz) > 0.35)) return no;
     }
     if (W.hasFence(tx, tz) && item !== 'flowers' && item !== 'tallGrass') return no; // only small plants grow between rails
@@ -312,21 +422,21 @@ export class Objects {
 
   // ---------- models ----------
   /** Build the model for a record, positioned in the world (also used for the placement ghost). */
-  build(rec: Rec, site = ITEMS[rec.item].adapts ? this.siteFor(rec) : undefined): Model {
-    const m = ITEMS[rec.item].build(makeRng(rec.seed), site, { h: rec.h, s: rec.s });
+  build(rec: Rec, site = ITEMS[rec.item].adapts ? this.siteOf(rec) : undefined): Model {
+    const m = ITEMS[rec.item].build(makeRng(rec.seed), site, { h: rec.h, s: rec.s, b: rec.b, seed: rec.seed });
     this.place(m.root, rec);
     m.recolor(this.season);
     return m;
   }
 
   /** Put a model's root where a record says (ground height, rotation). */
-  place(root: THREE.Object3D, rec: Pick<Rec, 'item' | 'x' | 'z' | 'rot'>) {
+  place(root: THREE.Object3D, rec: Pick<Rec, 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'>) {
     const def = ITEMS[rec.item];
     let y: number;
     if (def.grid) {
       // on its plateau, at the lowest hill point of the footprint (so it never floats)
-      const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot), [tx, tz] = fp[0], [ex, ez] = fp[fp.length - 1];
-      y = this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) + this.world.hillRange(tx, tz, ex, ez)[0] : 0;
+      const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), [tx, tz] = fp[0];
+      y = this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) + Objects.hills(this.world, fp)[0] : 0;
       if (rec.item === 'torii' && fp.some(([x, z]) => this.world.isWater(x, z))) {
         // The threshold follows the uncarved bank; the footings extend into the stream.
         y = this.world.landAt(rec.x, rec.z);
@@ -342,7 +452,7 @@ export class Objects {
 
   add(rec: Rec) {
     if (this.live.has(rec.id)) return;
-    const def = ITEMS[rec.item], site = def.adapts ? this.siteFor(rec) : undefined;
+    const def = ITEMS[rec.item], site = def.adapts ? this.siteOf(rec) : undefined;
     const model = this.build(rec, site), holder = new THREE.Group();
     holder.userData.id = rec.id;
     holder.add(model.root);
@@ -350,11 +460,14 @@ export class Objects {
     if (blobs) { blobs.position.set(rec.x, 0, rec.z); holder.add(blobs); }
     holder.visible = !this.hidden.has(rec.id);
     this.group.add(holder);
-    this.live.set(rec.id, { rec, model, holder, blobs, site: siteKey(site) });
+    this.live.set(rec.id, { rec, model, holder, blobs, site: keyOf(site) });
     this.nextId = Math.max(this.nextId, rec.id + 1);
-    if (def.canopy || def.grid) this.touch(rec.x, rec.z, ROOM_MAX + 2.5, rec.id);
+    // (a house looks as far as its own size reaches, and more)
+    const far = (r: Rec) => Math.max(ROOM_MAX + 2.5, ...Objects.dims(r.item, 0, r).map((v) => v / 2 + 3));
+    if (def.canopy || def.grid) this.touch(rec.x, rec.z, far(rec), rec.id);
+    else this.touchHouses(rec.x, rec.z);
     if (ITEMS[rec.item].grid) {
-      for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot)) {
+      for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec)) {
         this.occ[this.world.idx(tx, tz)] = rec.id;
         if (rec.item !== 'torii') this.world.pinned[this.world.idx(tx, tz)] = 1;
       }
@@ -370,9 +483,10 @@ export class Objects {
     l.blobs?.geometry.dispose();
     this.live.delete(id);
     this.regrow.delete(id);
-    if (ITEMS[l.rec.item].canopy || ITEMS[l.rec.item].grid) this.touch(l.rec.x, l.rec.z, ROOM_MAX + 2.5);
+    if (ITEMS[l.rec.item].canopy || ITEMS[l.rec.item].grid) this.touch(l.rec.x, l.rec.z, Math.max(ROOM_MAX + 2.5, ...Objects.dims(l.rec.item, 0, l.rec).map((v) => v / 2 + 3)));
+    else this.touchHouses(l.rec.x, l.rec.z);
     if (ITEMS[l.rec.item].grid) {
-      for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot)) {
+      for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot, l.rec)) {
         this.occ[this.world.idx(tx, tz)] = 0;
         if (l.rec.item !== 'torii') this.world.pinned[this.world.idx(tx, tz)] = 0;
       }
@@ -388,6 +502,14 @@ export class Objects {
       this.place(model.root, rec);
       if (blobs) this.placeBlobs(blobs, rec);
       if (ITEMS[rec.item].adapts) this.regrow.add(rec.id);
+    }
+  }
+
+  /** Only the surface changed in `area` ([x0, z0, x1, z1], world units: a path laid or lifted): what suits its place looks again. */
+  reconsider(area: readonly [number, number, number, number]) {
+    for (const { rec } of this.live.values()) {
+      if (!ITEMS[rec.item].adapts || rec.x < area[0] - BLOB_REACH || rec.x > area[2] + BLOB_REACH || rec.z < area[1] - BLOB_REACH || rec.z > area[3] + BLOB_REACH) continue;
+      this.regrow.add(rec.id);
     }
   }
 
@@ -409,8 +531,8 @@ export class Objects {
   rebuild(match: (item: Rec['item']) => boolean) {
     for (const l of this.live.values()) {
       if (!match(l.rec.item)) continue;
-      const site = ITEMS[l.rec.item].adapts ? this.siteFor(l.rec) : undefined;
-      this.swapModel(l, this.build(l.rec, site), siteKey(site));
+      const site = ITEMS[l.rec.item].adapts ? this.siteOf(l.rec) : undefined;
+      this.swapModel(l, this.build(l.rec, site), keyOf(site));
     }
   }
 
