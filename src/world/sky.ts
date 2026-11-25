@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Look } from '../render/post';
+import { DAY_LIGHTING, NIGHT_LIGHTING, type LightingStyle } from '../render/lighting';
 
 /** Real seconds per in-game hour at 1× (one day = 24 real minutes). */
 const HOUR_SECONDS = 60;
@@ -20,62 +21,85 @@ export class Clock {
   }
 
   get label() {
-    const h = Math.floor(this.hour), m = Math.floor((this.hour - h) * 60);
+    // Decimal slider hours such as 18.2 can otherwise truncate 11.999999 minutes to 11.
+    const minute = Math.floor(this.hour * 60 + 1e-7) % (24 * 60);
+    const h = Math.floor(minute / 60), m = minute % 60;
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   }
 }
 
-/** One moment of the day's light. `null` fields use the tuned (daytime) look. */
-interface Key {
-  h: number;
-  /** Multiplies every lit surface (how dark and blue the night is). */
-  tint: [number, number, number];
-  shadowColor: string | null; highlightColor: string | null; highlightBoost: number | null;
-  sunIntensity: number | null; ambient: number | null; shafts: number | null; background: string | null;
-  /** 0 = full day, 1 = full night: windows, lamps and fireflies follow it. */
-  night: number;
-}
-const DAY: Omit<Key, 'h'> = { tint: [1, 1, 1], shadowColor: null, highlightColor: null, highlightBoost: null, sunIntensity: null, ambient: null, shafts: null, background: null, night: 0 };
-const NIGHT: Omit<Key, 'h'> = { tint: [0.34, 0.4, 0.66], shadowColor: '#6d7bb5', highlightColor: '#c9d6ff', highlightBoost: 1.1, sunIntensity: 0.9, ambient: 0.35, shafts: 0, background: '#06080e', night: 1 };
-const DAWN: Omit<Key, 'h'> = { tint: [0.96, 0.88, 0.9], shadowColor: '#9c95cf', highlightColor: '#ffe0c0', highlightBoost: 1.2, sunIntensity: 1.0, ambient: 0.42, shafts: 0.45, background: '#1a1a24', night: 0.3 };
-const DUSK: Omit<Key, 'h'> = { tint: [1.03, 0.9, 0.76], shadowColor: '#9c95c8', highlightColor: '#ffd08f', highlightBoost: 1.32, sunIntensity: 1.45, ambient: 0.34, shafts: 0.5, background: '#1e1716', night: 0.55 };
-const KEYS: Key[] = [
-  { h: 0, ...NIGHT }, { h: 4.6, ...NIGHT }, { h: 6.2, ...DAWN }, { h: 8, ...DAY },
-  { h: 16.4, ...DAY }, { h: 18.2, ...DUSK }, { h: 19.8, ...NIGHT }, { h: 24, ...NIGHT },
+/** Clock anchors preserve the familiar dawn/dusk timing and the approved afternoon and night looks. */
+const KEYS: { hour: number; night: number; highlight?: string; shadow?: string }[] = [
+  { hour: 0, night: 1 }, { hour: 4.6, night: 1 },
+  { hour: 6.2, night: 0.3, highlight: '#ffe0c0', shadow: '#9c95cf' },
+  { hour: 8, night: 0 }, { hour: DAY_LIGHTING.referenceHour, night: 0 },
+  { hour: 18.2, night: 0.55, highlight: '#ffd08f', shadow: '#9c95c8' },
+  { hour: 19.8, night: 1 }, { hour: 24, night: 1 },
 ];
+export interface Sky extends Omit<LightingStyle, 'referenceHour'> { night: number }
 
+/** Reusable frame state. Neither sampling nor the renderer mutates the authored endpoints. */
+export function createSky(): Sky {
+  return {
+    look: { ...DAY_LIGHTING.look }, tint: [...DAY_LIGHTING.tint], night: 0,
+    skyColor: [...DAY_LIGHTING.skyColor], groundColor: [...DAY_LIGHTING.groundColor], fogColor: [...DAY_LIGHTING.fogColor],
+    groundHaze: DAY_LIGHTING.groundHaze, leaf: DAY_LIGHTING.leaf,
+    lampGain: DAY_LIGHTING.lampGain, lampShape: DAY_LIGHTING.lampShape, lampColor: [...DAY_LIGHTING.lampColor],
+    bloom: 0,
+  };
+}
+const smooth = (t: number) => t * t * (3 - 2 * t);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const ca = new THREE.Color(), cb = new THREE.Color();
 const mixHex = (a: string, b: string, t: number) => '#' + ca.set(a).lerp(cb.set(b), t).getHexString();
-const smooth = (t: number) => t * t * (3 - 2 * t);
+const LOOK_KEYS = Object.keys(DAY_LIGHTING.look) as (keyof Look)[];
+const NUMBERS = ['groundHaze', 'leaf', 'lampGain', 'lampShape', 'bloom'] as const;
+const COLOURS = ['tint', 'skyColor', 'groundColor', 'fogColor', 'lampColor'] as const;
+const progress = (h: number) => THREE.MathUtils.clamp((h - 6) / 12, 0, 1);
+const DAY_PROGRESS = progress(DAY_LIGHTING.referenceHour);
+const MOON_PROGRESS = progress((NIGHT_LIGHTING.referenceHour + 12) % 24);
 
-export interface Sky { look: Look; tint: THREE.Vector3; night: number }
-
-/**
- * The look at a time of day: the tuned look is the daytime light; dawn, dusk and night blend in
- * around it. The sun rises in the east-ish, peaks at the tuned elevation at noon and sets; at night
- * a dimmer, bluer moon takes the same path twelve hours later.
- */
-export function skyAt(base: Look, hour: number, out: Sky): Sky {
+/** Sample a continuous day/night cycle, then apply weather. All effects follow the same clock blend. */
+export function skyAt(base: Look, hour: number, out: Sky, overcast = 0): Sky {
+  const h = Number.isFinite(hour) ? ((hour % 24) + 24) % 24 : 9;
   let i = 0;
-  while (i < KEYS.length - 2 && hour >= KEYS[i + 1].h) i++;
-  const a = KEYS[i], b = KEYS[i + 1], t = smooth(Math.min(1, Math.max(0, (hour - a.h) / (b.h - a.h))));
-  const num = (k: 'sunIntensity' | 'ambient' | 'shafts' | 'highlightBoost') => (a[k] ?? base[k]) + ((b[k] ?? base[k]) - (a[k] ?? base[k])) * t;
-  const col = (k: 'shadowColor' | 'highlightColor' | 'background') => mixHex(a[k] ?? base[k], b[k] ?? base[k], t);
+  while (i < KEYS.length - 2 && h >= KEYS[i + 1].hour) i++;
+  const a = KEYS[i], b = KEYS[i + 1];
+  const t = smooth((h - a.hour) / (b.hour - a.hour));
+  const night = out.night = lerp(a.night, b.night, t);
+  const look = out.look, moon = NIGHT_LIGHTING.look;
+  for (const key of LOOK_KEYS) {
+    const dayValue = base[key], nightValue = moon[key];
+    // Flags such as shadows and palette lock stay under the developer panel's control at every hour.
+    (look as unknown as Record<string, unknown>)[key] = typeof dayValue === 'number' && typeof nightValue === 'number'
+      ? lerp(dayValue, nightValue, night)
+      : typeof dayValue === 'string' && typeof nightValue === 'string' ? mixHex(dayValue, nightValue, night) : dayValue;
+  }
+  const twilight = (key: 'highlightColor' | 'shadowColor', anchor: 'highlight' | 'shadow') =>
+    mixHex(a[anchor] ?? mixHex(base[key], moon[key], a.night), b[anchor] ?? mixHex(base[key], moon[key], b.night), t);
+  look.highlightColor = twilight('highlightColor', 'highlight');
+  look.shadowColor = twilight('shadowColor', 'shadow');
 
-  const look = out.look;
-  Object.assign(look, base);
-  look.sunIntensity = num('sunIntensity'); look.ambient = num('ambient'); look.shafts = num('shafts'); look.highlightBoost = num('highlightBoost');
-  look.shadowColor = col('shadowColor'); look.highlightColor = col('highlightColor'); look.background = col('background');
+  // Match both approved light directions at their reference hours; noon has shorter shadows.
+  // Blend the moving sun and moon through twilight rather than switching at a hard time boundary.
+  const sunK = progress(h), moonK = progress((h + 12) % 24);
+  const sunElevation = Math.max(17, base.sunElevation * Math.sin(Math.PI * sunK) / Math.sin(Math.PI * DAY_PROGRESS));
+  const moonElevation = Math.max(17, moon.sunElevation * Math.sin(Math.PI * moonK) / Math.sin(Math.PI * MOON_PROGRESS));
+  look.sunElevation = Math.min(89, lerp(sunElevation, moonElevation, night));
+  const sunAzimuth = base.sunAzimuth + (sunK - DAY_PROGRESS) * 100;
+  const moonAzimuth = moon.sunAzimuth + (moonK - MOON_PROGRESS) * 100;
+  const turn = ((moonAzimuth - sunAzimuth + 540) % 360) - 180;
+  look.sunAzimuth = ((sunAzimuth + turn * night) % 360 + 360) % 360;
 
-  // the sun by day, the moon by night (same arc, half a day later)
-  const isSun = hour >= 5.3 && hour < 19.3, h = isSun ? hour : (hour + 12) % 24;
-  const k = (Math.min(18, Math.max(6, h)) - 6) / 12, peak = isSun ? base.sunElevation : Math.min(50, base.sunElevation);
-  // kept fairly high and swinging only ±50° around the tuned azimuth, so the faces the camera sees
-  // stay lit at dawn and dusk instead of dropping into shadow
-  look.sunElevation = Math.max(17, peak * Math.sin(Math.PI * k));
-  look.sunAzimuth = base.sunAzimuth + (k - 0.5) * 100;
+  for (const key of NUMBERS) out[key] = lerp(DAY_LIGHTING[key], NIGHT_LIGHTING[key], night);
+  for (const key of COLOURS) for (let c = 0; c < 3; c++) out[key][c] = lerp(DAY_LIGHTING[key][c], NIGHT_LIGHTING[key][c], night);
 
-  out.tint.set(a.tint[0] + (b.tint[0] - a.tint[0]) * t, a.tint[1] + (b.tint[1] - a.tint[1]) * t, a.tint[2] + (b.tint[2] - a.tint[2]) * t);
-  out.night = a.night + (b.night - a.night) * t;
+  const oc = THREE.MathUtils.clamp(overcast, 0, 1);
+  look.sunIntensity *= 1 - 0.55 * oc; look.ambient += 0.22 * oc;
+  look.shafts *= 1 - oc; look.clouds *= 1 - oc;
+  look.highlightBoost = 1 + (look.highlightBoost - 1) * (1 - oc);
+  look.saturation *= 1 - 0.14 * oc;
+  out.tint[0] *= 1 - 0.16 * oc; out.tint[1] *= 1 - 0.12 * oc; out.tint[2] *= 1 - 0.05 * oc;
+  out.leaf *= 1 - oc;
   return out;
 }

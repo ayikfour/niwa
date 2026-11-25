@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
-import { makeRng, PPU, U, srgb } from './render/shared';
+import { makeRng, PPU, U } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
 import type { Tuning } from './ui/lookPanel';
@@ -28,7 +28,7 @@ import { RAINBOW, Water } from './world/water';
 import { Grass } from './world/grass';
 import { Ecology, canopiesOf, type Canopy } from './world/ecology';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
-import { Clock, skyAt, type Sky } from './world/sky';
+import { Clock, createSky, skyAt } from './world/sky';
 import { Ambient } from './world/ambient';
 import { SnowMap } from './world/snowMap';
 import { Weather, type WeatherKind } from './world/weather';
@@ -41,6 +41,7 @@ import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
 import { DIRS, dirIndex, HALF, HN, K, N, Surface, World } from './world/world';
 import { sideAxes } from './objects/house/site';
+import { NIGHT_BLOOM } from './render/lighting';
 
 // ---------- renderer ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -547,7 +548,7 @@ if (saved?.meta.weather) {
 }
 /** How wet the ground is: soaks in while it rains, dries slowly after. */
 let wet = weather.rain;
-const OVERCAST_TINT = new THREE.Vector3(0.84, 0.88, 0.95), oneV = new THREE.Vector3(1, 1, 1), tmpV = new THREE.Vector3();
+const tmpV = new THREE.Vector3();
 function setWeather(k: WeatherKind) { weather.set(k); clockPanel.setWeather(k); scheduleSave(); }
 
 const clock = new Clock();
@@ -585,10 +586,9 @@ clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_O
 clockPanel.setSeason(season); clockPanel.setLetChange(letChange); hud.setInfo(SEASONS[season].label);
 applySeason(cur); // the starting (possibly saved) season, everywhere
 
-const sky: Sky = { look: { ...DEFAULT_LOOK }, tint: new THREE.Vector3(), night: 0 };
+const sky = createSky();
 const DAY_CHOCHIN = new THREE.Color('#b5352b'), NIGHT_CHOCHIN = new THREE.Color('#ff8a4c');
 const DAY_SHOJI = new THREE.Color('#ddd6c2'), DAY_GLASS = new THREE.Color('#9fb4ba'), DAY_PAPER = new THREE.Color('#e6d8b8'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
-const FOG_DAY = srgb('#aab9c6'), FOG_NIGHT = srgb('#455269');
 
 // ---------- nature, world & building tuning ----------
 const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', 'lantern', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || ITEMS[id as keyof typeof ITEMS].category === 'House')]);
@@ -616,19 +616,24 @@ if (import.meta.env.DEV) {
 }
 /** Light the scene for the current time of day. */
 function updateSky(dt: number) {
-  skyAt(base, clock.hour, sky);
-  // rain and snowfall: an overcast sky (dimmer, softer, cooler, no light shafts)
+  skyAt(base, clock.hour, sky, weather.overcast);
   const oc = weather.overcast, L = sky.look;
-  if (oc > 0) {
-    L.sunIntensity *= 1 - 0.55 * oc; L.ambient += 0.22 * oc; L.shafts *= 1 - oc; L.clouds *= 1 - oc;
-    L.highlightBoost = 1 + (L.highlightBoost - 1) * (1 - oc); L.saturation *= 1 - 0.14 * oc;
-    sky.tint.multiply(tmpV.copy(oneV).lerp(OVERCAST_TINT, oc));
-  }
   applyLook(L, sun, hemi, post.mat, center);
-  post.mat.uniforms.uFogColor.value.copy(FOG_DAY).lerp(FOG_NIGHT, sky.night);
+  hemi.color.setRGB(...sky.skyColor);
+  hemi.groundColor.setRGB(...sky.groundColor);
+  post.mat.uniforms.uFogColor.value.set(...sky.fogColor);
+  post.mat.uniforms.uGardenMist.value = sky.groundHaze;
+  post.mat.uniforms.uBloomStrength.value = sky.bloom;
+  post.mat.uniforms.uBloomRadius.value = NIGHT_BLOOM.radius;
+  post.mat.uniforms.uBloomThreshold.value = NIGHT_BLOOM.threshold;
+  post.mat.uniforms.uBloomWarmOnly.value = NIGHT_BLOOM.warmOnly;
+  U.uLeafLight.value = sky.leaf;
+  U.uLampGain.value = sky.lampGain;
+  U.uLampShape.value = sky.lampShape;
+  U.uLampColor.value.set(...sky.lampColor);
   wet = Math.max(0, Math.min(weather.rain, wet + (weather.rain > 0.3 ? dt / 8 : 0)), wet - dt / 40);
   U.uWet.value = wet; U.uRipples.value += weather.rain * 0.22; U.uSway.value = weather.wind;
-  U.uTint.value.copy(sky.tint); U.uNight.value = sky.night;
+  U.uTint.value.set(...sky.tint); U.uNight.value = sky.night;
   const lit = THREE.MathUtils.smoothstep(sky.night, 0.2, 0.75);
   glassMat.color.copy(DAY_GLASS).lerp(NIGHT_GLASS, lit);
   lanternPaper.color.copy(DAY_PAPER).lerp(NIGHT_GLASS, lit);
@@ -658,7 +663,7 @@ const SKY_CLEAR = new THREE.Vector3(0.62, 0.78, 0.86), SKY_GREY = new THREE.Vect
 const keys = new Set<string>();
 addEventListener('keydown', (e) => {
   const el = e.target as HTMLElement;
-  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable) return;
+  if (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || el.isContentEditable) return;
   const k = e.key.toLowerCase();
   if (k === 'escape') {
     // close the controls card, then (with nothing to cancel) the build menu
