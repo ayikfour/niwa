@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "audit:houses": "esbuild scripts/audit-houses.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-houses.mjs && node node_modules/.cache/audit-houses.mjs"
+    "audit:houses": "esbuild scripts/audit-houses.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-houses.mjs && node node_modules/.cache/audit-houses.mjs",
+    "audit:ornaments": "esbuild scripts/audit-ornaments.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-ornaments.mjs && node node_modules/.cache/audit-ornaments.mjs",
+    "audit:house-terrain": "esbuild scripts/audit-house-terrain.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-house-terrain.mjs && node node_modules/.cache/audit-house-terrain.mjs",
+    "audit:house-massing": "esbuild scripts/audit-house-massing.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-house-massing.mjs && node node_modules/.cache/audit-house-massing.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.160.0",

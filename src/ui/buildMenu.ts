@@ -139,7 +139,7 @@ export function createBuildMenu(h: BuildHandlers) {
       const item = selectedItem ? ITEMS[selectedItem] : null;
       // a grown tree has handles for its height and spread (and, being round, doesn't turn)
       if (tool === null && selected && item?.adapts && !item.sized) text = `${selected} · Drag: move · Handles: height and spread · Delete: remove · Esc: deselect`;
-      else if (tool === null && selected && item?.sized) text = `${selected} · Drag: move · R: rotate · Handles: storeys, frontage and depth (on the block clicked) · Put a house over it: they join · Delete: remove · Esc: deselect`;
+      else if (tool === null && selected && item?.sized) text = `${selected} · Drag: move · R: rotate · Handles: storeys, frontage and depth · Delete: remove · Esc: deselect`;
       else if (tool === null && selected) text = `${selected} · Drag: move${item && !item.rotates ? '' : ' · R: rotate'} · Delete: remove · Esc: deselect`;
       else if (tool === 'delete') text = `Delete (brush ${brush + 1}/4) · Click or drag to erase · [ ]: brush size · Esc: done`;
       else if (tool && !(tool in ITEMS)) {

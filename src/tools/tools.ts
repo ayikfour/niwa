@@ -10,7 +10,7 @@ import { GridStroke } from './gridStroke';
 import { newSeed, Objects, type Rec } from '../world/objects';
 import { TreeGizmo } from './treeGizmo';
 import { HouseGizmo } from './houseGizmo';
-import { blockAt, mergeInto } from './houseShape';
+import { blockAt } from './houseShape';
 import { houseSiteKey } from '../objects/house/site';
 import type { Season } from '../world/seasons';
 import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
@@ -240,9 +240,6 @@ export class Tools {
     const def = ITEMS[t];
     if (def.grid) {
       const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot), spot: Spot = { item: t, x, z, rot: this.rot };
-      // a house put down over another joins it: shown as the one house they make
-      const into = this.mergeTarget(spot);
-      if (into) { const m = mergeInto(into, spot); this.preview(m, into.seed, into.id); this.showTip('Joins this house'); return; }
       this.showTip('');
       this.preview(spot, this.seed);
       return;
@@ -512,20 +509,6 @@ export class Tools {
     this.onChange?.();
   }
 
-  /** The one house a house about to be put down at `s` would land on (and so join), if it lands on just one. */
-  private mergeTarget(s: Spot): Rec | null {
-    if (!ITEMS[s.item].sized) return null;
-    const ids = new Set<number>();
-    for (const [tx, tz] of Objects.footprint(s.item, s.x, s.z, s.rot, s)) {
-      if (!this.world.inBounds(tx, tz)) continue;
-      const r = this.objects.at(tx, tz);
-      if (r) ids.add(r.id);
-    }
-    if (ids.size !== 1) return null;
-    const r = this.objects.get([...ids][0]);
-    return r && r.item === s.item ? r : null;
-  }
-
   private grabSpot(g: Grab, hit: THREE.Vector3): Spot {
     const item = g.rec.item;
     let x = hit.x + g.offX, z = hit.z + g.offZ;
@@ -674,7 +657,7 @@ export class Tools {
   }
 
   /** After undo/redo the selected record may be gone or replaced. */
-  private validateSelection() {
+  validateSelection() {
     if (this.selectedBridge && !this.editor.bridgeTiles(...this.selectedBridge, this.selectedBridgeSide).length) { this.selectedBridge = null; this.onChange?.(); }
     if (this.selected && !this.objects.has(this.selected.id)) { this.selected = null; this.onChange?.(); }
     else if (this.selected) this.selected = this.objects.get(this.selected.id) ?? null;
@@ -792,15 +775,6 @@ export class Tools {
     const def = ITEMS[t];
     if (def.grid) {
       const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot);
-      // over a house: the two become one (the older one's seed and way round), one undoable step
-      const into = this.mergeTarget({ item: t, x, z, rot: this.rot });
-      if (into) {
-        const m = mergeInto(into, { item: t, x, z, rot: this.rot }), c = this.objects.check(t, m.x, m.z, m.rot, into.id, m);
-        if (!c.ok) return;
-        this.history.do({ add: [m], remove: [into, ...c.clears] });
-        this.seed = newSeed(); this.showTip('');
-        return;
-      }
       const c = this.objects.check(t, x, z, this.rot);
       if (!c.ok) return;
       this.history.do({ add: [this.objects.rec(t, x, z, this.rot, this.seed)], remove: c.clears });
@@ -927,7 +901,7 @@ export class Tools {
    */
   private showGhost(r: Spot | null, seed = this.seed, ok = true, ignore = 0) {
     // a house is shown as it would be built there (its door to the path, its party walls; a new one ranks as the newest)
-    const site = r && ITEMS[r.item].sized ? this.objects.houseSitesFor({ id: ignore || Number.MAX_SAFE_INTEGER, item: r.item, x: r.x, z: r.z, rot: r.rot, s: r.s, h: r.h, b: r.b }) : undefined;
+    const site = r && ITEMS[r.item].sized ? this.objects.houseSitesFor({ id: ignore || Number.MAX_SAFE_INTEGER, item: r.item, x: r.x, z: r.z, rot: r.rot, s: r.s, h: r.h, b: r.b, seed }) : undefined;
     const key = r ? `${r.item}:${seed}:${ITEMS[r.item].rotates ? r.rot : 0}:${r.h ?? ''}:${r.s ?? ''}:${r.b?.join(',') ?? ''}:${site ? site.map(houseSiteKey).join('/') : ''}` : '';
     if (this.ghost && this.ghost.key !== key) {
       this.scene.remove(this.ghost.model.root);

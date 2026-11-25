@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { colMat } from '../../render/textures';
 import type { Rng } from '../build';
+import { makeRng } from '../../render/shared';
 import { box, shojiPaper, STONE, STONE_D, type Mats } from './houseMesh';
-import type { Prop } from './props';
+import { PROP_SCALE, type Prop } from './props';
 
 /** Draws the things about a townhouse (chosen in props.ts). */
 
@@ -14,12 +15,14 @@ const LEAF = colMat('#4f6b3a'), LEAF_L = colMat('#6c8a46'), BUCKET = colMat('#b8
 const LOG_END = colMat('#c49a68'), LOG = colMat('#6b4f36'), BARREL = colMat('#7a5a3e'), HOOP = colMat('#2e2a26');
 const BLOOMS = ['#e889a8', '#d84a4a', '#f0d25a', '#f2eee4', '#9b7fd0'].map((c) => colMat(c));
 const CLOTH = ['#f2eee4', '#3e5f8a', '#e2a7b5', '#d9c27a'].map((c) => colMat(c));
+const SOIL = colMat('#49372c'), RED_RIB = colMat('#873328');
 
 /** Draws a prop into its side's group `g` (the frame's origin at the middle of the wall, on the ground); returns its lights (frame space). */
-export function drawProp(g: THREE.Object3D, p: Prop, L: { floor: number; head: number; plate: number }, m: Mats, rng: Rng, frameRoof: number): THREE.Vector3[] {
+export function drawProp(g: THREE.Object3D, p: Prop, L: { floor: number; head: number; plate: number }, m: Mats, frameRoof: number): THREE.Vector3[] {
+  const rng = makeRng(p.seed);
   // the things on the ground are drawn larger than life, and out past the pent roof's shadow: true to size they
   // would be a few dark pixels at the foot of the wall
-  const big = BIG[p.kind];
+  const big = PROP_SCALE[p.kind];
   if (big) {
     const [S, z] = big, s = new THREE.Group();
     s.position.set(p.x, 0, z); s.scale.setScalar(S); g.add(s);
@@ -27,10 +30,6 @@ export function drawProp(g: THREE.Object3D, p: Prop, L: { floor: number; head: n
   }
   return drawSized(g, p, L, m, rng, frameRoof);
 }
-/** Ground things: how much larger than life, and how much further out from the wall. */
-const BIG: Partial<Record<Prop['kind'], [number, number]>> = {
-  bench: [1.35, 0.06], pots: [1.4, 0.1], bicycle: [1, 0.12], buckets: [1.5, 0.08], toro: [1.6, 0], firewood: [1.3, 0], barrel: [1.3, 0],
-};
 
 function drawSized(g: THREE.Object3D, p: Prop, L: { floor: number; head: number; plate: number }, m: Mats, rng: Rng, frameRoof: number): THREE.Vector3[] {
   const lights: THREE.Vector3[] = [], f = L.floor;
@@ -38,13 +37,15 @@ function drawSized(g: THREE.Object3D, p: Prop, L: { floor: number; head: number;
     case 'chochin': {
       // a round paper lantern on a bracket out of the wall, beside the door (two when `w`: either side)
       // (larger than life too, hung out to the pent roof's edge)
-      const paper = p.tone === 'paper' ? shojiPaper : chochinRed, y = L.head - 0.1, z = 0.3;
+      const paper = p.tone === 'paper' ? shojiPaper : chochinRed, y = L.head - 0.1, z = p.z ?? 0.3;
       for (const x of p.w ? [p.x, p.x - p.w] : [p.x]) {
         box(g, 0.035, 0.035, z, x, y + 0.27, z / 2, m.timber);
         box(g, 0.015, 0.08, 0.015, x, y + 0.22, z, BLACK);
         box(g, 0.17, 0.06, 0.17, x, y + 0.17, z, BLACK);
         box(g, 0.24, 0.26, 0.24, x, y, z, paper);
         box(g, 0.2, 0.32, 0.2, x, y, z, paper);
+        // Broad ribs read as a paper lantern even at the island's small pixel scale.
+        for (const dy of [-0.12, -0.06, 0.02, 0.1]) box(g, 0.246, 0.012, 0.246, x, y + dy, z, p.tone === 'paper' ? BAMBOO_D : RED_RIB);
         box(g, 0.17, 0.06, 0.17, x, y - 0.18, z, BLACK);
         lights.push(new THREE.Vector3(x, y, z + 0.1));
       }
@@ -52,40 +53,65 @@ function drawSized(g: THREE.Object3D, p: Prop, L: { floor: number; head: number;
     }
     case 'kanban': {
       if (p.n === 0) {
-        // up on the pent roof over the shop: a long board on two posts, its face pale with dark edges
+        // At the pent roof's outer edge, clear of the balcony rails and laundry behind it.
         const y = frameRoof, w = p.w;
-        for (const s of [-1, 1]) box(g, 0.05, 0.3, 0.05, p.x + s * (w / 2 - 0.1), y + 0.15, 0.18, m.timber);
-        box(g, w, 0.3, 0.05, p.x, y + 0.38, 0.2, SIGN);
-        box(g, w - 0.1, 0.2, 0.02, p.x, y + 0.38, 0.23, SIGN_FACE);
-        for (let k = 0; k < 3; k++) box(g, 0.07, 0.12, 0.01, p.x - w / 4 + k * w / 4, y + 0.38, 0.245, SIGN);
+        for (const s of [-1, 1]) box(g, 0.05, 0.3, 0.05, p.x + s * (w / 2 - 0.1), y + 0.15, 0.4, m.timber);
+        box(g, w, 0.3, 0.05, p.x, y + 0.38, 0.42, SIGN);
+        box(g, w - 0.1, 0.2, 0.02, p.x, y + 0.38, 0.45, SIGN_FACE);
+        for (let k = 0; k < 3; k++) box(g, 0.07, 0.12, 0.01, p.x - w / 4 + k * w / 4, y + 0.38, 0.465, SIGN);
+        box(g, w - 0.14, 0.018, 0.012, p.x, y + 0.3, 0.466, SIGN);
       } else {
         // a one-storey shop: a tall board hung by the door
-        box(g, 0.2, 0.62, 0.04, p.x + 0.5, L.head - 0.32, 0.12, SIGN);
-        box(g, 0.13, 0.52, 0.01, p.x + 0.5, L.head - 0.32, 0.145, SIGN_FACE);
-        box(g, 0.03, 0.03, 0.12, p.x + 0.5, L.head + 0.02, 0.06, m.timber);
+        box(g, 0.2, 0.62, 0.04, p.x, L.head - 0.32, 0.12, SIGN);
+        box(g, 0.13, 0.52, 0.01, p.x, L.head - 0.32, 0.145, SIGN_FACE);
+        box(g, 0.03, 0.03, 0.12, p.x, L.head + 0.02, 0.06, m.timber);
+        for (let k = 0; k < 3; k++) {
+          const mark = box(g, 0.065, 0.065, 0.012, p.x, L.head - 0.15 - k * 0.16, 0.156, SIGN);
+          mark.rotation.z = p.seed % 2 ? Math.PI / 4 : 0;
+        }
       }
       break;
     }
     case 'bench': {
       // a fold-down bench (battari shōgi) against the shop front
       box(g, p.w, 0.04, 0.24, p.x, f + 0.22, 0.16, m.deck);
+      box(g, p.w, 0.015, 0.018, p.x, f + 0.246, 0.16, m.timber);
       for (const s of [-1, 1]) box(g, 0.04, f + 0.2, 0.04, p.x + s * (p.w / 2 - 0.06), (f + 0.2) / 2, 0.24, m.timber);
       break;
     }
     case 'pots': {
-      // potted plants in a row on the ground by the wall, some in flower
+      // A small collection: herbs, a clipped bush and flowers, with one household flower colour.
       const n = p.n ?? 3;
       for (let k = 0; k < n; k++) {
-        const x = p.x - p.w / 2 + (k + 0.5) * p.w / n, s = 0.09 + rng() * 0.05, h = 0.12 + rng() * 0.16;
-        box(g, s, s * 0.9, s, x, s * 0.45, 0.14, rng() < 0.3 ? POT_B : POT);
-        box(g, s * 1.3, h, s * 1.3, x, s * 0.9 + h / 2, 0.14, rng() < 0.5 ? LEAF : LEAF_L);
-        if (rng() < 0.6) box(g, s * 0.8, 0.05, s * 0.8, x, s * 0.9 + h + 0.01, 0.14, BLOOMS[Math.floor(rng() * BLOOMS.length)]);
+        const item = makeRng(p.seed ^ Math.imul(k + 1, 0x9e3779b9));
+        const x = p.x - p.w / 2 + (k + 0.5) * p.w / n, s = 0.09 + item() * 0.03, h = 0.12 + item() * 0.16;
+        box(g, s, s * 0.9, s, x, s * 0.45, 0.14, item() < 0.3 ? POT_B : POT);
+        box(g, s * 1.16, 0.025, s * 1.16, x, s * 0.86, 0.14, POT);
+        box(g, s * 0.85, 0.012, s * 0.85, x, s * 0.96, 0.14, SOIL);
+        const base = s * 0.95, form = Math.floor(item() * 3), leaf = item() < 0.5 ? LEAF : LEAF_L;
+        if (form === 0) {
+          box(g, 0.024, h, 0.024, x, base + h / 2, 0.14, LEAF);
+          for (const side of [-1, 1]) for (let j = 0; j < 2; j++) {
+            const sprig = box(g, 0.08, 0.035, 0.06, x + side * 0.035, base + h * (0.35 + j * 0.4), 0.14, leaf);
+            sprig.rotation.z = side * 0.35;
+          }
+        } else if (form === 1) {
+          box(g, s * 1.3, h * 0.65, s * 1.3, x, base + h * 0.4, 0.14, leaf);
+          box(g, s * 0.85, h * 0.45, s, x - 0.015, base + h * 0.8, 0.14, LEAF_L);
+        } else {
+          box(g, 0.025, h, 0.025, x, base + h / 2, 0.14, LEAF);
+          box(g, 0.11, 0.035, 0.065, x, base + h * 0.4, 0.14, leaf);
+          const bloom = BLOOMS[p.seed % BLOOMS.length];
+          box(g, s * 1.15, 0.05, s * 0.7, x, base + h, 0.14, bloom);
+          box(g, s * 0.65, 0.055, s * 1.1, x, base + h, 0.14, bloom);
+          box(g, 0.035, 0.018, 0.035, x, base + h + 0.03, 0.14, BAMBOO);
+        }
       }
       break;
     }
     case 'bicycle': {
       // a bicycle leaning on the wall: two wheels (rings of short bars), a frame in its colour, a basket in front
-      const frame = colMat(p.tone ?? '#2a2d33'), r = 0.17, y = r + 0.01, z = 0.12;
+      const frame = colMat(p.tone ?? '#2a2d33'), r = 0.17, y = r + 0.025, z = 0.12;
       for (const s of [-1, 1]) {
         const cx = p.x + s * 0.27;
         for (let k = 0; k < 10; k++) {
@@ -130,30 +156,39 @@ function drawSized(g: THREE.Object3D, p: Prop, L: { floor: number; head: number;
       break;
     }
     case 'sudare': {
-      // a bamboo blind let down over a window, two thirds of the way
-      const top = L.head - 0.02, h = (L.head - L.floor) * 0.55;
+      // Some rolled up, some half lowered: the seed keeps the chosen height when resized.
+      const top = L.head - 0.02, h = (L.head - L.floor) * [0.22, 0.4, 0.6][p.seed % 3];
       box(g, p.w, h, 0.015, p.x, top - h / 2, 0.06, BAMBOO);
       for (let k = 1; k < 6; k++) box(g, p.w, 0.012, 0.018, p.x, top - h * k / 6, 0.062, BAMBOO_D);
       box(g, p.w + 0.04, 0.03, 0.03, p.x, top, 0.06, BAMBOO_D);
+      box(g, p.w + 0.02, 0.045, 0.05, p.x, top - h, 0.075, BAMBOO_D);
+      for (const side of [-1, 1]) box(g, 0.01, h, 0.012, p.x + side * p.w * 0.3, top - h / 2, 0.08, SIGN);
       break;
     }
     case 'laundry': {
       // a pole along the balcony with washing hung over it
       const y = f + 0.78, n = p.n ?? 3;
       box(g, p.w + 0.1, 0.025, 0.025, p.x, y, 0.3, BAMBOO_D);
+      for (const side of [-1, 1]) box(g, 0.025, 0.3, 0.025, p.x + side * (p.w / 2 - 0.03), y - 0.15, 0.3, BAMBOO_D);
       for (let k = 0; k < n; k++) {
-        const w = 0.16 + rng() * 0.12, x = p.x - p.w / 2 + (k + 0.5) * p.w / n;
-        box(g, w, 0.18 + rng() * 0.1, 0.012, x, y - 0.12, 0.3, CLOTH[Math.floor(rng() * CLOTH.length)]);
+        const item = makeRng(p.seed ^ Math.imul(k + 1, 0x9e3779b9));
+        const w = 0.16 + item() * 0.12, x = p.x - p.w / 2 + (k + 0.5) * p.w / n;
+        const h = 0.18 + item() * 0.1, cloth = k % 3 === 0 && p.tone ? colMat(p.tone) : CLOTH[Math.floor(item() * CLOTH.length)];
+        if (item() < 0.5) {
+          box(g, w * 0.65, h, 0.012, x, y - h / 2 - 0.02, 0.3, cloth);
+          box(g, w, h * 0.35, 0.014, x, y - 0.065, 0.3, cloth);
+        } else box(g, w, h, 0.012, x, y - h / 2 - 0.02, 0.3, cloth);
+        for (const side of [-1, 1]) box(g, 0.018, 0.035, 0.022, x + side * w * 0.23, y - 0.005, 0.3, m.timber);
       }
       break;
     }
     case 'firewood': {
       // split logs stacked against the wall, their ends out
-      const w = Math.min(0.62, p.w), h = 0.42;
+      const w = Math.min(0.62, p.w - 0.06), h = 0.42;
       box(g, w, h, 0.18, p.x, h / 2, 0.1, LOG);
       for (let y = 0.05; y < h; y += 0.08) for (let x = -w / 2 + 0.05; x < w / 2 - 0.02; x += 0.085)
         box(g, 0.065, 0.06, 0.01, p.x + x + (rng() - 0.5) * 0.02, y, 0.195, LOG_END);
-      box(g, w + 0.06, 0.03, 0.22, p.x, h + 0.02, 0.1, m.timber);
+      box(g, w + 0.06, 0.03, 0.22, p.x, h + 0.02, 0.11, m.timber);
       break;
     }
     case 'barrel': {
@@ -161,6 +196,8 @@ function drawSized(g: THREE.Object3D, p: Prop, L: { floor: number; head: number;
       box(g, 0.2, 0.3, 0.2, p.x, 0.15, 0.13, BARREL);
       box(g, 0.24, 0.26, 0.16, p.x, 0.15, 0.13, BARREL);
       for (const y of [0.06, 0.24]) box(g, 0.25, 0.025, 0.25, p.x, y, 0.13, HOOP);
+      box(g, 0.21, 0.025, 0.21, p.x, 0.312, 0.13, LOG_END);
+      for (const dx of [-0.065, 0, 0.065]) box(g, 0.008, 0.25, 0.012, p.x + dx, 0.15, 0.217, LOG);
       break;
     }
     case 'toro': {

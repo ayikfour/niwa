@@ -202,7 +202,7 @@ export class Thumbs {
     const cx = x0 + rw / 2 - HALF, cz = z0 + rd / 2 - HALF;
     let model: THREE.Object3D | null = null;
     if (item) {
-      const m = item.build(makeRng(7));
+      const m = item.build(makeRng(7), undefined, { seed: 7 });
       const exemplar = id === 'ginkgo' || id === 'chrysanthemum' ? SEASONS.autumn
         : id === 'camellia' ? SEASONS.winter : id === 'lotus' ? SEASONS.summer
         : id === 'plum' || id === 'hydrangea' ? SEASONS.spring : season;

@@ -156,6 +156,7 @@ function updateCrowns() {
 updateCrowns();
 ecology.refresh();
 terrain.ecology = ecology; grass.ecology = ecology;
+objects.environmentAt = (x, z) => ecology.sample(x, z);
 // paths lead up to the fronts of buildings, and look damp, dusty or mossy by the ground they cross
 features.thresholds = thresholds; features.ecology = ecology; features.renderer = renderer;
 features.deferPaint = true; // local repaints go over the next frames (see features.update)
@@ -340,6 +341,7 @@ function refreshLand(): boolean {
       // A building pad or fence came or went: the wear around it changes too.
       const area = grow(deco, 2);
       ecology.refresh([area]); terrain.retint([area]);
+      objects.reconsider(worldBox(area));
       grass.rebuild(area); snowDirty = true;
     }
     if (anySurfOnly) surfaceChanged(surfOnly);
@@ -372,7 +374,10 @@ function refreshLand(): boolean {
   // out (and the grass, fireflies there) catch up once the stroke ends (see catchUp).
   const stroking = tools.stroking;
   if (stroking) { for (let i = 0; i < ecoTiles.length; i++) pending.eco[i] ||= ecoTiles[i]; pending.any = true; }
-  else ecology.refresh(ecoAreas);
+  else {
+    ecology.refresh(ecoAreas);
+    for (const area of ecoAreas) objects.reconsider(worldBox(area));
+  }
   terrain.updateHeights(updatedAreas, outlines, pinned);
   if (!stroking) terrain.retint(ecoAreas);
   if (wet) {
@@ -428,7 +433,10 @@ const pending = { eco: new Uint8Array(N * N), grass: new Uint8Array(N * N), any:
 /** One step of the catch-up per frame (together they'd overrun one): conditions, ground tint, grass, then fireflies. */
 let catchStage = 0;
 function catchUp() {
-  if (catchStage === 0) { const eco = tileRegions(pending.eco); ecology.refresh(eco); features.repaintPaths(eco, true); }
+  if (catchStage === 0) {
+    const eco = tileRegions(pending.eco); ecology.refresh(eco); features.repaintPaths(eco, true);
+    for (const area of eco) objects.reconsider(worldBox(area));
+  }
   else if (catchStage === 1) terrain.retint(tileRegions(pending.eco));
   else if (catchStage === 2) grass.rebuildAreas(tileRegions(pending.grass));
   else {
@@ -477,6 +485,7 @@ function refreshShade() {
   ecology.refresh(areas); terrain.retint(areas); features.repaintPaths(areas, true); grass.rebuildAreas(areas);
 }
 tools.onChange = syncToolbar; history.onChange = () => {
+  tools.validateSelection();
   syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); refreshAround();
   if (mirrorKey() !== waterSaw) refreshWaterLife();
   const g = gravelKey(); if (g !== gravelSaw) { gravelSaw = g; features.repaintGravel(); }
@@ -780,6 +789,9 @@ function streetStudy(seed: number) {
   // a slope in terraces, one level step every two tiles, rising toward the back of the island
   const lv0 = world.level(2, 34);
   for (let z = 34; z <= 45; z++) for (let x = 2; x <= 20; x++) ed.setLevel(x, z, lv0 + Math.min(3, Math.floor((z - 34) / 2)));
+  // Raised verandas: a lower garden behind the first house, and a garden along the second house's slope.
+  for (let x = 3; x <= 5; x++) ed.gravel(x, 34);
+  for (let z = 35; z <= 38; z++) ed.gravel(7, z);
   world.solveWater(); world.updatePlateau();
   let n = 0;
   const house = (tx: number, tz: number, w: number, h: number, rot = 0) => {

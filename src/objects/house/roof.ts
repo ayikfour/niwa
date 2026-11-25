@@ -234,6 +234,22 @@ export function skirtRoof(g: THREE.Object3D, x0: number, x1: number, out: number
   box(g, x1 - x0, 0.05, 0.06, (x0 + x1) / 2, y + 0.01, 0.0, m.ridge);
 }
 
+/** Four fitted roof slopes between a broad lower body and a smaller, offset upper range. */
+export function collarRoof(g: THREE.Object3D, outer: [number, number, number, number], inner: [number, number, number, number], outerY: number, innerY: number, m: RoofMats) {
+  const corners = ([x0, z0, x1, z1]: typeof outer): [number, number][] => [[x0, z1], [x1, z1], [x1, z0], [x0, z0]];
+  const a = corners(outer), b = corners(inner);
+  for (let d = 0; d < 4; d++) {
+    const n = (d + 1) % 4, axis = d % 2 === 0 ? 1 : 0, run = b[d][axis] - a[d][axis];
+    if (Math.abs(run) < 0.005) continue;
+    const Y = (x: number, z: number) => outerY + (innerY - outerY) * ((axis ? z : x) - a[d][axis]) / run;
+    patch(g, [a[d], a[n], b[n], b[d]], Y, Math.max(3, Math.ceil(Math.hypot(a[n][0] - a[d][0], a[n][1] - a[d][1]) * 3)), 3, m.top);
+    const v = ([x, z]: [number, number], y: number) => new THREE.Vector3(x, y, z);
+    fascia(g, [v(a[d], outerY), v(a[n], outerY)], 0.08, m.edge, new THREE.Vector3(...([[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]][d] as [number, number, number])));
+    beam(g, v(b[d], innerY + 0.015), v(b[n], innerY + 0.015), 0.06, 0.045, m.ridge);
+    beam(g, v(a[d], outerY + 0.025), v(b[d], innerY + 0.025), 0.065, 0.05, m.ridge);
+  }
+}
+
 /**
  * A karahafu: the cusped gable of an entrance porch, its roof rising from the eaves either side in a bell curve
  * (hollow low, swelling high) to a rounded ridge, the curve's board bold across the front. In its own frame:

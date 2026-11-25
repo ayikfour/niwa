@@ -13,6 +13,7 @@ import { bayTile, FRONTAGE, planTown, STOREYS } from '../src/objects/house/town'
 import { connected, grid, normalize, partition, type Block } from '../src/objects/house/blocks';
 import type { Edge, HouseSite, SideSite } from '../src/objects/house/site';
 import { isDoor, isOpening } from '../src/objects/house/openings';
+import { isGroundProp, propBounds, propCost, propOverlap } from '../src/objects/house/props';
 
 /** The game's seeded rng (render/shared.ts pulls in the browser, so it's repeated here). */
 function makeRng(seed: number) {
@@ -39,7 +40,7 @@ function randomSite(rng: () => number, tw: number, td: number): HouseSite {
     else if (!party && side.tiles.includes('house') && rng() < 0.4) side.wing = side.tiles.map((e) => (e === 'house' ? 1 + Math.floor(rng() * 3) : 0));
     return side;
   });
-  return { sides: sides as HouseSite['sides'] };
+  return { sides: sides as HouseSite['sides'], under: rng() < 0.25 ? Array.from({ length: tw * td }, () => rng() < 0.5 ? 0 : 0.75) : undefined };
 }
 
 const SEEDS = 20000;
@@ -130,7 +131,7 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
     }
     // the things about the house: a few, never against a door or window (lanterns and blinds belong by them), never
     // on a party wall or against a neighbour, and none twice
-    if (p.props.length > 5) fail('too many props');
+    if (p.props.reduce((n, q) => n + propCost(q), 0) > p.decoration.budget + 1e-6) fail('over decoration budget');
     if (new Set(p.props.map((q) => q.kind)).size !== p.props.length && !p.props.every((q) => q.kind === 'sudare' || p.props.filter((o) => o.kind === q.kind).length === 1)) fail('a prop twice');
     for (const q of p.props) {
       props[q.kind] = (props[q.kind] ?? 0) + 1;
@@ -142,6 +143,29 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
         if (b.hole && Math.min(x1, q.x + q.w / 2) - Math.max(x0, q.x - q.w / 2) > 0.05) fail(`${q.kind} in front of an opening`);
       });
       if (q.kind === 'sudare' && !bays.some((b, j) => b.hole && Math.abs(-len / 2 + (j + 0.5) * bw + b.hole.dx - q.x) < 1e-6)) fail('blind with no window');
+      const tier = p.levels[0].tier, roofY = tier ? tier.y - tier.slope * 0.4 : p.levels[0].plate;
+      const room = [p.inset[0], p.inset[1], p.inset[2], p.inset[3]];
+      const bounds = propBounds(q, p.levels[q.level], roofY);
+      for (const a of bounds) {
+        if (a.x0 < -len / 2 || a.x1 > len / 2 || a.z1 > room[q.d]) fail('ornament outside its lot');
+        for (const other of p.props) if (other !== q && other.d === q.d && propBounds(other, p.levels[other.level], roofY).some((b) => propOverlap(a, b, 0))) fail('ornaments intersect');
+        const ground = p.levels[0].sides[q.d], gbw = len / ground.length;
+        ground.forEach((b, j) => {
+          const x0 = -len / 2 + j * gbw, x1 = x0 + gbw;
+          if (Math.min(x1, a.x1) - Math.max(x0, a.x0) < 1e-6) return;
+          if (['house', 'building', 'rim'].includes(faces(q.d, j))) fail('ornament against a neighbour or edge');
+          if (isGroundProp(q) && b.hole) fail('ground ornament obstructs an opening or step');
+        });
+        if (isGroundProp(q) && site?.under) {
+          const n = q.d % 2 === 0 ? p.tw : p.td, offset = [p.cx, -p.cz, -p.cx, p.cz][q.d];
+          for (let t = 0; t < n; t++) {
+            const x0 = (t - n / 2) / p.scale - offset, x1 = x0 + 1 / p.scale;
+            if (Math.min(x1, a.x1) - Math.max(x0, a.x0) < 1e-6) continue;
+            const [i, j] = q.d === 0 ? [t, p.td - 1] : q.d === 1 ? [p.tw - 1, p.td - 1 - t] : q.d === 2 ? [p.tw - 1 - t, 0] : [0, t];
+            if (site.under[j * p.tw + i] / p.scale > 0.08) fail('ground ornament over a drop');
+          }
+        }
+      }
     }
     // a veranda looks out on water or a garden all along, with shoji behind it
     if (v) for (let j = v.from; j <= v.to; j++) {
@@ -215,9 +239,16 @@ console.log('roofs: ' + Object.entries(roofs).sort((a, b) => b[1] - a[1]).map(([
   // at every storey count and frontage
   const same = (q: ReturnType<typeof planTown>) => [q.timber, q.board, q.plaster, q.roofTone, q.lattice, q.noren, q.doorEnd, q.roof.slope.toFixed(4), q.roof.eave.toFixed(4)].join('|');
   for (let s = 0; s < 1000; s++) {
-    const ref = same(planTown(makeRng(s), 2, 3)), forms = new Set<string>();
+    const original = planTown(makeRng(s), 2, 3), ref = same(original), forms = new Set<string>();
+    const identities = new Map<string, string>();
     for (let st = STOREYS[0]; st <= STOREYS[1]; st++) for (let tw = FRONTAGE[0]; tw <= FRONTAGE[1]; tw++) {
       const q = planTown(makeRng(s), st, tw);
+      if (q.decoration.theme !== original.decoration.theme || q.decoration.density !== original.decoration.density) t.broken['household changes when resized'] = (t.broken['household changes when resized'] ?? 0) + 1;
+      for (const prop of q.props) {
+        const identity = `${prop.seed}:${prop.tone ?? ''}`, previous = identities.get(prop.kind);
+        if (previous && previous !== identity) t.broken['ornament appearance changes when resized'] = (t.broken['ornament appearance changes when resized'] ?? 0) + 1;
+        identities.set(prop.kind, identity);
+      }
       if (same(q) !== ref) {
         t.broken['changes when resized'] = (t.broken['changes when resized'] ?? 0) + 1;
         if (examples.length < 8) examples.push(`townhouse changes when resized: seed ${s} at ${st} storeys, ${tw} wide`);

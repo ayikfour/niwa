@@ -7,7 +7,8 @@ import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/sakura';
 import { houseSiteKey, sideAxes, type Edge, type HouseSite, type SideSite } from '../objects/house/site';
-import { blocksOf, bounds, grid, partition, sideCells } from '../objects/house/blocks';
+import { blocksOf, bounds, grid, sideCells } from '../objects/house/blocks';
+import { houseMassing } from '../objects/house/massing';
 import { STOREY_UP } from '../objects/house/town';
 import { TUNE } from '../tune';
 import type { Dir } from '../objects/house/plan';
@@ -129,6 +130,8 @@ export class Objects {
   private nextId = 1;
   /** Called when a grid object (building) appears or disappears, so grass tufts can be rebuilt. */
   onGridChange?: () => void;
+  /** Shared with the island's ecology; thumbnails and standalone model studies may omit it. */
+  environmentAt?: (x: number, z: number) => { moisture: number; shade: number };
 
   constructor(private world: World, private season: Season) {}
 
@@ -218,8 +221,9 @@ export class Objects {
    * house/blocks.ts; in that order): the world outside, a party wall, or another part of the same house (`join`
    * where that part outranks this one, `wing` marks where this one outranks it).
    */
-  houseSitesFor(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'>): HouseSite[] {
-    const W = this.world, bs = blocksOf(rec), parts = partition(bs), g = grid(bs), { W: w, D: d } = bounds(bs);
+  houseSitesFor(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'> & { seed?: number }): HouseSite[] {
+    const W = this.world, bs = blocksOf(rec), shape = houseMassing(bs, rec.seed), { parts } = shape;
+    const g = grid(parts.filter((p) => !p.court)), { W: w, D: d } = bounds(bs);
     const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), houseBase = Objects.houseGround(W, fp).base;
     const { along, out: fwd } = sideAxes(rec.rot, 0);
     // the world tile of a local tile (also outside the union)
@@ -238,7 +242,6 @@ export class Objects {
     const gardenAt = (px: number, pz: number) => garden.some((o) => Math.hypot(o.x - px, o.z - pz) < (ITEMS[o.item].canopy ? 2 : 1.1));
     const edgeAt = (tx: number, tz: number, out: readonly [number, number], id: number, lv: number): Edge => {
       if (!W.hasLand(tx, tz)) return 'rim';
-      if (W.level(tx, tz) !== lv) return 'step';
       if (id) return this.live.get(id)!.rec.item === rec.item ? 'house' : 'building';
       if (W.isPath(tx, tz)) return 'path';
       if (W.isWater(tx, tz)) return 'water';
@@ -258,26 +261,40 @@ export class Objects {
       // one floor for the whole house (its roofs meet true); a part whose ground lies a full storey or more below
       // it grows a storey downward instead of standing on a tall base (its roof stays level with the rest)
       const rise = STOREY_UP * TUNE.buildings.houseScale, least = Math.min(...ground.map((g) => houseBase - g));
-      const extra = p.h < 3 && least >= rise - 0.05 ? 1 : 0;
+      const extra = !p.court && p.h < 3 && least >= rise - 0.05 ? 1 : 0;
+      const floorBase = houseBase - extra * rise;
       return {
+      fitted: shape.kind === 'notched' && parts.length > 1 || undefined,
       base: -extra * rise, extra,
-      under: ground.map((g) => Math.max(0, houseBase - extra * rise - g)),
+      under: ground.map((g) => Math.max(0, floorBase - g)),
+      environment: this.environmentAt ? ground.map((_, k) => {
+        const [tx, tz] = world(p.i + k % p.w, p.j + Math.floor(k / p.w));
+        const e = this.environmentAt!(tx - HALF + 0.5, tz - HALF + 0.5);
+        return { moisture: Math.round(e.moisture * 10) / 10, shade: Math.round(e.shade * 10) / 10 };
+      }) : undefined,
       sides: ([0, 1, 2, 3] as Dir[]).map((side): SideSite => {
         // the local tiles just past this side of the part, left to right seen from outside
         const cells = sideCells(p, side);
         const out = sideAxes(rec.rot, side).out, ids: number[] = [], inner: number[] = [];
         const tiles = cells.map(([i, j]): Edge => {
           // (the house's own court: the garden its rooms look onto)
-          if (g.at(i, j) && parts[partAt[j * w + i]]?.court) { ids.push(0); inner.push(-1); return 'garden'; }
+          if (i >= 0 && j >= 0 && i < w && j < d && parts[partAt[j * w + i]]?.court) { ids.push(0); inner.push(-1); return 'garden'; }
           if (g.at(i, j)) { ids.push(0); inner.push(partAt[j * w + i]); return 'house'; }
           inner.push(-1);
           const [tx, tz] = world(i, j), lv = levelAt(i + inward[side][0], j + inward[side][1]);
-          const o = W.inBounds(tx, tz) && W.hasLand(tx, tz) && W.level(tx, tz) === lv ? this.occ[W.idx(tx, tz)] : 0;
+          const o = W.inBounds(tx, tz) && W.hasLand(tx, tz) ? this.occ[W.idx(tx, tz)] : 0;
           const id = o && o !== rec.id && this.live.get(o)?.rec.item !== 'torii' ? o : 0;
-          ids.push(id);
+          ids.push(W.level(tx, tz) === lv ? id : 0);
           return edgeAt(tx, tz, out, id, lv);
         });
         const site: SideSite = { tiles, party: inner.every((k) => k < 0) && this.isParty(rec, side, ids) };
+        site.terrain = cells.map(([i, j]) => {
+          const [tx, tz] = world(i, j), land = W.hasLand(tx, tz);
+          const id = W.inBounds(tx, tz) ? this.occ[W.idx(tx, tz)] : 0;
+          return { height: land ? W.groundAt(tx - HALF + 0.5, tz - HALF + 0.5) - floorBase : 0,
+            clear: land && !g.at(i, j) && !W.isWater(tx, tz) && !W.hasFence(tx, tz) && (!id || id === rec.id || this.live.get(id)?.rec.item === 'torii'),
+            stone: W.surface(tx, tz) === Surface.Stone };
+        });
         // against another part of this house: built in under it when it outranks this one, else marking where it stands
         if (inner.some((k) => k >= 0 && parts[k].rank < p.rank)) site.join = 'wing';
         else if (inner.some((k) => k >= 0)) site.wing = inner.map((k) => (k >= 0 ? parts[k].h : 0));

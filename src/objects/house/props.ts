@@ -1,115 +1,183 @@
 import { isDoor, type Bay } from './openings';
 import type { Dir } from './plan';
 
-/**
- * The things around a lived-in townhouse: lanterns by the door, a shop sign and a bench or potted plants and a
- * bicycle, a curved bamboo guard along the front, fire buckets; blinds or laundry upstairs; firewood, a rain
- * barrel, a stone lantern by the veranda. A few each (the street shouldn't clutter), gathered by the entrance,
- * chosen by the house's character (a shop or a home) and what is around it. Chosen with the plan (house/town.ts),
- * drawn with the house (propsMesh.ts).
- *
- * Positions are in a side's frame (ken): x along the wall left to right seen from outside, z out from it.
- */
+/** Ornaments in a wall's frame: x along it, z outward, lengths in ken. */
 export type PropKind = 'chochin' | 'kanban' | 'bench' | 'pots' | 'bicycle' | 'inuyarai' | 'buckets' | 'sudare' | 'laundry' | 'firewood' | 'barrel' | 'toro';
 export interface Prop {
   kind: PropKind;
   d: Dir;
-  /** The storey it belongs to (its floor, head and wall top). */
   level: number;
-  /** Middle along the wall, and width along it. */
   x: number;
+  /** Visible width; for paired lanterns, the distance between their centres. */
   w: number;
-  /** A colour of its own (a lantern's paper, a bicycle's frame), and a variant number. */
+  /** Appearance belongs to the ornament, independent of the house mesh's random stream. */
+  seed: number;
   tone?: string;
   n?: number;
+  /** Lantern distance from the wall, shortened where a side has less room. */
+  z?: number;
 }
-
-/** What the props are chosen from: the plan's storeys and fronts so far, and what each bay looks out on. */
+export interface Decoration {
+  theme: 'shop' | 'garden' | 'working' | 'quiet';
+  density: 'sparse' | 'normal' | 'busy';
+  budget: number;
+}
+type PropLevel = { floor: number; head: number; plate: number; sides: Bay[][] };
 export interface PropCtx {
-  levels: { floor: number; head: number; plate: number; sides: Bay[][] }[];
-  /** Wall lengths per side (ken). */
+  levels: PropLevel[];
   lens: number[];
+  /** Room from each wall to the lot's edge. */
+  room: number[];
   entry: { d: Dir; bay: number } | null;
-  /** A wing of a merged house: no shop or home front of its own (the main house has those). */
   role: 'main' | 'wing';
+  /** The seeded house character, even when its current frontage has no lattice bays. */
+  shop: boolean;
   balcony: { level: number; from: number; to: number } | null;
   veranda: { d: Dir; from: number; to: number; deep: number } | null;
   sidePent: { d: number; from: number; to: number } | null;
-  /** May a prop stand against this ground-floor bay (not a party wall, nor against a neighbour or over the edge)? */
   free: (d: Dir, j: number) => boolean;
+  /** Local ground support across this ornament's width, including on terraced sites. */
+  supported: (d: Dir, x0: number, x1: number) => boolean;
+  roofY: number;
 }
 
-/** How many rolls the props take, drawn with the house's character so a resized house keeps its things. */
+/** Keep these rolls before the variable-sized wall planning, so resizing preserves the household. */
 export const PROP_ROLLS = 14;
-const MOST = 5;
+/** Shared with the renderer: scale, offset from the wall. Ground props stay readable at island zoom. */
+export const PROP_SCALE: Partial<Record<PropKind, readonly [number, number]>> = {
+  bench: [1.35, 0.04], pots: [1.4, 0.06], bicycle: [1, 0.08], buckets: [1.5, 0.02],
+  toro: [1, 0], firewood: [1.3, 0], barrel: [1.3, 0],
+};
+export const isGroundProp = (p: Pick<Prop, 'kind'>) => p.kind in PROP_SCALE || p.kind === 'inuyarai';
+export const propCost = (p: Prop) => ({ chochin: p.w ? 1 : 0.6, kanban: 1, bench: 1.3, pots: 1.2, bicycle: 1.6,
+  inuyarai: 1.2, buckets: 0.6, sudare: 0.3, laundry: 0.8, firewood: 1.1, barrel: 0.7, toro: 1 })[p.kind];
 
-export function planProps(c: PropCtx, r: number[]): Prop[] {
-  const out: Prop[] = [], g = c.levels[0];
-  const bw = (d: number) => c.lens[d] / c.levels[0].sides[d].length, bx = (d: number, j: number) => -c.lens[d] / 2 + (j + 0.5) * bw(d);
-  const add = (p: Prop) => { if (out.length < MOST) out.push(p); };
-  const front = g.sides[0], shop = front.some((b) => b.fill === 'lattice');
-  // front bays a thing may stand against: no door, not the shutters drawn
-  const taken = new Set<number>();
-  const frontFree = front.map((b, j) => (!b.hole && b.fill !== 'amado' && c.free(0, j) ? j : -1)).filter((j) => j >= 0);
-  const door = c.entry?.d === 0 ? c.entry.bay : -1, main = c.role === 'main';
-  const near = (from: number) => [...frontFree].filter((j) => !taken.has(j)).sort((a, b) => Math.abs(a - from) - Math.abs(b - from));
+export interface PropBounds { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }
+/** Conservative visible bounds, including brackets, plant crowns, sign frames and enlarged ground props. */
+export function propBounds(p: Prop, L: Pick<PropLevel, 'floor' | 'head' | 'plate'>, roofY: number): PropBounds[] {
+  const b = (x: number, w: number, y0: number, y1: number, z0: number, z1: number): PropBounds => ({ x0: x - w / 2, x1: x + w / 2, y0, y1, z0, z1 });
+  if (p.kind === 'chochin') return (p.w ? [p.x, p.x - p.w] : [p.x]).map((x) => b(x, 0.25, L.head - 0.32, L.head + 0.29, 0, (p.z ?? 0.3) + 0.125));
+  if (p.kind === 'kanban') return [p.n === 0 ? b(p.x, p.w, roofY, roofY + 0.55, 0.375, 0.48) : b(p.x, 0.24, L.head - 0.65, L.head + 0.04, 0, 0.17)];
+  if (p.kind === 'sudare') return [b(p.x, p.w + 0.04, L.head - (L.head - L.floor) * 0.62 - 0.03, L.head + 0.01, 0.04, 0.1)];
+  if (p.kind === 'laundry') return [b(p.x, p.w + 0.1, L.floor + 0.4, L.floor + 0.8, 0.27, 0.33)];
+  if (p.kind === 'inuyarai') return [b(p.x, p.w + 0.02, -0.011, 0.74, 0.02, 0.35)];
+  const [s, z] = PROP_SCALE[p.kind]!;
+  const height = { bench: L.floor + 0.26, pots: 0.55, bicycle: 0.52, buckets: 0.38, firewood: 0.46, barrel: 0.34, toro: 0.7 }[p.kind];
+  const depth = { bench: 0.3, pots: 0.25, bicycle: 0.21, buckets: 0.21, firewood: 0.22, barrel: 0.26, toro: 0.35 }[p.kind];
+  return [b(p.x, p.w, 0, height * s, z, z + depth * s)];
+}
+export function propOverlap(a: PropBounds, b: PropBounds, gap = 0.06) {
+  return a.x0 < b.x1 + gap && a.x1 + gap > b.x0 && a.y0 < b.y1 + 0.03 && a.y1 + 0.03 > b.y0 && a.z0 < b.z1 + 0.02 && a.z1 + 0.02 > b.z0;
+}
 
-  // paper lanterns by the main door, red or white (they light up at night)
-  if (r[0] < 0.6 && c.entry) {
-    // one on the side toward the wall's middle, or a pair when both fit on the wall
-    const d = c.entry.d, h = g.sides[d][c.entry.bay].hole, x = bx(d, c.entry.bay) + (h?.dx ?? 0), half = (h?.w ?? 0.6) / 2 + 0.13;
-    const inward = x > 0 ? -1 : 1, fits = (v: number) => Math.abs(v) <= c.lens[d] / 2 - 0.1;
-    const pair = r[2] < 0.5 && fits(x - half) && fits(x + half);
-    add({ kind: 'chochin', d, level: 0, x: pair ? x + half : x + inward * half, w: pair ? 2 * half : 0, tone: r[1] < 0.55 ? '#b5352b' : 'paper' });
+/** A stable seed for each kind, rather than for its current position or order in the chosen list. */
+function seedFor(r: number[], kind: PropKind) {
+  const salt = ['chochin', 'kanban', 'bench', 'pots', 'bicycle', 'inuyarai', 'buckets', 'sudare', 'laundry', 'firewood', 'barrel', 'toro'].indexOf(kind) + 1;
+  let n = Math.floor(r[10] * 0x100000000) ^ Math.imul(salt, 0x9e3779b9);
+  n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+  return (n ^ (n >>> 16)) >>> 0;
+}
+
+export function planProps(c: PropCtx, r: number[]): { props: Prop[]; decoration: Decoration } {
+  const out: Prop[] = [], g = c.levels[0], main = c.role === 'main';
+  const theme: Decoration['theme'] = c.shop && main ? 'shop' : r[5] < 0.4 ? 'garden' : r[5] < 0.73 ? 'working' : 'quiet';
+  const density: Decoration['density'] = r[2] < 0.25 ? 'sparse' : r[2] < 0.8 ? 'normal' : 'busy';
+  const bw = (d: number) => c.lens[d] / g.sides[d].length, bx = (d: number, j: number) => -c.lens[d] / 2 + (j + 0.5) * bw(d);
+  const freeBays = (d: Dir) => g.sides[d].map((b, j) => (!b.hole && b.fill !== 'amado' && c.free(d, j) ? j : -1)).filter((j) => j >= 0);
+  const available = freeBays(0).length * bw(0);
+  const budget = Math.min(6, (1.4 + available * 0.55 + (c.levels.length > 1 ? 0.6 : 0)) * ({ sparse: 0.65, normal: 1, busy: 1.35 })[density] * (main ? 1 : 0.6));
+  const decoration = { theme, density, budget };
+  const door = c.entry?.d === 0 ? c.entry.bay : -1;
+  const near = (d: Dir, from: number) => freeBays(d).sort((a, b) => Math.abs(a - from) - Math.abs(b - from));
+  const accent = ['#2f5b47', '#8e2f2a', '#2e3d5c', '#c9c3b4'][Math.floor(r[1] * 4)];
+  type Choice = { rank: number; options: Prop[] };
+  const choices: Choice[] = [];
+  const preferred: Record<Decoration['theme'], PropKind[]> = {
+    shop: ['kanban', 'chochin', 'bench'], garden: ['pots', 'toro', 'barrel'],
+    working: ['bicycle', 'firewood', 'laundry'], quiet: ['inuyarai', 'chochin', 'sudare'],
+  };
+  const offer = (kind: PropKind, options: Omit<Prop, 'kind' | 'seed'>[]) => {
+    const seed = seedFor(r, kind), fav = preferred[theme].indexOf(kind);
+    choices.push({ rank: (fav < 0 ? 4 : fav) + (seed % 997) / 997, options: options.map((p) => ({ ...p, kind, seed })) });
+  };
+
+  // The same footprints check every candidate, rather than giving some ornaments unreserved corner positions.
+  const fits = (p: Prop) => {
+    if (p.kind === 'chochin' && (p.z ?? 0.3) < 0.14) return false;
+    if (p.kind === 'pots' && p.w / (p.n ?? 3) < 0.27) return false;
+    if (p.kind === 'bench' && p.w < 0.35 || p.kind === 'firewood' && p.w < 0.3 || p.kind === 'inuyarai' && p.w < 0.3) return false;
+    const bounds = propBounds(p, c.levels[p.level], c.roofY), ground = isGroundProp(p);
+    for (const a of bounds) {
+      if (a.x0 < -c.lens[p.d] / 2 + 0.06 || a.x1 > c.lens[p.d] / 2 - 0.06 || a.z1 > c.room[p.d] - 0.01) return false;
+      const bays = g.sides[p.d];
+      for (let j = 0; j < bays.length; j++) {
+        const x0 = bx(p.d, j) - bw(p.d) / 2, x1 = x0 + bw(p.d);
+        if (a.x1 <= x0 + 1e-6 || a.x0 >= x1 - 1e-6) continue;
+        if (!c.free(p.d, j)) return false;
+        const bay = bays[j];
+        if (ground && (bay.hole || bay.fill === 'amado')) return false;
+        if (ground && c.veranda?.d === p.d && j >= c.veranda.from && j <= c.veranda.to) return false;
+        if (ground && c.sidePent?.d === p.d && j >= c.sidePent.from && j <= c.sidePent.to) return false;
+        // Mounted ornaments may sit above a door, but never across the opening or its frame.
+        if (!ground && bay.hole) {
+          const h = bay.hole, hx = bx(p.d, j) + h.dx;
+          if (a.x0 < hx + h.w / 2 + 0.08 && a.x1 > hx - h.w / 2 - 0.08 && a.y0 < h.y1 + 0.04 && a.y1 > h.y0) return false;
+        }
+      }
+      if (ground && !c.supported(p.d, a.x0, a.x1)) return false;
+      for (const q of out) if (q.d === p.d && propBounds(q, c.levels[q.level], c.roofY).some((b) => propOverlap(a, b))) return false;
+    }
+    return true;
+  };
+
+  if (c.entry && r[0] < (theme === 'shop' ? 0.85 : 0.6)) {
+    const d = c.entry.d, h = g.sides[d][c.entry.bay].hole, x = bx(d, c.entry.bay) + (h?.dx ?? 0);
+    const half = (h?.w ?? 0.6) / 2 + 0.23, inward = x > 0 ? -1 : 1, z = Math.min(0.3, c.room[d] - 0.14);
+    const tone = r[1] < 0.55 ? '#b5352b' : 'paper', options: Omit<Prop, 'kind' | 'seed'>[] = [];
+    if (r[0] < 0.3) options.push({ d, level: 0, x: x + half, w: 2 * half, tone, z });
+    options.push({ d, level: 0, x: x + inward * half, w: 0, tone, z }, { d, level: 0, x: x - inward * half, w: 0, tone, z });
+    offer('chochin', options);
   }
-  if (!main) { /* a wing: its things are upstairs and at the sides */ } else if (shop) {
-    // a shop: its sign (up on the pent roof, or hung by the door of a one-storey shop) and a fold-down bench
-    if (r[3] < 0.65) add({ kind: 'kanban', d: 0, level: 0, x: c.levels.length > 1 ? 0 : (door >= 0 ? bx(0, door) : 0), w: Math.min(1.4, c.lens[0] * 0.45), n: c.levels.length > 1 ? 0 : 1 });
-    const bench = near(door >= 0 ? door : front.length / 2)[0];
-    if (r[4] < 0.45 && bench !== undefined) { taken.add(bench); add({ kind: 'bench', d: 0, level: 0, x: bx(0, bench), w: Math.min(0.85, bw(0) * 0.9) }); }
-  } else {
-    // a home: potted plants by the door, a bicycle against the wall further along
-    const pots = near(door >= 0 ? door : 0)[0];
-    if (r[3] < 0.7 && pots !== undefined) { taken.add(pots); add({ kind: 'pots', d: 0, level: 0, x: bx(0, pots), w: bw(0) * 0.8, n: 3 + Math.floor(r[5] * 3) }); }
-    const bike = near(door >= 0 ? door : 0).reverse()[0];
-    if (r[4] < 0.4 && bike !== undefined && bw(0) >= 0.9) { taken.add(bike); add({ kind: 'bicycle', d: 0, level: 0, x: bx(0, bike), w: 0.88, tone: ['#2f5b47', '#8e2f2a', '#2a2d33', '#c9c3b4'][Math.floor(r[6] * 4)] }); }
+  if (main && theme === 'shop' && g.sides[0].some((b) => b.fill === 'lattice')) {
+    if (r[3] < 0.9) offer('kanban', c.levels.length > 1 ? [{ d: 0, level: 0, x: 0, w: Math.min(1.4, c.lens[0] * 0.45), n: 0 }]
+      : near(0, door >= 0 ? door : 0).map((j) => ({ d: 0, level: 0, x: bx(0, j), w: 0.24, n: 1 })));
+    if (r[4] < 0.7) offer('bench', near(0, door >= 0 ? door : 0).map((j) => ({ d: 0, level: 0, x: bx(0, j), w: Math.min(0.85, bw(0) - 0.18) })));
+  } else if (main) {
+    if (theme === 'garden' || r[3] < 0.5) offer('pots', near(0, door >= 0 ? door : 0).map((j) => {
+      const w = Math.min(1.25, bw(0) - 0.18);
+      return { d: 0, level: 0, x: bx(0, j), w, n: Math.max(1, Math.min(3 + Math.floor(r[6] * 3), Math.floor(w / 0.27))) };
+    }));
+    if (theme === 'working' || r[4] < 0.25) offer('bicycle', near(0, door >= 0 ? door : 0).reverse().map((j) => ({ d: 0, level: 0, x: bx(0, j), w: 0.94, tone: accent })));
   }
-  // the curved bamboo guard (inuyarai) along the foot of the front, over a run of the free bays
-  const guard = frontFree.filter((j) => !taken.has(j));
-  if (main && r[7] < 0.35 && guard.length) {
-    let a = guard[0], b = a;
-    for (const j of guard.slice(1)) if (j === b + 1 && b - a < 1) b = j;
-    for (let j = a; j <= b; j++) taken.add(j);
-    add({ kind: 'inuyarai', d: 0, level: 0, x: (bx(0, a) + bx(0, b)) / 2, w: (b - a + 1) * bw(0) - 0.12 });
+  if (main && (theme === 'quiet' || r[7] < 0.3)) offer('inuyarai', freeBays(0).map((j) => ({ d: 0, level: 0, x: bx(0, j), w: bw(0) - 0.2 })));
+  if (main && r[8] < 0.25) offer('buckets', near(0, door >= 0 ? door : 0).reverse().map((j) => ({ d: 0, level: 0, x: bx(0, j), w: 0.48 })));
+  if (c.balcony && r[9] < (theme === 'working' ? 0.75 : 0.4)) {
+    const b = c.balcony, w = (b.to - b.from + 1) * bw(0) - 0.25;
+    if (w >= 0.4) offer('laundry', [{ d: 0, level: b.level, x: (bx(0, b.from) + bx(0, b.to)) / 2, w,
+      n: Math.max(1, Math.min(2 + Math.floor(r[6] * 3), Math.floor(w / 0.32))), tone: accent }]);
+  } else if (r[9] < 0.6) {
+    const level = c.balcony ? 2 : 1;
+    // Light window treatments share the budget, so a row of blinds doesn't consume every decoration slot.
+    const windows = c.levels[level]?.sides[0] ?? [];
+    const max = density === 'sparse' ? 1 : density === 'normal' ? 2 : 3;
+    windows.map((b, j) => ({ b, j })).filter(({ b }) => b.hole && !isDoor(b.hole)).slice(0, max).forEach(({ b, j }) => {
+      offer('sudare', [{ d: 0, level, x: bx(0, j) + b.hole!.dx, w: b.hole!.w + 0.06 }]);
+    });
   }
-  // the neighbourhood's fire buckets, stacked by the far corner from the door
-  if (main && r[8] < 0.2) {
-    const far = door >= 0 && door < front.length / 2 ? 1 : -1;
-    add({ kind: 'buckets', d: 0, level: 0, x: far * (c.lens[0] / 2 - 0.2), w: 0.3 });
-  }
-  // upstairs: laundry out on the balcony, or blinds over the front windows
-  if (c.balcony && r[9] < 0.35) {
-    const L = c.balcony.level, x0 = -c.lens[0] / 2 + c.balcony.from * bw(0), x1 = -c.lens[0] / 2 + (c.balcony.to + 1) * bw(0);
-    add({ kind: 'laundry', d: 0, level: L, x: (x0 + x1) / 2, w: x1 - x0 - 0.2, n: 2 + Math.floor(r[10] * 3) });
-  } else if (c.levels.length > 1 && r[9] < 0.4) {
-    const L = c.balcony ? 2 : 1;
-    c.levels[L]?.sides[0].forEach((b, j) => { if (b.hole && !isDoor(b.hole)) out.length < MOST && out.push({ kind: 'sudare', d: 0, level: L, x: bx(0, j) + b.hole.dx, w: b.hole.w + 0.06 }); });
-  }
-  // by the veranda, a stone lantern just past its end
   const v = c.veranda;
-  if (v && r[11] < 0.7) {
-    const n = g.sides[v.d].length, end = v.to < n - 1 ? v.to + 1 : v.from > 0 ? v.from - 1 : -1;
-    if (end >= 0 && c.free(v.d, end) && !g.sides[v.d][end].hole) add({ kind: 'toro', d: v.d, level: 0, x: bx(v.d, end), w: 0.3 });
+  if (v && (theme === 'garden' || r[11] < 0.6)) {
+    const ends = [v.to + 1, v.from - 1].filter((j) => j >= 0 && j < g.sides[v.d].length);
+    offer('toro', ends.map((j) => ({ d: v.d, level: 0, x: bx(v.d, j), w: 0.3 })));
   }
-  // on a side: firewood stacked under the eaves, or a rain barrel, in a plain bay toward the back
-  for (const d of (r[12] < 0.5 ? [1, 3] : [3, 1]) as Dir[]) {
-    if (r[13] > 0.55 || out.length >= MOST) break;
-    const bays = g.sides[d], back = d === 1 ? [...bays.keys()].reverse() : [...bays.keys()];
-    const at = back.find((j) => !bays[j].hole && bays[j].fill === 'board' && c.free(d, j) && v?.d !== d
-      && !(c.sidePent?.d === d && j >= c.sidePent.from && j <= c.sidePent.to));
-    if (at === undefined) continue;
-    add({ kind: r[13] < 0.3 ? 'firewood' : 'barrel', d, level: 0, x: bx(d, at), w: bw(d) * 0.8 });
-    break;
+  const sides = (r[12] < 0.5 ? [1, 3, 2] : [3, 1, 2]) as Dir[];
+  const utility = sides.flatMap((d) => near(d, d === 1 ? g.sides[d].length - 1 : 0).filter((j) => g.sides[d][j].fill === 'board').map((j) => ({ d, level: 0, x: bx(d, j), w: Math.min(0.86, bw(d) - 0.18) })));
+  if (theme === 'working' || r[13] < 0.3) offer('firewood', utility);
+  else if (theme === 'garden' || r[13] < 0.6) offer('barrel', utility.map((p) => ({ ...p, w: 0.34 })));
+
+  let spent = 0;
+  for (const choice of choices.sort((a, b) => a.rank - b.rank)) {
+    const p = choice.options.find((p) => p.w >= 0 && spent + propCost(p) <= budget + 1e-6 && fits(p));
+    if (p) { out.push(p); spent += propCost(p); }
   }
-  return out;
+  return { props: out, decoration };
 }
