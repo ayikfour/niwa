@@ -1,5 +1,6 @@
 /** Approved visual anchors, whole-cycle continuity, weather and clock behavior. npm run audit:lighting */
 import assert from 'node:assert/strict';
+import { Color } from 'three';
 import anchors from './fixtures/lighting-anchors.json';
 import { DAY_LIGHTING, NIGHT_LIGHTING } from '../src/render/lighting';
 import { Clock, createSky, skyAt } from '../src/world/sky';
@@ -50,6 +51,12 @@ for (const overcast of [0, 0.35, 0.7, 1]) {
     assert(angle(sky.look.sunAzimuth, next.look.sunAzimuth) < 0.1);
     assert(Math.abs(sky.look.sunElevation - next.look.sunElevation) < 0.1);
     close(sky.night, next.night, 'continuous night amount', 0.002);
+    for (const key of ['highlightColor', 'gain', 'toneHigh'] as const) {
+      const c = new Color(sky.look[key]), n = new Color(next.look[key]);
+      assert(Math.max(Math.abs(c.r - n.r), Math.abs(c.g - n.g), Math.abs(c.b - n.b)) < 0.015,
+        `${key} must fade continuously through the clock`);
+    }
+    sky.tint.forEach((v, c) => close(v, next.tint[c], 'continuous surface tint', 0.002));
     checks++;
   }
 }
@@ -60,6 +67,16 @@ assert(sample(12).look.sunElevation > sample(16.6).look.sunElevation, 'Noon shad
 assert.equal(sample(12).bloom, 0, 'Daytime skips bloom');
 assert(sample(18.2).bloom > 0 && sample(18.2).bloom < sample(21).bloom, 'Bloom fades in through dusk');
 assert.equal(sample(12).night, 0); assert.equal(sample(21).night, 1);
+// High sun must not stack amber highlights with a blue-suppressing surface tint.
+const noon = sample(12.45), afternoon = sample(16.6);
+assert(Math.max(...noon.tint) - Math.min(...noon.tint) < 0.01, 'Midday surface tint must be neutral');
+const noonWhite = new Color(noon.look.highlightColor), afternoonWhite = new Color(afternoon.look.highlightColor);
+assert(noonWhite.b / noonWhite.r > 0.8, 'Midday whites must retain their blue channel');
+assert(noonWhite.b / noonWhite.r > afternoonWhite.b / afternoonWhite.r, 'Noon must be less amber than afternoon');
+assert(noon.look.tone < afternoon.look.tone, 'Reduce the stacked split tone at noon');
+for (const key of ['contrast', 'highlightBoost', 'shadowBand', 'halfBand', 'highlightBand', 'waterDeep', 'waterMid', 'waterShallow'] as const) {
+  assert.equal(noon.look[key], afternoon.look[key], `Neutral noon must preserve ${key}`);
+}
 const manual = { ...base, shadows: false, palette: false };
 assert.equal(skyAt(manual, 21, createSky()).look.shadows, false);
 assert.equal(skyAt(manual, 21, createSky()).look.palette, false);

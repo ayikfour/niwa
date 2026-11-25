@@ -105,6 +105,17 @@ export const DAY_LIGHTING: LightingStyle = {
   "bloom": 0
 };
 
+/** High sun uses neutral whites instead of stacking the afternoon's amber filters. */
+export const MIDDAY_LIGHTING = {
+  look: {
+    highlightColor: '#fff9ed',
+    gain: '#ffffff',
+    tone: 0.14,
+    toneHigh: '#eeeee8',
+  } satisfies Partial<Look>,
+  tint: [1, 1, 1] as LightRGB,
+};
+
 // Approved Lantern evening at 30%, captured at 21:00.
 // These are the resulting values, independent of the new daytime baseline.
 export const NIGHT_LIGHTING: LightingStyle = {

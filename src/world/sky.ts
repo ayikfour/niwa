@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Look } from '../render/post';
-import { DAY_LIGHTING, NIGHT_LIGHTING, type LightingStyle } from '../render/lighting';
+import { DAY_LIGHTING, MIDDAY_LIGHTING, NIGHT_LIGHTING, type LightingStyle } from '../render/lighting';
 
 /** Real seconds per in-game hour at 1× (one day = 24 real minutes). */
 const HOUR_SECONDS = 60;
@@ -53,6 +53,7 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const ca = new THREE.Color(), cb = new THREE.Color();
 const mixHex = (a: string, b: string, t: number) => '#' + ca.set(a).lerp(cb.set(b), t).getHexString();
 const LOOK_KEYS = Object.keys(DAY_LIGHTING.look) as (keyof Look)[];
+const MIDDAY_KEYS = Object.keys(MIDDAY_LIGHTING.look) as (keyof typeof MIDDAY_LIGHTING.look)[];
 const NUMBERS = ['groundHaze', 'leaf', 'lampGain', 'lampShape', 'bloom'] as const;
 const COLOURS = ['tint', 'skyColor', 'groundColor', 'fogColor', 'lampColor'] as const;
 const progress = (h: number) => THREE.MathUtils.clamp((h - 6) / 12, 0, 1);
@@ -93,6 +94,18 @@ export function skyAt(base: Look, hour: number, out: Sky, overcast = 0): Sky {
 
   for (const key of NUMBERS) out[key] = lerp(DAY_LIGHTING[key], NIGHT_LIGHTING[key], night);
   for (const key of COLOURS) for (let c = 0; c < 3; c++) out[key][c] = lerp(DAY_LIGHTING[key][c], NIGHT_LIGHTING[key][c], night);
+
+  // Neutral high sun from 11:00–13:00, easing in after dawn and out by the approved 16:36 frame.
+  // Keep the light bands, shadow contrast, and seasonal/material colours intact.
+  const midday = smooth(THREE.MathUtils.clamp((h - 8) / 3, 0, 1))
+    * (1 - smooth(THREE.MathUtils.clamp((h - 13) / (DAY_LIGHTING.referenceHour - 13), 0, 1)));
+  for (const key of MIDDAY_KEYS) {
+    const value = look[key], target = MIDDAY_LIGHTING.look[key];
+    (look as unknown as Record<string, unknown>)[key] = typeof value === 'number' && typeof target === 'number'
+      ? lerp(value, target, midday)
+      : typeof value === 'string' && typeof target === 'string' ? mixHex(value, target, midday) : value;
+  }
+  for (let c = 0; c < 3; c++) out.tint[c] = lerp(out.tint[c], MIDDAY_LIGHTING.tint[c], midday);
 
   const oc = THREE.MathUtils.clamp(overcast, 0, 1);
   look.sunIntensity *= 1 - 0.55 * oc; look.ambient += 0.22 * oc;
