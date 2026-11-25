@@ -1,8 +1,6 @@
 import * as THREE from 'three';
 import { NOISE, U, lin, srgb } from './shared';
 import { ensurePaletteLut, LUT_N, MAX_PAL, PALETTE_LUT, PALETTE_RGB } from './palette';
-import { createBloom } from './bloom';
-import { DAY_LIGHTING } from './lighting';
 
 /** Everything that shapes the final look. This is the daytime light; the clock blends dawn, dusk and night over it (see world/sky). */
 export interface Look {
@@ -25,18 +23,27 @@ export interface Look {
   shadowSoftness: number;
 }
 
-/** Sun & shadow is the default daytime look; world/sky moves it through the day. */
-export const DEFAULT_LOOK: Look = DAY_LIGHTING.look;
+// The calm look: muted-but-rich colour locked to a fixed palette, cool soft shadows, no bright rim.
+export const DEFAULT_LOOK: Look = {
+  sunAzimuth: 120, sunElevation: 55, sunIntensity: 1.25, ambient: 0.42, shadows: true, shadowSoftness: 22,
+  shadowBand: 0.72, halfBand: 1.10, highlightBand: 1.60, halfMix: 0.55,
+  shadowColor: '#8ea3c6', highlightColor: '#fff3cc', highlightBoost: 1.18, dither: 0.22,
+  edges: true, edgeThreshold: 0.35, rim: 0, rimColor: '#ffffe6', outline: 0.8, outlineColor: '#6f7590', topOutline: 0.6,
+  shafts: 0.15, shaftAngle: 62, shaftWidth: 26, shaftSpeed: 0.25,
+  clouds: 0.3, cloudScale: 0.12, cloudSpeed: 0.35,
+  exposure: 0.94, saturation: 0.9, contrast: 1.04, gain: '#fffbea', lift: '#06090a', posterize: 0, background: '#15191a',
+  waterDeep: '#2f6f7a', waterMid: '#3f8f93', waterShallow: '#74b6aa', foamColor: '#e3efe9',
+  shoreBand1: 0.45, shoreBand2: 0.8, foam: 0.6, ripples: 0.05, flowSpeed: 0.5,
+  tone: 0.25, toneShadow: '#5f8f99', toneHigh: '#efe3c2', palette: true, paletteDither: 0.4,
+};
 
 /**
- * The art pass runs once per art pixel: atmosphere, edges, grading, toning and the palette lock
+ * Two passes. The art pass runs once per art pixel: edges, light shafts, grading, toning and the palette lock
  * (by far the most expensive part, so it must not run per screen pixel). The upscale pass then shows the
- * art image pixel-perfect with a sub-pixel offset for smooth panning. Night lighting runs two optional
- * half-resolution Gaussian passes before the art pass.
+ * art image pixel-perfect with a sub-pixel offset for smooth panning.
  */
 export function createPost(rt: THREE.WebGLRenderTarget) {
   const art = new THREE.WebGLRenderTarget(1, 1, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, depthBuffer: false });
-  const bloom = createBloom(rt);
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       tColor: { value: rt.texture }, tDepth: { value: rt.depthTexture }, uRes: { value: new THREE.Vector2() }, uScreen: { value: new THREE.Vector2() },
@@ -46,8 +53,6 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
       uExposure: { value: 1 }, uSat: { value: 1 }, uContrast: { value: 1 }, uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
       uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() }, uBgAlpha: { value: 1 },
-      uGardenMist: { value: 0 }, uBloomStrength: { value: 0 },
-      tBloom: { value: bloom.texture }, uBloomRadius: { value: 4 }, uBloomThreshold: { value: 0.4 }, uBloomWarmOnly: { value: 1 },
       uFogOn: { value: 0 }, uFogY: { value: -2.6 }, uFogInvVP: { value: new THREE.Matrix4() }, uFogColor: { value: new THREE.Vector3() },
       uTone: { value: 0 }, uToneShadow: { value: new THREE.Vector3(1, 1, 1) }, uToneHigh: { value: new THREE.Vector3(1, 1, 1) },
       tPalLut: { value: PALETTE_LUT }, uPalRgb: { value: PALETTE_RGB }, uPalOn: { value: 0 }, uPalDither: { value: 0.6 },
@@ -59,8 +64,6 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uniform float uEdges; uniform float uEdge; uniform float uRim; uniform vec3 uRimColor; uniform float uOutline; uniform float uTopOutline; uniform vec3 uOutlineColor;
       uniform float uShafts; uniform vec2 uShaftDir; uniform float uShaftWidth; uniform float uShaftSpeed;
       uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg; uniform float uBgAlpha;
-      uniform float uGardenMist; uniform float uBloomStrength;
-      uniform sampler2D tBloom;
       uniform float uFogOn; uniform float uFogY; uniform mat4 uFogInvVP; uniform vec3 uFogColor;
       uniform float uTone; uniform vec3 uToneShadow; uniform vec3 uToneHigh;
       uniform sampler2D tPalLut; uniform vec3 uPalRgb[${MAX_PAL}]; uniform float uPalOn; uniform float uPalDither;
@@ -98,11 +101,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
           gl_FragColor = vec4(mix(uBg, uFogColor, fog), 1.0);
           return;
         }
-        vec3 light = src.rgb;
-        if (uBloomStrength > 0.0) {
-          light += texture2D(tBloom, (px + 0.5) / uRes).rgb * uBloomStrength;
-        }
-        vec3 c = pow(max(light * uExposure, 0.0), vec3(1.0 / 2.2));
+        vec3 c = pow(max(src.rgb * uExposure, 0.0), vec3(1.0 / 2.2));
         if (uEdges > 0.5) {
           float d = D(px);
           float dUp = D(px + vec2(0.0, 1.0)), dDn = D(px - vec2(0.0, 1.0)), dL = D(px - vec2(1.0, 0.0)), dR = D(px + vec2(1.0, 0.0));
@@ -115,15 +114,6 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
           float s = vnoise(vec2(q + uTime * uShaftSpeed, 0.5)) * 0.7 + vnoise(vec2(q * 2.3 - uTime * uShaftSpeed * 0.6, 3.5)) * 0.3;
           float mask = smoothstep(0.55, 0.85, s) * uShafts;
           if (bayer4(px) < mask) c = c * vec3(1.1, 1.09, 1.0) + vec3(0.035, 0.03, 0.012);
-        }
-        if (uGardenMist > 0.0) {
-          vec2 ndc = (px + 0.5) / uRes * 2.0 - 1.0;
-          vec3 p = worldAt(ndc, D(px) * 2.0 - 1.0);
-          float hollow = 1.0 - smoothstep(0.0, 3.0, p.y);
-          float patches = 0.45 + 0.55 * vnoise(p.xz * 0.16 + vec2(uTime * 0.006, 0.0));
-          float depth = smoothstep(-0.75, 0.9, ndc.y);
-          float veil = uGardenMist * hollow * patches * (0.35 + 0.65 * depth);
-          c = mix(c, uFogColor, veil);
         }
         c = c * uGain + uLift * (1.0 - c);
         float l = dot(c, vec3(0.299, 0.587, 0.114)); c = mix(vec3(l), c, uSat);
@@ -177,7 +167,6 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
     renderArt(renderer: THREE.WebGLRenderer) {
       ensurePaletteLut(renderer);
       if (art.width !== rt.width || art.height !== rt.height) art.setSize(rt.width, rt.height);
-      if (u.uBloomStrength.value > 0) bloom.render(renderer, u.uBloomRadius.value, u.uBloomThreshold.value, u.uBloomWarmOnly.value);
       renderer.setRenderTarget(art); renderer.render(artScene, camera);
       return art;
     },
@@ -190,7 +179,6 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   U.uFormDir.value.set(Math.sin(az), Math.cos(az));
   sun.position.set(center.x + Math.cos(el) * Math.sin(az) * 40, Math.sin(el) * 40, center.z + Math.cos(el) * Math.cos(az) * 40);
   sun.target.position.copy(center);
-  U.uLightDir.value.copy(sun.position).sub(center).normalize();
   sun.intensity = Math.PI * P.sunIntensity; hemi.intensity = Math.PI * P.ambient;
   sun.castShadow = P.shadows; sun.shadow.radius = P.shadowSoftness;
   U.uT1.value = P.shadowBand; U.uT2.value = P.halfBand; U.uT3.value = P.highlightBand; U.uHalfMix.value = P.halfMix; U.uDither.value = P.dither;

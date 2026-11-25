@@ -6,13 +6,10 @@ import type { WorldTool } from '../tools/tools';
 import { SEASONS, type Season } from '../world/seasons';
 import { Terrain } from '../world/terrain';
 import { Water } from '../world/water';
-import { Features, lanternPaper } from '../world/features';
-import { shojiPaper } from '../objects/house/houseMesh';
-import { chochinRed } from '../objects/house/propsMesh';
+import { Features } from '../world/features';
 import { HALF, LH, N, Surface, World } from '../world/world';
 import { applyLook, createPost, type Look } from './post';
 import { makeRng, U } from './shared';
-import { DAY_LIGHTING } from './lighting';
 
 export type ThumbId = ItemId | WorldTool;
 
@@ -83,29 +80,18 @@ export class Thumbs {
     this.collectReadbacks();
     if (!this.jobs.length || this.pending.length >= 2) return;
     const r = this.renderer, prev = r.getRenderTarget();
-    // Always use approved daylight, including when previews share the night scene's materials.
-    const tint = U.uTint.value.clone(), night = U.uNight.value, lamps = U.uLampCount.value;
-    const leaf = U.uLeafLight.value, direction = U.uLightDir.value.clone();
-    const papers = [glassMat, shojiPaper, lanternPaper, chochinRed];
-    const paperColours = papers.map(m => m.color.clone());
+    // daytime, no lamps: the night state is restored by this frame's sky update
+    const tint = U.uTint.value.clone(), night = U.uNight.value, lamps = U.uLampCount.value, glass = glassMat.color.clone();
     const bg = typeof document === 'undefined' ? '' : document.body.style.background;
-    U.uTint.value.set(...DAY_LIGHTING.tint); U.uNight.value = 0; U.uLampCount.value = 0;
-    U.uLeafLight.value = DAY_LIGHTING.leaf;
-    ['#9fb4ba', '#ddd6c2', '#e6d8b8', '#b5352b'].forEach((c, i) => papers[i].color.set(c));
+    U.uTint.value.set(1, 1, 1); U.uNight.value = 0; U.uLampCount.value = 0; glassMat.color.set('#9fb4ba');
     const snowMapOn = U.uSnowMapOn.value; U.uSnowMapOn.value = 0; // the map belongs to the real island
-    const previousPlanes = r.clippingPlanes;
     r.clippingPlanes = this.planes;
-    try {
-      const [id, canvas] = this.jobs.shift()!;
-      this.one(id, this.look, this.season, this.elev, canvas);
-    } finally {
-      r.clippingPlanes = previousPlanes;
-      U.uSnowMapOn.value = snowMapOn; U.uTint.value.copy(tint); U.uNight.value = night; U.uLampCount.value = lamps;
-      U.uLeafLight.value = leaf; U.uLightDir.value.copy(direction);
-      papers.forEach((m, i) => m.color.copy(paperColours[i]));
-      if (typeof document !== 'undefined') document.body.style.background = bg;
-      r.setRenderTarget(prev);
-    }
+    const [id, canvas] = this.jobs.shift()!;
+    this.one(id, this.look, this.season, this.elev, canvas);
+    r.clippingPlanes = [];
+    U.uSnowMapOn.value = snowMapOn; U.uTint.value.copy(tint); U.uNight.value = night; U.uLampCount.value = lamps; glassMat.color.copy(glass);
+    if (typeof document !== 'undefined') document.body.style.background = bg;
+    r.setRenderTarget(prev);
   }
 
   private paint(id: ThumbId, canvas: ThumbCanvas) {
@@ -248,10 +234,8 @@ export class Thumbs {
     Object.assign(this.cam, { left: mx - half, right: mx + half, top: my + half, bottom: my - half });
     this.cam.updateProjectionMatrix();
 
-    // Light it with the approved daylight, then render and read the finished pixels back.
+    // light it like the island at midday, then render and read the finished pixels back
     applyLook(look, this.sun, this.hemi, this.post.mat, center);
-    this.hemi.color.setRGB(...DAY_LIGHTING.skyColor);
-    this.hemi.groundColor.setRGB(...DAY_LIGHTING.groundColor);
     const u = this.post.mat.uniforms;
     u.uRes.value.set(THUMB, THUMB); u.uBgAlpha.value = 0;
     // outlines are measured in depth units: keep the same thickness as on the island

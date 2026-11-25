@@ -104,7 +104,7 @@ export function createLookPanel(onChange: (t: Tuning) => void, onResetAll: () =>
   show(shown);
   createDialRoot({ target: host, position: 'top-right', theme: 'dark' });
   const kit = createDialKit('Look', CONFIG as never, {
-    id: 'niwa-look-3', // isolate the approved daylight defaults from older persisted lighting values
+    id: 'niwa-look-2', // new id: values saved for the old look would otherwise override the calm defaults
     persist: true,
     onAction: (path: string) => {
       const key = path.split('.').pop()!;

@@ -68,8 +68,6 @@ export const U = {
   uTint: { value: new THREE.Vector3(1, 1, 1) }, uNight: { value: 0 },
   uLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uLampCount: { value: 0 },
   uLampColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
-  uLampGain: { value: 1 }, uLampShape: { value: 0 },
-  uLeafLight: { value: 0 }, uLightDir: { value: new THREE.Vector3(0, 1, 0) },
   // winter: snow settles on up-facing surfaces
   uPPU: { value: PPU },
   uSnow: { value: 0 }, uSnowColor: { value: new THREE.Vector3(0.74, 0.83, 0.95) },
@@ -87,9 +85,7 @@ float bayer4(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4;
   float m[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.); return m[i] / 16.0; }
 `;
 
-const TOON_HEAD = `uniform float uLampGain; uniform float uLampShape;
-uniform float uLeafLight; uniform float uFoliage; uniform vec3 uLightDir;
-varying vec3 vWPos; varying vec3 vWNrm; uniform float uPPU;
+const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm; uniform float uPPU;
 uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor;
 uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable; uniform float uSnowUp; uniform float uSnowMix; uniform float uSnowCover; uniform float uSnowGround;
 uniform sampler2D uSnowMap; uniform float uSnowMapOn;
@@ -162,11 +158,6 @@ const TOON_BODY = `
   if (L < uT1) c *= sT;
   else if (L < uT2) c *= mix(sT, vec3(1.0), uHalfMix);
   else if (L >= uT3 && !snowed) c *= uHighTint; // no warm highlight on snow: it only dithered into yellow specks
-  // A restrained transmission term lights thin canopy edges facing away from the sun.
-  if (uFoliage > 0.0 && uLeafLight > 0.0 && !snowed) {
-    float through = pow(max(0.0, dot(-normalize(vWNrm), uLightDir)), 2.0);
-    c += albedo * vec3(1.15, 1.0, 0.55) * through * uLeafLight;
-  }
   c *= uTint;
   // lamp light: a few hard-edged steps, dithered between them, like hand-painted light pools
   if (uNight > 0.01) {
@@ -174,13 +165,10 @@ const TOON_BODY = `
     for (int i = 0; i < ${MAX_LAMPS}; i++) {
       if (i >= uLampCount) break;
       vec4 l = uLamps[i];
-      vec3 delta = l.xyz - vWPos;
-      float reach = max(0.0, 1.0 - length(delta) / l.w);
-      float facing = 0.3 + 0.7 * max(0.0, dot(normalize(vWNrm), normalize(delta + vec3(0.0, 0.0001, 0.0))));
-      g += reach * mix(1.0, facing * (0.65 + 0.35 * reach), uLampShape);
+      g += max(0.0, 1.0 - distance(vWPos, l.xyz) / l.w);
     }
     float q = floor(min(g, 1.0) * 3.0 + bayer4(gl_FragCoord.xy) * 0.95) / 3.0;
-    c += albedo * uLampColor * q * uNight * 1.25 * uLampGain;
+    c += albedo * uLampColor * q * uNight * 1.25;
   }
   outgoingLight = c;
 }
@@ -415,7 +403,6 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U);
     s.uniforms.uDitherScale = { value: ditherScale };
-    s.uniforms.uFoliage = { value: clumps ? 1 : 0 };
     s.uniforms.uAccentOn = { value: accent ? 1 : 0 };
     s.uniforms.uShadowHue = { value: shadowHue };
     s.uniforms.uForm = { value: form };
