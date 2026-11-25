@@ -25,7 +25,7 @@ export interface Model {
   crown?: { x: number; z: number; r: number; top: number };
   /** A grown tree's extent (world units, relative to where it stands): the box its handles are drawn on. */
   box?: THREE.Box3;
-  /** A house's ground-floor doors (local space) and the side each is in (0 front, 1 right, 2 back, 3 left). */
+  /** Path connection points at ground-floor doors or their stair feet (local space), with each door's side. */
   doors?: { at: THREE.Vector3; d: 0 | 1 | 2 | 3 }[];
   /** Stretch a grown tree to a height and spread in place (while its handles are dragged). */
   reshape?: (shape: Shape) => void;

@@ -1,9 +1,11 @@
 import type { Rng } from '../build';
 import { TUNE } from '../../tune';
-import { doorHole, spread, windowHole, type Bay, type Fill, type OpeningCtx } from './openings';
+import { doorHole, isDoor, spread, windowHole, type Bay, type Fill, type OpeningCtx } from './openings';
 import type { Dir, Roof } from './plan';
 import { isView, type Edge, type HouseSite } from './site';
-import { planProps, PROP_ROLLS, type Prop } from './props';
+import { planProps, propBounds, PROP_ROLLS, type Decoration, type Prop } from './props';
+import { canReach, planAccesses, sideTile, type AccessPlan } from './terrain';
+import { steppedBody, type UpperBody } from './massing';
 
 /**
  * The townhouse: the menu's house. Its storeys and frontage are set (by the player, later with handles); the seed
@@ -34,6 +36,8 @@ export interface Level {
   tier: Tier | null;
 }
 export interface TownPlan {
+  /** A smaller upper range, above a sloped roof over the exposed ground floor. */
+  upper?: UpperBody;
   storeys: number;
   /** Frontage and depth in tiles. */
   tw: number;
@@ -61,10 +65,14 @@ export interface TownPlan {
    * frontage, then j toward the front). Built up in stone, or on stilts where it falls far.
    */
   ground: { under: number[] } | null;
+  /** Ground and surface outside each side, retained for entrance and foundation construction. */
+  site?: HouseSite;
+  accesses: AccessPlan[];
   /** A row house (nagaya: long and shallow): its front a run of units, each its own door and window. */
   nagaya: boolean;
   /** Lanterns, a sign, plants, a bicycle… (see props.ts). */
   props: Prop[];
+  decoration: Decoration;
   /** A small pent roof low on a side, over bays [from, to]. */
   sidePent: { d: 1 | 3; from: number; to: number; out: number; slope: number; y: number } | null;
   doorEnd: 'left' | 'right';
@@ -140,7 +148,7 @@ export function tileBay(g: Geo, n: number, d: number, i: number) {
  * `site`: what lies around the house (see HouseSite). Without one (the menu's thumbnail, the audit's bare runs)
  * the house stands alone with its door at the front. `role`: the main house, or a wing of a merged house.
  */
-export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.buildings.houseScale, site?: HouseSite, role: 'main' | 'wing' = 'main'): TownPlan {
+export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.buildings.houseScale, site?: HouseSite, role: 'main' | 'wing' = 'main', step?: 1 | 3): TownPlan {
   storeys = Math.max(STOREYS[0], Math.min(STOREYS[1], Math.round(storeys)));
   const fw = tw / scale, fd = td / scale;
   const single = storeys === 1;
@@ -187,7 +195,7 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
   const tierSides = (wrap === 'front' ? [0] : wrap === 'sides' ? [0, 1, 3] : [0, 1, 2, 3]).filter((d) => !closed(d) && !holds(d)) as Dir[];
   // (in a row the pent roofs meet at the party walls: one depth, so they run on as one)
   const tierOut = anyParty ? (single ? 0.41 : 0.46) : single ? 0.38 + 0.06 * outRoll : 0.42 + 0.08 * outRoll;
-  const balconyOn = !single && balconyRoll < 0.55;
+  const balconyOn = !single && step === undefined && balconyRoll < 0.55;
 
   // ---------- body in its lot: what reaches out past each wall, and a doorstep's room at the front ----------
   // ---------- the side it opens to: the back or a side with the longest run of water or garden past it ----------
@@ -197,9 +205,10 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
     return best;
   };
   let open: Dir | null = null, openRun = 0;
+  const viewAt = (d: Dir, t: number) => !!site && isView(site.sides[d].tiles[t]) && (site.sides[d].terrain?.[t]?.height ?? 0) <= 0.08;
   for (const d of [2, 1, 3] as Dir[]) {
     if (closed(d) || !site) continue;
-    const [a, b] = longest(site.sides[d].tiles, isView);
+    const [a, b] = longest(site.sides[d].tiles, (_, t) => viewAt(d, t));
     if (b - a + 1 > openRun) { openRun = b - a + 1; open = d; }
   }
 
@@ -207,6 +216,11 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
   const reach = [0, 1, 2, 3].map((d) => d === 0 && role === 'main' ? FRONT_REACH : Math.max(eave, tierSides.includes(d as Dir) ? tierOut : 0, d === open ? VERANDA_OUT : 0));
   const inset = reach.map((r, d) => (party[d] ? PARTY_GAP : joined[d] ? -JOIN_REACH : r - OVERHANG)) as TownPlan['inset'];
   if (!joined[0] && role === 'main') inset[0] += 0.22;
+  // Preset ranges share an exact wall line; this never changes the rules for older joined saves.
+  if (site?.fitted) for (const d of [0, 1, 2, 3]) {
+    if (joined[d]) inset[d] = -0.08;
+    else if (holds(d)) inset[d] = 0.04;
+  }
   // the roof stops at a party wall's line, and at a wing's end in under the part it joins
   const cut = (d: number) => (party[d] ? PARTY_GAP - 0.01 : joined[d] ? 0.01 : eave);
   const hw = (fw - inset[1] - inset[3]) / 2, cx = (inset[3] - inset[1]) / 2;
@@ -274,8 +288,18 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
   // nearest the path's front end; a path at the back: a back door to it (as well). The door is never against another
   // part of the house: the front's bays nearest that end, else a side's nearest the front. A wing has a door only
   // where a path comes to it.
-  const pathTiles = (d: number) => closed(d) ? [] : (site?.sides[d].tiles ?? []).map((e, i) => (e === 'path' ? i : -1)).filter((i) => i >= 0);
-  const doorable = (d: number, j: number) => lookOut(d).includes(j) && faces(d, j) !== 'rim';
+  const pathTiles = (d: number) => closed(d) ? [] : (site?.sides[d].tiles ?? []).map((e, i) => (e === 'path' && canReach(site, d as Dir, i, levels[0].floor * scale) ? i : -1)).filter((i) => i >= 0);
+  const doorable = (d: number, j: number) => {
+    if (!lookOut(d).includes(j) || faces(d, j) === 'rim') return false;
+    const side = d as Dir, bw = bwOf(d), x = -(d % 2 ? hd : hw) + (j + 0.5) * bw;
+    const a = sideTile(geo, side, x - (bw - 0.06) / 2), b = sideTile(geo, side, x + (bw - 0.06) / 2);
+    const height = site?.sides[d].terrain?.[tileOfBay(d, j)]?.height ?? 0;
+    for (let t = a; t <= b; t++) {
+      if (!canReach(site, side, t, levels[0].floor * scale)) return false;
+      if (Math.abs((site?.sides[d].terrain?.[t]?.height ?? height) - height) > 0.06) return false;
+    }
+    return true;
+  };
   let end = doorEnd, entry: TownPlan['entry'] = null, backPath = -1;
   // (a side's tiles run left to right seen from outside: the right side's from its front end, the left side's from its back)
   const sideEntry = (only: (d: Dir) => number[]) => ([3, 1] as const).map((d) => ({ d, at: only(d) })).filter((s) => s.at.length)
@@ -322,9 +346,10 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
     const from = atFront ? door : 0;
     for (const j of open0) {
       if (atFront && j === door) continue;
-      front0[j] = (j - from) % 2 === 0 ? { fill: 'board', hole: doorHole(j % 3 === 0 ? 'plankdoor' : 'koshido', bwOf(0), ctx(g0), rng) }
+      front0[j] = (j - from) % 2 === 0 ? doorable(0, j) ? { fill: 'board', hole: doorHole(j % 3 === 0 ? 'plankdoor' : 'koshido', bwOf(0), ctx(g0), rng) } : { fill: 'board' }
         : { fill: 'board', hole: windowHole('koshi', bwOf(0), ctx(g0), rng) };
     }
+    nagaya = front0.filter((b) => isDoor(b.hole)).length >= 2;
   }
   g0.sides[0] = front0;
 
@@ -348,7 +373,7 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
   // clear of a door; its own pent roof over it unless the storeys' one runs along that side
   let veranda: TownPlan['veranda'] = null;
   if (open !== null) {
-    const d = open, [a, b] = longest([...Array(count(d)).keys()], (j) => isView(faces(d, j)) && !(entry?.d === d && entry.bay === j) && !(d === 2 && j === backPath));
+    const d = open, [a, b] = longest([...Array(count(d)).keys()], (j) => viewAt(d, tileOfBay(d, j)) && !(entry?.d === d && entry.bay === j) && !(d === 2 && j === backPath));
     if (b - a >= 1) {
       const out = VERANDA_OUT, covered = !single && tierSides.includes(d);
       veranda = { d, from: a, to: b, deep: VERANDA_DECK, skirt: covered ? null : { out, slope: TIER_SLOPE, y: g0.head + 0.1 + TIER_SLOPE * out } };
@@ -383,7 +408,7 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
   if (backPath >= 0) g0.sides[2][backPath] = { fill: 'board', hole: doorHole('plankdoor', bwOf(2), ctx(g0), rng) };
   else if (backDoor && !closed(2) && !mostly(2, (e) => e === 'rim')) {
     // (in a bay that looks out on something: not onto the veranda, out over the edge or against a neighbour)
-    const back = g0.sides[2], free = lookOut(2).filter((i) => !back[i].hole && back[i].fill !== 'shoji' && faces(2, i) !== 'rim');
+    const back = g0.sides[2], free = lookOut(2).filter((i) => !back[i].hole && back[i].fill !== 'shoji' && doorable(2, i));
     if (free.length) { const i = free[Math.floor(rng() * free.length)]; back[i] = { fill: 'board', hole: doorHole('plankdoor', bwOf(2), ctx(g0), rng) }; }
   }
 
@@ -406,13 +431,39 @@ export function planTown(rng: Rng, storeys = 2, tw = 3, td = 3, scale = TUNE.bui
   }
 
   // the things about the house: against bays that look out on something (not over the edge)
-  const props = planProps({
+  const { props, decoration } = planProps({
     levels, lens: [2 * hw, 2 * hd, 2 * hw, 2 * hd], entry, role, balcony, veranda, sidePent,
+    shop: middle === 'lattice',
+    room: [inset[0], inset[1], inset[2], inset[3]],
+    roofY: g0.tier ? g0.tier.y - g0.tier.slope * 0.4 : g0.plate,
     free: (d, j) => lookOut(d).includes(j) && faces(d, j) !== 'rim',
+    supported: (d, x0, x1) => {
+      if (!site?.under) return true;
+      const n = d % 2 === 0 ? tw : td, offset = [cx, -cz, -cx, cz][d];
+      const a = Math.max(0, Math.floor((x0 + offset) * scale + n / 2));
+      const b = Math.min(n - 1, Math.floor((x1 + offset) * scale + n / 2 - 1e-6));
+      for (let t = a; t <= b; t++) {
+        const [i, j] = d === 0 ? [t, td - 1] : d === 1 ? [tw - 1, td - 1 - t] : d === 2 ? [tw - 1 - t, 0] : [0, t];
+        if ((site.under[j * tw + i] ?? 0) / scale > 0.08) return false;
+      }
+      return true;
+    },
   }, propRolls);
 
-  return {
-    props, storeys, tw, td, scale, fw, fd, cx, cz, hw, hd, plinth, levels, roof, balcony, sidePent, veranda, nagaya, doorEnd: end,
-    ground: site?.under && Math.max(...site.under) > 0.06 ? { under: site.under } : null, entry, role, joined, party, inset, ...look,
+  const plan = {
+    props, decoration, storeys, tw, td, scale, fw, fd, cx, cz, hw, hd, plinth, levels, roof, balcony, sidePent, veranda, nagaya, doorEnd: end,
+    ground: site?.under ? { under: site.under } : null, site, entry, role, joined, party, inset, ...look,
   };
+  const result: TownPlan = { ...plan, accesses: planAccesses(plan) };
+  if (step !== undefined) {
+    result.upper = steppedBody(result, step);
+    if (result.upper) {
+      // The first upper windows sit above the lower range's roof flashing.
+      for (const side of levels[1].sides) for (const bay of side) if (bay.hole)
+        bay.hole.y0 = Math.min(bay.hole.y1 - 0.18, Math.max(bay.hole.y0, result.upper.collarY + 0.08));
+      const clearY = result.upper.collarY + 0.06;
+      result.props = result.props.filter((pr) => pr.level !== 1 || propBounds(pr, levels[1], levels[0].tier?.y ?? levels[0].plate).every((b) => b.y0 >= clearY));
+    }
+  }
+  return result;
 }

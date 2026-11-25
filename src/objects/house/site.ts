@@ -5,7 +5,7 @@ import type { Dir } from './plan';
  * what lies just past each tile along it, left to right seen from outside. Read by the world (Objects.houseSiteFor),
  * used by the plan (where the door goes, which walls get windows, which run up against a neighbour).
  *
- * - `path`: a path on the same level, `water`: water (or water just past a strip of bank), `garden`: raked gravel,
+ * - `path`: a path, `water`: water (or water just past a strip of bank), `garden`: raked gravel,
  *   trees or garden things close by, `rim`: the island's edge (no land), `step`: ground on another level,
  *   `house`: another townhouse, `building`: any other building, `open`: the rest.
  */
@@ -15,6 +15,9 @@ export const isView = (e: Edge) => e === 'water' || e === 'garden';
 
 export interface SideSite {
   tiles: Edge[];
+  /** Outside ground at each tile's centre, relative to this part's floor base (world units).
+   * Surface and elevation are independent: a lower path is still a path. */
+  terrain?: { height: number; clear: boolean; stone?: boolean }[];
   /**
    * A party wall: the whole side runs against one neighbouring townhouse lined up with this one (a left or right
    * side, the two fronts the same way). The houses then build up to the line between them, as a street does.
@@ -26,6 +29,8 @@ export interface SideSite {
   wing?: number[];
 }
 export interface HouseSite {
+  /** Fitted contacts inside one generated notched lot. */
+  fitted?: boolean;
   sides: [SideSite, SideSite, SideSite, SideSite];
   /**
    * The ground under this part: its floor's height above the house's (world units; a merged house's parts may stand
@@ -36,11 +41,14 @@ export interface HouseSite {
   under?: number[];
   /** Storeys this part grows downward (its ground a full storey below the house's floor): 0 or 1. */
   extra?: number;
+  /** Existing island growing conditions, in the same tile order as `under`. */
+  environment?: { moisture: number; shade: number }[];
 }
 
 /** Changes only when something a house would show changed (it is rebuilt then). */
-export const houseSiteKey = (s: HouseSite) => (s.under ? `${s.extra ?? 0}/${(s.base ?? 0).toFixed(2)}:${s.under.map((v) => v.toFixed(2)).join(',')};` : '') + s.sides.map((d) => (d.party ? 'P' : '') + (d.join ? 'J' : '') + (d.wing ? `W${d.wing.join('')}` : '')
-  + d.tiles.map((e) => e[0]).join('')).join('|');
+export const houseSiteKey = (s: HouseSite) => (s.fitted ? 'F' : '') + (s.under ? `${s.extra ?? 0}/${(s.base ?? 0).toFixed(2)}:${s.under.map((v) => v.toFixed(2)).join(',')};` : '') + s.sides.map((d) => (d.party ? 'P' : '') + (d.join ? 'J' : '') + (d.wing ? `W${d.wing.join('')}` : '')
+  + d.tiles.map((e) => e[0]).join('') + (d.terrain ? ':' + d.terrain.map((t) => `${t.height.toFixed(2)},${+t.clear},${+!!t.stone}`).join(';') : '')).join('|')
+  + (s.environment ? '/' + s.environment.map((e) => `${e.moisture.toFixed(1)},${e.shade.toFixed(1)}`).join(';') : '');
 
 
 /** A house's sites, one per part (see Objects.houseSitesFor). */

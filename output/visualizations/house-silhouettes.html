@@ -1,0 +1,146 @@
+<div id="niwa-house-shapes">
+  <div class="viz-controls">
+    <label class="form-label">Geometry direction
+      <select class="form-select" id="niwa-shape-choice" aria-label="Geometry direction">
+        <option value="stepped">Stepped upper floor</option>
+        <option value="notch">Garden notch</option>
+        <option value="gable">Cross gable and porch</option>
+        <option value="corner">Clipped corner</option>
+        <option value="terrace">Split levels on a slope</option>
+      </select>
+    </label>
+    <label class="form-check"><input class="form-check-input" type="checkbox" id="niwa-shape-solid"><span class="form-check-label">Silhouette only</span></label>
+  </div>
+  <div class="shape-comparison">
+    <figure><div class="shape-drawing" id="niwa-shape-before"></div><figcaption>Current mass</figcaption></figure>
+    <figure><div class="shape-drawing" id="niwa-shape-after"></div><figcaption id="niwa-shape-caption">Stepped upper floor</figcaption></figure>
+  </div>
+  <div class="text-small" aria-live="polite" id="niwa-shape-detail">A smaller upper floor exposes a lower roof around the house.</div>
+</div>
+<style>
+#niwa-house-shapes { display: grid; gap: calc(var(--font-size-base) * 1); color: var(--foreground); }
+#niwa-house-shapes .shape-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--font-size-base) * 1.5); }
+#niwa-house-shapes figure { margin: 0; min-width: 0; }
+#niwa-house-shapes figcaption { text-align: center; font-weight: 500; }
+#niwa-house-shapes .shape-drawing { width: 100%; }
+#niwa-house-shapes .shape-drawing svg { display: block; width: 100%; }
+#niwa-house-shapes .shape-drawing polygon { stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+@media (max-width: 500px) { #niwa-house-shapes .shape-comparison { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('niwa-house-shapes');
+  const choice = root.querySelector('#niwa-shape-choice');
+  const solid = root.querySelector('#niwa-shape-solid');
+  const before = root.querySelector('#niwa-shape-before');
+  const after = root.querySelector('#niwa-shape-after');
+  const caption = root.querySelector('#niwa-shape-caption');
+  const detail = root.querySelector('#niwa-shape-detail');
+  const ideas = {
+    stepped: { name: 'Stepped upper floor', cue: 'A smaller upper floor exposes a lower roof around the house.' },
+    notch: { name: 'Garden notch', cue: 'A garden-sized cutout opens the footprint into an L.' },
+    gable: { name: 'Cross gable and porch', cue: 'A projecting entrance and a second roof direction break the long roofline.' },
+    corner: { name: 'Clipped corner', cue: 'A diagonal wall and hipped roof soften the outer corner.' },
+    terrace: { name: 'Split levels on a slope', cue: 'Two lower masses step down with the ground.' }
+  };
+  const face = (pts, tone, extra = {}) => ({ pts, tone, ...extra });
+  function box(f, x0, x1, z0, z1, y0, y1) {
+    f.push(face([[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]], 'front'));
+    f.push(face([[x1,y0,z0],[x1,y0,z1],[x1,y1,z1],[x1,y1,z0]], 'side'));
+    f.push(face([[x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1]], 'top'));
+  }
+  function roof(f, x0, x1, z0, z1, y, rise, along = 'x') {
+    if (along === 'z') {
+      const swapped = [];
+      roof(swapped, z0, z1, x0, x1, y, rise);
+      swapped.forEach(a => f.push(face(a.pts.map(([x,yy,z]) => [z,yy,x]), a.tone)));
+      return;
+    }
+    const mid = (z0 + z1) / 2;
+    f.push(face([[x0,y,z0],[x1,y,z0],[x1,y+rise,mid],[x0,y+rise,mid]], 'roofBack'));
+    f.push(face([[x1,y,z0],[x1,y,z1],[x1,y+rise,mid]], 'gable'));
+    f.push(face([[x0,y,z1],[x1,y,z1],[x1,y+rise,mid],[x0,y+rise,mid]], 'roof'));
+  }
+  function house(f, x0, x1, z0, z1, y0, y1, rise, axis = 'x') {
+    box(f, x0, x1, z0, z1, y0, y1);
+    roof(f, x0-.13, x1+.13, z0-.13, z1+.13, y1, rise, axis);
+  }
+  function build(kind) {
+    const f = [];
+    if (kind === 'current') house(f, -1.8, 1.8, -1.3, 1.3, 0, 2.15, .75);
+    if (kind === 'stepped') {
+      house(f, -1.8, 1.8, -1.3, 1.3, 0, 1.05, .22);
+      house(f, -1.6, .8, -1.15, .7, 1.05, 2.15, .65);
+    }
+    if (kind === 'notch') {
+      house(f, -1.8, 1.8, -1.3, -.1, 0, 2.05, .6);
+      house(f, .55, 1.8, -.1, 1.3, 0, 1.1, .5, 'z');
+      f.push(face([[-1.65,.015,.1],[.3,.015,.1],[.3,.015,1.2],[-1.65,.015,1.2]], 'garden'));
+    }
+    if (kind === 'gable') {
+      house(f, -1.8, 1.8, -1.3, 1.1, 0, 2, .75);
+      house(f, -.65, .65, .65, 1.48, 0, 1.15, .55, 'z');
+      roof(f, -.65, .65, .15, 1.46, 2.05, .61, 'z');
+    }
+    if (kind === 'corner') {
+      const footprint = [[-1.8,-1.3],[1.8,-1.3],[1.8,.5],[1,1.3],[-1.8,1.3]];
+      for (let i=0; i<footprint.length; i++) {
+        const a = footprint[i], b = footprint[(i+1)%footprint.length];
+        if (i === 0 || i === 4) continue;
+        f.push(face([[a[0],0,a[1]],[b[0],0,b[1]],[b[0],2.15,b[1]],[a[0],2.15,a[1]]], i === 1 ? 'side' : 'front'));
+      }
+      const a=[-1.92,2.15,-1.42], b=[1.92,2.15,-1.42], c=[1.92,2.15,.55], d=[1.05,2.15,1.42], e=[-1.92,2.15,1.42];
+      const l=[-.85,2.92,-.05], r=[.75,2.92,-.05];
+      f.push(face([a,b,r,l],'roofBack'), face([b,c,r],'roofBack'), face([c,d,r],'roof'), face([d,e,l,r],'roof'), face([e,a,l],'roofBack'));
+    }
+    if (kind === 'terrace') {
+      box(f, -1.85, -.15, -1.35, 1.35, 0, .6);
+      house(f, -1.8, -.15, -1.3, 1.3, .6, 2.05, .62, 'z');
+      house(f, -.15, 1.8, -1.3, 1.3, 0, 1.15, .53, 'z');
+    }
+    return f;
+  }
+  const palette = {
+    front: 'color-mix(in srgb,var(--foreground) 9%,var(--background))',
+    side: 'color-mix(in srgb,var(--foreground) 18%,var(--background))',
+    top: 'color-mix(in srgb,var(--foreground) 5%,var(--background))',
+    roof: 'color-mix(in srgb,var(--foreground) 31%,var(--background))',
+    roofBack: 'color-mix(in srgb,var(--foreground) 22%,var(--background))',
+    gable: 'color-mix(in srgb,var(--foreground) 6%,var(--background))',
+    garden: 'color-mix(in srgb,var(--foreground) 5%,var(--background))'
+  };
+  const project = ([x,y,z]) => [x-z, .45*(x+z)-y];
+  const outline = [[-2.15,0,-1.65],[2.15,0,-1.65],[2.15,0,1.65],[-2.15,0,1.65]];
+  const projected = ['current', ...Object.keys(ideas)].flatMap(k => build(k).flatMap(f => f.pts)).concat(outline).map(project);
+  const minX = Math.min(...projected.map(p => p[0])), maxX = Math.max(...projected.map(p => p[0]));
+  const minY = Math.min(...projected.map(p => p[1])), maxY = Math.max(...projected.map(p => p[1]));
+  function draw(target, kind, label) {
+    const W = target.clientWidth || 340;
+    const s = (W-24)/(maxX-minX), H = (maxY-minY)*s+24;
+    const pts = p => p.map(project).map(([x,y]) => `${(12+(x-minX)*s).toFixed(2)},${(12+(y-minY)*s).toFixed(2)}`).join(' ');
+    const f = build(kind);
+    f.sort((a,b) => a.pts.reduce((s,[x,y,z])=>s+x+z+1.3*y,0)/a.pts.length - b.pts.reduce((s,[x,y,z])=>s+x+z+1.3*y,0)/b.pts.length);
+    const stroke = solid.checked ? 'var(--foreground)' : 'color-mix(in srgb,var(--foreground) 45%,var(--background))';
+    target.innerHTML = `<svg width="${W}" height="${H.toFixed(2)}" viewBox="0 0 ${W} ${H.toFixed(2)}" role="img" aria-label="${label}; conceptual massing sketch within a rectangular lot"><title>${label}</title><polygon points="${pts(outline)}" fill="none" stroke="var(--border)" stroke-width="1"/>${f.map(a=>`<polygon points="${pts(a.pts)}" fill="${solid.checked && a.tone !== 'garden' ? 'var(--foreground)' : palette[a.tone]}" stroke="${solid.checked && a.tone === 'garden' ? 'var(--border)' : stroke}" stroke-width=".9"/>`).join('')}</svg>`;
+  }
+  function paint() {
+    const idea = ideas[choice.value] || ideas.stepped;
+    draw(before, 'current', 'Current mass'); draw(after, choice.value, idea.name);
+    caption.textContent = idea.name; detail.textContent = idea.cue;
+  }
+  function restore(state) {
+    const saved = state?.modelContent;
+    if (saved && ideas[saved.direction]) choice.value = saved.direction;
+    if (typeof saved?.silhouetteOnly === 'boolean') solid.checked = saved.silhouetteOnly;
+    paint();
+  }
+  function change() {
+    paint();
+    if (window.openai?.setWidgetState) window.openai.setWidgetState({ modelContent: { direction: choice.value, silhouetteOnly: solid.checked }, privateContent: null }).catch(()=>{});
+  }
+  choice.addEventListener('change', change); solid.addEventListener('change', change);
+  window.addEventListener('openai:set_globals', e => { if (e.detail?.globals?.widgetState) restore(e.detail.globals.widgetState); });
+  restore(window.openai?.widgetState);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(paint).observe(root);
+})();
+</script>

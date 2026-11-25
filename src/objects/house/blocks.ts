@@ -1,7 +1,8 @@
 /**
  * A house's footprint as blocks: rectangles of tiles in the house's own frame (i along its frontage, j toward its
- * front), each with its storeys. A house is one block; placing a house over another adds a block to it (one house,
- * the older one's seed). The footprint is the blocks' union; to build it, the union is cut into rectangles (parts),
+ * front), each with its storeys. New houses use one block; older saved houses may contain several
+ * joined blocks. The footprint is the blocks' union. A single lot gets its seeded ranges from massing.ts;
+ * older joined unions are cut into rectangles (parts),
  * the highest and largest one the main house, the rest its wings. Pure: shared by the world, the plan and the audit.
  */
 export interface Block { i: number; j: number; w: number; d: number; h: number }
