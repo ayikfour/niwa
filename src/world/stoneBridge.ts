@@ -1,5 +1,5 @@
 import { hash3 } from '../render/shared';
-import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, bridgeKind, bridgeLanding, deckBottom, deckCode, deckTop, joinedDeck, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE_ARCH_RING, bridgeKind, bridgeLanding, bridgeUnderpass, deckBottom, deckCode, deckTop, joinedDeck, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import { DIRS, HALF, type World } from './world';
 
 /** Bearing spacing and grade limits for garden slabs, in world/tile units. */
@@ -10,34 +10,43 @@ export interface StoneSlab {
   /** Walking height at the centre and change from the negative to positive local end. */
   top: number; rise: number; seed: number; tiles: BridgeTile[]; landing: boolean;
 }
-export interface StonePier { x: number; z: number; direction: number; width: number; base: number; top: number; wet: boolean }
-export interface StoneLayout { slabs: StoneSlab[]; piers: StonePier[]; problem: string | null }
+export interface StonePier { x: number; z: number; direction: number; length: number; width: number; base: number; top: number; wet: boolean }
+export interface StoneArch {
+  x: number; z: number; direction: number; length: number; width: number;
+  /** Upper masonry plane at the crown, grade along the span, and opening rise. */
+  top: number; grade: number; opening: number; seed: number;
+}
+export interface StoneLayout { slabs: StoneSlab[]; piers: StonePier[]; abutments: StonePier[]; arches: StoneArch[]; problem: string | null }
 type PathAt = (x: number, z: number, radius: number) => boolean;
 
 /** One deterministic layout shared by validation, drawing, previews and picking. Piers are required. */
 export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckProfile>, pathAt: PathAt = (x, z) => {
   const [tx, tz] = W.tileAt(x, z); return W.isPath(tx, tz);
 }): StoneLayout {
-  const slabs: StoneSlab[] = [], piers: StonePier[] = [], visited = new Set<number>();
+  const slabs: StoneSlab[] = [], piers: StonePier[] = [], abutments: StonePier[] = [], arches: StoneArch[] = [], visited = new Set<number>();
   let problem: string | null = null;
   const fail = (why: string) => { problem ??= why; };
   const isStone = (tile: BridgeTile) => !!deckCode(W, ...tile) && bridgeKind(W, ...tile) === BridgeKind.Stone;
   const add = (x: number, z: number, direction: number, length: number, width: number, a: number, b: number, tiles: BridgeTile[], landing = false) => {
     if (length <= 0) return;
     const seed = hash3(tiles[0][0], tiles[0][1], Math.round((x + z) * 32), 1701);
-    slabs.push({ x, z, direction, length: length - JOINT, width, top: deckTop((a + b) / 2), rise: (b - a) * (length - JOINT) / length, seed, tiles, landing });
+    // Ends on a bank stay on the exact ground sample. Only structural joints get a gap.
+    const gap = landing ? 0 : JOINT;
+    slabs.push({ x, z, direction, length: length - gap, width, top: deckTop((a + b) / 2), rise: (b - a) * (length - gap) / length, seed, tiles, landing });
     if (Math.abs(b - a) / length > STONE_MAX_GRADE + 1e-5) fail('stone slabs need gentler banks; lower the high bank or lengthen the crossing');
   };
-  const pier = (x: number, z: number, direction: number, width: number, height: number) => {
+  const pier = (x: number, z: number, direction: number, width: number, height: number, length = PIER_HALF * 2, bank = false, bankFoot = bank) => {
     let low = Infinity, high = -Infinity, wet = false;
     const [ax, az] = DIRS[direction];
-    for (const u of [-PIER_HALF, 0, PIER_HALF]) for (const v of [-width / 2, 0, width / 2]) {
+    for (const u of [-length / 2, 0, length / 2]) for (const v of [-width / 2, 0, width / 2]) {
       const px = x + ax * u + az * v, pz = z + az * u + ax * v, [tx, tz] = W.tileAt(px, pz);
       if (!W.hasLand(tx, tz) || !W.onDrawnLand(px, pz)) { fail('stone piers need solid ground or a riverbed; use wood across empty sky'); return; }
-      if (W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz) || pathAt(px, pz, 0.08)) { fail('a required stone pier would block a path, fence or building'); return; }
+      if (W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz) || (!bankFoot && pathAt(px, pz, 0.08))) { fail('a required stone pier would block a path, fence or building'); return; }
       const water = W.waterAt(px, pz), inWater = Number.isFinite(water) && W.wetAt(px, pz) > 0.3;
-      if (inWater) {
-        const fall = Math.abs(W.waterAt(px + 0.2, pz) - W.waterAt(px - 0.2, pz)) + Math.abs(W.waterAt(px, pz + 0.2) - W.waterAt(px, pz - 0.2));
+      if (inWater && !bankFoot) {
+        // Missing water across the shore is dry land, not an infinite waterfall gradient.
+        const surfaceAt = (x: number, z: number) => { const y = W.waterAt(x, z); return Number.isFinite(y) ? y : water; };
+        const fall = Math.abs(surfaceAt(px + 0.2, pz) - surfaceAt(px - 0.2, pz)) + Math.abs(surfaceAt(px, pz + 0.2) - surfaceAt(px, pz - 0.2));
         if (!(fall < 0.25)) { fail('a required stone pier sits on a waterfall; move the crossing'); return; }
       }
       wet ||= inWater;
@@ -45,25 +54,35 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       low = Math.min(low, ground); high = Math.max(high, ground);
     }
     const top = deckBottom(height, BridgeKind.Stone);
-    if (high - low > 0.5 || top - low > MAX_PIER_HEIGHT) { fail('a required stone pier needs a shallower, more level footing'); return; }
+    if ((!bankFoot && high - low > 0.85) || top - low > MAX_PIER_HEIGHT) { fail('a required stone pier needs a shallower, more level footing'); return; }
     // A bank already touching the underside is a bearing itself.
     if (top <= low + 0.025) return;
-    piers.push({ x, z, direction, width, base: low - 0.08, top, wet });
+    (bank ? abutments : piers).push({ x, z, direction, length, width, base: low - 0.08, top, wet });
+  };
+
+  const addLanding = (x: number, z: number, direction: number, width: number, height: number, tiles: BridgeTile[]) => {
+    const [dx, dz] = DIRS[direction], axis = direction & ~1;
+    add(x + dx * LANDING / 2, z + dz * LANDING / 2, axis, LANDING, width, height, height, tiles, true);
+    // The same seat rule serves a straight end, bend or junction, extending into the dry bank.
+    const into = (LANDING - PIER_HALF) / 2;
+    pier(x + dx * into, z + dz * into, axis, width + 0.12, height, LANDING + PIER_HALF, true);
   };
 
   for (const [index, deck] of profiles) {
     if (!isStone(deck.tile)) continue;
+    if (W.isPath(...deck.tile) && !bridgeUnderpass(W, deck)) fail('the existing path needs more headroom below the stone masonry; raise the banks or move the crossing');
     const { tile, center, faces } = deck, [tx, tz] = tile, code = deckCode(W, tx, tz);
     const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5;
     if (!straightDeck(code)) {
       add(cx, cz, 0, DECK_HALF * 2, DECK_HALF * 2, center, center, [tile]);
-      pier(cx, cz, 0, DECK_HALF * 1.55, center);
+      const meetsBank = DIRS.some((_, d) => bridgeLanding(W, tx, tz, d));
+      pier(cx, cz, 0, DECK_HALF * 2 + 0.12, center, DECK_HALF * 2, false, meetsBank);
       DIRS.forEach(([dx, dz], d) => {
         if (!(code & linkBit(d))) return;
         const length = 0.5 - DECK_HALF, sign = dx + dz;
         add(cx + dx * (0.5 + DECK_HALF) / 2, cz + dz * (0.5 + DECK_HALF) / 2, d & ~1, length, DECK_HALF * 2,
           sign > 0 ? center : faces[d], sign > 0 ? faces[d] : center, [tile]);
-        if (bridgeLanding(W, tx, tz, d)) add(cx + dx * (0.5 + LANDING / 2), cz + dz * (0.5 + LANDING / 2), d & ~1, LANDING, DECK_HALF * 2, faces[d], faces[d], [tile], true);
+        if (bridgeLanding(W, tx, tz, d)) addLanding(cx + dx * 0.5, cz + dz * 0.5, d, DECK_HALF * 2, faces[d], [tile]);
       });
       continue;
     }
@@ -98,19 +117,33 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       const a = -0.5 + L * k / count, b = -0.5 + L * (k + 1) / count;
       const [px, pz] = at((a + b) / 2);
       add(px, pz, d, b - a, width, height(a), height(b), tiles);
-      if (k) { const [px, pz] = at(a); pier(px, pz, d, width * 0.78, height(a)); }
+      if (k) { const [px, pz] = at(a); pier(px, pz, d, width + 0.12, height(a)); }
+      // Each opening springs from the inner faces of its two masonry bearings. Full-width
+      // spandrels and soffits fill the space up to the deck instead of hanging a curved trim below it.
+      const clear = b - a - PIER_HALF * 2;
+      let opening = Math.min(STONE_ARCH_RISE, clear * 0.42);
+      if (clear > 0.2) {
+        const mid = (a + b) / 2, [px, pz] = at(mid), top = deckBottom(height(mid), BridgeKind.Stone);
+        const grade = (height(b) - height(a)) / (b - a);
+        let fits = true;
+        for (let sample = 0; sample <= 12; sample++) {
+          const t = sample / 12, u = (t - 0.5) * clear, drop = 1 - Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 2));
+          for (const v of [-width / 2, 0, width / 2]) {
+            const [qx, qz] = at(mid + u), x = qx + sx * v, z = qz + sz * v;
+            const water = W.waterAt(x, z), ground = Number.isFinite(water) && W.wetAt(x, z) > 0.3 ? W.heightAt(x, z) : W.groundAt(x, z);
+            const room = top + grade * u - STONE_ARCH_RING - ground - 0.04;
+            if (drop > 1e-4) opening = Math.min(opening, room / drop);
+            else if (room < 0) fits = false;
+          }
+        }
+        if (fits && opening >= 0.12) arches.push({ x: px, z: pz, direction: d, length: clear, width: width - 0.02, top, grade, opening, seed: hash3(tx, tz, k, 1710) });
+      }
     }
     for (const [u, end, side] of [[-0.5, run[0], d ^ 1], [L - 0.5, run.at(-1)!, d]] as const) {
-      const sign = side === d ? 1 : -1;
       if (bridgeLanding(W, ...end.tile, side)) {
-        const [px, pz] = at(u + sign * LANDING / 2);
-        add(px, pz, d, LANDING, width, height(u), height(u), tiles, true);
+        const [px, pz] = at(u); addLanding(px, pz, side, width, height(u), tiles);
       } else {
-        const other = offsetTile(end.tile, side);
-        // The central platform of a stone bend has its own pier. A material transition needs a seat.
-        if (!isStone(other) || straightDeck(deckCode(W, ...other))) {
-          const [px, pz] = at(u); pier(px, pz, d, width * 0.78, height(u));
-        }
+        const [px, pz] = at(u); pier(px, pz, d, width + 0.12, height(u));
       }
     }
   }
@@ -128,12 +161,14 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
         fail('the ground meets the stone slab; lower the ground beneath the crossing');
     }
   }
-  return { slabs, piers, problem };
+  return { slabs, piers, abutments, arches, problem };
 }
 
 /** The eight-sided footprint keeps shared ends square and chips only the outside corners. */
 export function slabRing(slab: StoneSlab, inset = 0): [number, number][] {
-  const l = slab.length / 2 - inset, w = slab.width / 2 - inset, c = Math.min(l * 0.3, 0.035 + slab.seed * 0.02);
+  const l = slab.length / 2 - inset, w = slab.width / 2 - inset;
+  if (slab.landing) return [[-l, -w], [l, -w], [l, w], [-l, w]];
+  const c = Math.min(l * 0.3, 0.035 + slab.seed * 0.02);
   return [[-l + c, -w], [l - c, -w], [l, -w + c], [l, w - c], [l - c, w], [-l + c, w], [-l, w - c], [-l, -w + c]];
 }
 

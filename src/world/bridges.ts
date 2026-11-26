@@ -6,7 +6,10 @@ export const DECK = 16;
 export const BridgeKind = { Wood: 0, Stone: 1 } as const;
 export type BridgeKind = typeof BridgeKind[keyof typeof BridgeKind];
 export const STONE_THICKNESS = 0.16;
-/** Profiles retain the wooden deck centre; both materials share its walking height. */
+/** Space for visible masonry openings; the bank approaches rise to the lifted deck. */
+export const STONE_LIFT = 0.55;
+export const STONE_ARCH_RISE = 0.42, STONE_ARCH_RING = 0.14;
+/** Profiles use a deck reference plane; the walking surface lies just above it. */
 export const deckTop = (height: number) => height + DECK_THICKNESS / 2;
 export const deckBottom = (height: number, kind: BridgeKind) => deckTop(height) - (kind === BridgeKind.Stone ? STONE_THICKNESS : DECK_THICKNESS);
 export const bridgeKind = (world: World, x: number, z: number): BridgeKind =>
@@ -56,12 +59,13 @@ export interface LandingMouth {
   x: number; z: number;
   dx: number; dz: number;
   widths: readonly [number, number];
+  kind: BridgeKind;
 }
 
 export function landingMouth(world: World, x: number, z: number, d: number): LandingMouth {
   const [dx, dz] = DIRS[d];
   return { x: x - HALF + 0.5 + dx * 0.5, z: z - HALF + 0.5 + dz * 0.5, dx, dz,
-    widths: landingWidths(world, [x, z], d) };
+    widths: landingWidths(world, [x, z], d), kind: bridgeKind(world, x, z) };
 }
 
 /** The entrances that overlap this dry bank tile. */
@@ -90,7 +94,7 @@ export function landingHeight(world: World, x: number, z: number, d: number) {
       height = Math.max(height, bankHeight(world, ...offsetTile(tile, d)));
     }
   }
-  return height;
+  return height + (bridgeKind(world, x, z) === BridgeKind.Stone ? STONE_LIFT : 0);
 }
 
 /** Terrain effects of each bank entrance, including changes to neighbouring lanes. */
@@ -230,7 +234,10 @@ export function bridgeUnderpass(world: World, deck: DeckProfile) {
   if (!world.hasLand(x, z) || world.isWater(x, z)) return false;
   const code = deckCode(world, x, z);
   const low = deck.faces.reduce((y, face, d) => code & linkBit(d) ? Math.min(y, face) : y, deck.center);
-  return deckBottom(low, bridgeKind(world, x, z)) + DECK_THICKNESS / 2 - world.visibleSurface(x, z, x - HALF + 0.5, z - HALF + 0.5) >= 0.45;
+  const kind = bridgeKind(world, x, z);
+  // The masonry soffit hangs below the slabs, so clearance must include the whole substructure.
+  const structure = kind === BridgeKind.Stone ? STONE_ARCH_RING + STONE_ARCH_RISE : 0;
+  return deckBottom(low, kind) - structure + DECK_THICKNESS / 2 - world.visibleSurface(x, z, x - HALF + 0.5, z - HALF + 0.5) >= 0.45;
 }
 
 /** Height an arched water crossing gains at its middle: more for a longer span, scaled by Bridges › arch. */

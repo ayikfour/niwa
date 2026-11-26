@@ -1,6 +1,6 @@
 import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
-import { BridgeKind, bridgeKind, DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, bridgeKind, STONE_LIFT, DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import { stoneBridgeLayout } from './stoneBridge';
 import { DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
 
@@ -102,7 +102,7 @@ export class Editor {
     // Every deck met along the route is a junction. Validate each new leg against its
     // own anchors so a crossing can meet the existing bridge at the right elevation.
     const height = (tile: BridgeTile) => {
-      if (!deckCode(W, ...tile)) return bankHeight(W, ...tile);
+      if (!deckCode(W, ...tile)) return bankHeight(W, ...tile) + (kind === BridgeKind.Stone ? STONE_LIFT : 0);
       profiles ??= bridgeProfiles(W);
       return profiles.get(W.idx(...tile))?.center ?? bankHeight(W, ...tile);
     };

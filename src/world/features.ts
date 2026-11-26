@@ -7,7 +7,7 @@ import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APR
   deckCode, joinedDeck, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { CAP, STRINGER, bridgeSupports, type Pier, type Point } from './bridgeSupports';
 import { stoneBridgeLayout, type StoneLayout } from './stoneBridge';
-import { stoneSlabGeometry } from './stoneBridgeMesh';
+import { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, ARCH_STONES } from './stoneBridgeMesh';
 import type { BridgePlan } from './edit';
 import { tileRegions, type TileRect } from './regions';
 import { buildPathNet, SEG, type PathNet, type Threshold } from './pathNet';
@@ -318,7 +318,9 @@ function paintPaths(W: World, layer: PathLayer, net: PathNet, r: TileRect = [0, 
       for (const mouth of mouths) {
         const [into, across] = landingCoords(mouth, x / P - HALF, z / P - HALF);
         const width = mouth.widths[across < 0 ? 0 : 1];
-        if (path && into < LANDING - 2 / P && Math.abs(across) < width) underDeck = true;
+        const stoneLanding = mouth.kind === BridgeKind.Stone;
+        // The path previously resurfaced across the final stone pixels, fighting the bevel and grass.
+        if (path && (!stoneLanding || into >= 0) && into < LANDING + (stoneLanding ? 0 : -2 / P) && Math.abs(across) < width) underDeck = true;
         if (!path) {
           // a small worn patch grounds the threshold even where the approach was left grassy
           if (into < LANDING - 1 / P || into > LANDING + LANDING_APRON) continue;
@@ -500,7 +502,7 @@ export class Features {
   readonly bridgeGroup = new THREE.Group();
   readonly supportGroup = new THREE.Group();
   readonly stoneBridgeGroup = new THREE.Group();
-  stoneLayout: StoneLayout = { slabs: [], piers: [], problem: null };
+  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], problem: null };
   private readonly bridgePreviewGroup = new THREE.Group();
   private bridgeDraft?: World;
 
@@ -1075,13 +1077,20 @@ export class Features {
         batch.add(moss, g.translate(slab.x + dz * side * (slab.width / 2 - 0.045), slab.top + 0.003, slab.z + dx * side * (slab.width / 2 - 0.045)));
       }
     }
-    for (const p of layout.piers) {
+    const masonry = texMat('stone', '#c7c6b6');
+    const ring = ['#b9b7a4', '#aaa997', '#c5c0ad'].map(c => texMat('slab', c));
+    for (const arch of layout.arches) {
+      batch.add(preview ? draft : masonry, stoneArchGeometry(arch));
+      for (let i = 0; i < ARCH_STONES; i++) batch.add(preview ? draft : ring[i % ring.length], stoneArchRingGeometry(arch, i));
+    }
+    for (const p of [...layout.piers, ...layout.abutments]) {
       const alongX = p.direction === 0;
-      // Broad buried foot, inset shaft and a small cap directly against the slab underside.
-      const h = p.top - p.base, cap = Math.min(0.1, h / 3);
-      batch.box(pierStone, alongX ? 0.44 : p.width + 0.08, Math.min(0.16, h), alongX ? p.width + 0.08 : 0.44, p.x, p.base + Math.min(0.16, h) / 2, p.z);
-      batch.box(pierStone, alongX ? 0.32 : p.width, h, alongX ? p.width : 0.32, p.x, (p.top + p.base) / 2, p.z);
-      batch.box(stones[1], alongX ? 0.4 : p.width + 0.06, cap, alongX ? p.width + 0.06 : 0.4, p.x, p.top - cap / 2, p.z);
+      const h = p.top - p.base, cap = Math.min(0.1, h / 3), foot = Math.min(0.16, h);
+      const mat = preview ? draft : pierStone;
+      // The pier is wider than the deck and reaches from the buried footing to the spring seats.
+      batch.box(mat, alongX ? p.length + 0.08 : p.width + 0.08, foot, alongX ? p.width + 0.08 : p.length + 0.08, p.x, p.base + foot / 2, p.z);
+      batch.box(preview ? draft : masonry, alongX ? p.length : p.width, h, alongX ? p.width : p.length, p.x, (p.top + p.base) / 2, p.z);
+      batch.box(preview ? draft : ring[1], alongX ? p.length + 0.06 : p.width + 0.06, cap, alongX ? p.width + 0.06 : p.length + 0.06, p.x, p.top - cap / 2, p.z);
       if (!preview && p.wet) this.wetPosts.push({ x: p.x, z: p.z });
     }
     return layout;

@@ -2,7 +2,7 @@ import { TUNE } from '../tune';
 import { hash3 } from '../render/shared';
 import { CARVE, settle } from './hydro';
 import { markTiles } from './regions';
-import { DECK_THICKNESS, deckBottom, bridgeKind, LANDING, LANDING_BLEND, bridgeLanding, deckCode, landingCoords, landingHeight, landingMouth, offsetTile } from './bridges';
+import { BridgeKind, DECK_THICKNESS, deckBottom, bridgeKind, LANDING, LANDING_BLEND, bridgeLanding, deckCode, landingCoords, landingHeight, landingMouth, offsetTile } from './bridges';
 
 /** Island size in tiles. Tile (x, z) covers world [x - HALF, x - HALF + 1] × [z - HALF, z - HALF + 1]. */
 export const N = 48;
@@ -417,7 +417,7 @@ export class World {
       if (!bridgeLanding(this, tx, tz, d)) return;
       const [bx, bz] = offsetTile([tx, tz], d);
       const mouth = landingMouth(this, tx, tz, d);
-      const deck = landingHeight(this, tx, tz, d);
+      const deck = landingHeight(this, tx, tz, d), stone = mouth.kind === BridgeKind.Stone;
       const bankLevel = this.level(bx, bz);
       for (let gz = Math.max(gz0, (bz - 1) * K2); gz <= Math.min(gz1, (bz + 2) * K2); gz++)
         for (let gx = Math.max(gx0, (bx - 1) * K2); gx <= Math.min(gx1, (bx + 2) * K2); gx++) {
@@ -437,7 +437,10 @@ export class World {
           // walking surface only where the planks end.
           const threshold = smooth((along - 1 / K2) / (LANDING - 1 / K2));
           const shelf = deckBottom(deck, bridgeKind(this, tx, tz)) + 0.01;
-          const target = shelf + threshold * (deck + DECK_THICKNESS / 2 - 0.006 - shelf);
+          // A stone threshold has a bevel and used to shrink short of this shelf. Keep the
+          // turf below that bevel, then meet the approach after the exact end of the stone.
+          const lip = stone ? 0.042 : 0.006;
+          const target = shelf + threshold * (deck + DECK_THICKNESS / 2 - lip - shelf);
           const ground = target - this.hillAt(x, z) + this.rimDrop(ax, az, x, z) + this.carve[index];
           const old = pads.get(index), distance = Math.abs(along - LANDING);
           if (!old || weight > old.weight || (weight === old.weight && distance < old.distance)) {

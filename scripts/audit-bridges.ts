@@ -11,16 +11,16 @@ const { World, Surface, N } = await import('../src/world/world');
 const { Editor } = await import('../src/world/edit');
 const { Objects } = await import('../src/world/objects');
 const { SEASONS } = await import('../src/world/seasons');
-const { BridgeKind, DECK, bridgeProfiles, joinedDeck, pickDeck, bridgeUnderpass } = await import('../src/world/bridges');
+const { BridgeKind, DECK, LANDING, bankMouths, bridgeProfiles, joinedDeck, pickDeck, bridgeUnderpass } = await import('../src/world/bridges');
 const { stoneBridgeLayout, pickStoneDeck, STONE_MAX_GRADE } = await import('../src/world/stoneBridge');
-const { stoneSlabGeometry } = await import('../src/world/stoneBridgeMesh');
+const { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, ARCH_STONES } = await import('../src/world/stoneBridgeMesh');
 const { Features } = await import('../src/world/features');
 const { writeSave, readSave } = await import('../src/world/save');
 const { History } = await import('../src/tools/history');
 type Tile = [number, number];
 const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
 const close = (a: number, b: number) => Math.abs(a - b) < 1e-5;
-let layouts = 0, meshes = 0;
+let layouts = 0, meshes = 0, archMeshes = 0, landings = 0;
 function fixture(length: number, axis = 0, lanes = 1) {
   const W = new World(), O = new Objects(W, SEASONS.spring), E = new Editor(W, O);
   const tile = (i: number, j = 0): Tile => axis === 0 ? [12 + i, 20 + j] : [20 + j, 12 + i];
@@ -56,9 +56,52 @@ for (const axis of [0, 1]) for (const length of [1, 2, 3, 4, 6, 9]) for (const r
   assert(hit && close(hit.y, slab.top), 'stone top cannot be selected');
   assert(!pickDeck(W, profiles, slab.x, slab.top + 3, slab.z, 0, -1, 0), 'wood picker sees phantom stone rails');
   for (const s of layout.slabs) checkGeometry(s);
+  assert(layout.abutments.length === 2, 'stone ends have no bank abutments');
+  assert(layout.arches.length === Math.ceil(length / 2), `water crossing is missing a visible opening ${length}/${axis}: ${layout.arches.length}`);
+  for (const arch of layout.arches) {
+    const body=stoneArchGeometry(arch), mesh=new THREE.Mesh(body,new THREE.MeshBasicMaterial()); mesh.updateMatrixWorld(true);
+    assert(Array.from(body.attributes.position.array).every(Number.isFinite),'non-finite arch body');
+    const crown=arch.top-0.14, water=W.waterAt(arch.x,arch.z);
+    assert(crown-water>0.3,'arch crown still sits on the water');
+    // An upward ray hits a real soffit; a horizontal ray beneath it passes through the opening.
+    const up=new THREE.Raycaster(new THREE.Vector3(arch.x,crown-0.1,arch.z),new THREE.Vector3(0,1,0));
+    assert(close(up.intersectObject(mesh)[0]?.point.y??NaN,crown),'arch soffit is open or wound backwards');
+    const across=axis===0?new THREE.Vector3(0,0,-1):new THREE.Vector3(-1,0,0);
+    const origin=new THREE.Vector3(arch.x,water+0.12,arch.z).addScaledVector(across,-2);
+    assert(new THREE.Raycaster(origin,across).intersectObject(mesh).length===0,'masonry fills the arch opening');
+    mesh.material.dispose();body.dispose();archMeshes++;
+    for(let i=0;i<ARCH_STONES;i++) { const g=stoneArchRingGeometry(arch,i); assert(Array.from(g.attributes.position.array).every(Number.isFinite),'non-finite arch ring');g.dispose();archMeshes++; }
+  }
   E.eraseBridge(...points[1]);
   assert(W.bridge.every(v => v === 0) && W.bridgeKind.every(v => v === 0), 'erasing leaves material behind');
   layouts++;
+}
+// Landings stay square on the shared ground sample, with the path and turf below the bevel.
+for(const axis of [0,1]) for(const wide of [1,2]) for(const uneven of [false,true]) {
+  const {W,E,route,tile}=fixture(6,axis,wide);
+  if(uneven)for(let lane=0;lane<wide;lane++)W.h[W.idx(...tile(7,lane))]=1;
+  W.solveWater();
+  for(let lane=0;lane<wide;lane++) {
+    assert(E.bridge(route(lane),false,BridgeKind.Stone),E.bridgeProblem??'landing fixture');W.updatePlateau();
+    for(const i of [-1,0,7,8])E.path(...tile(i,lane),true);
+  }
+  W.updatePlateau();W.resettle();W.updatePlateau();
+  const features=new Features(W,true,true), layout=features.stoneLayout;
+  for(const landing of layout.slabs.filter(s=>s.landing)) {
+    assert(close(landing.length,LANDING),'landing shrinks short of the bank shelf');
+    assert(layout.abutments.some(p=>Math.hypot(p.x-landing.x,p.z-landing.z)<0.2),'landing has no buried stone seat');
+  }
+  for(let lane=0;lane<wide;lane++)for(const end of [0,7]) {
+    const [tx,tz]=tile(end,lane), mouths=bankMouths(W,tx,tz);
+    assert(mouths.length>0,'landing mouth lost');
+    for(const mouth of mouths)for(const along of [0.25,LANDING-1/32])for(const side of [-0.3,0,0.3]) {
+      const x=mouth.x+mouth.dx*along+Math.abs(mouth.dz)*side, z=mouth.z+mouth.dz*along+Math.abs(mouth.dx)*side;
+      const picked=pickStoneDeck(W,layout,x,5,z,0,-1,0);
+      assert(picked,'stone ends have a missing corner');
+      assert(W.groundAt(x,z)<picked!.y-0.028,'turf intersects the landing bevel');
+      assert(!features.onPath(x,z),'path paint overlaps the stone landing');landings++;
+    }
+  }
 }
 // Existing wooden arches remain unchanged.
 {
@@ -109,6 +152,22 @@ for (const axis of [0, 1]) {
   assert(!layout.problem && layout.piers.length > 0, 'junction is unsupported');
   layout.slabs.forEach(checkGeometry);
 }
+// A one-tile L over water may touch two raised bank approaches; its platform is a buried bank footing.
+for(const dx of [-1,1])for(const dz of [-1,1]) {
+  const W=new World(),O=new Objects(W,SEASONS.spring),E=new Editor(W,O);
+  W.surf[W.idx(19,20)]=Surface.Water;W.solveWater();
+  assert(E.bridge([[19+dx,20],[19,20],[19,20+dz]],false,BridgeKind.Stone),E.bridgeProblem??'short bank bend refused');
+  W.updatePlateau();W.resettle();W.updatePlateau();
+  const layout=stoneBridgeLayout(W,bridgeProfiles(W));
+  assert(!layout.problem && layout.abutments.length===2 && layout.piers.length===1,'short bend misses its two bank seats or central platform');
+}
+// Existing paths obey the same masonry headroom rule as paths painted after bridge placement.
+{
+  const W=new World(),O=new Objects(W,SEASONS.spring),E=new Editor(W,O);
+  W.surf[W.idx(19,20)]=Surface.Stone;W.solveWater();const before=W.snapshot();
+  assert(!E.bridge([[18,20],[19,20],[20,20],[21,20]],false,BridgeKind.Stone) && E.bridgeProblem?.includes('headroom'),'stone entombs an existing dry path');
+  assert(World.same(before,W.snapshot()),'refused low crossing changes terrain');
+}
 // A straight material seam shares height but remains a selection boundary; mixed junctions are refused.
 {
   const {W,E,route,tile}=fixture(6);
@@ -139,17 +198,17 @@ for (const axis of [0, 1]) {
 // Deleting a branch can relocate a surviving span's piers; refuse the change if a new bearing is blocked.
 {
   const W=new World(), O=new Objects(W,SEASONS.spring), E=new Editor(W,O);
-  for(let x=13;x<=18;x++)for(let z=20;z<=22;z++)W.h[W.idx(x,z)]=-1;
+  for(let x=13;x<=22;x++)for(let z=20;z<=22;z++)W.h[W.idx(x,z)]=-1;
   W.solveWater();
-  assert(E.bridge(E.bridgeRoute([[12,20],[19,20]]),false,BridgeKind.Stone),E.bridgeProblem??'main span');W.updatePlateau();
-  assert(E.bridge(E.bridgeRoute([[15,20],[15,23]]),false,BridgeKind.Stone),E.bridgeProblem??'stone branch');W.updatePlateau();
-  W.fence[W.idx(14,20)]=1;
+  assert(E.bridge(E.bridgeRoute([[12,20],[23,20]]),false,BridgeKind.Stone),E.bridgeProblem??'main span');W.updatePlateau();
+  assert(E.bridge(E.bridgeRoute([[17,20],[17,23]]),false,BridgeKind.Stone),E.bridgeProblem??'stone branch');W.updatePlateau();
+  W.fence[W.idx(20,20)]=1;
   assert(!stoneBridgeLayout(W,bridgeProfiles(W)).problem,'branch fixture already invalid');
   const before=W.snapshot();
-  assert(!E.eraseBridge(15,21) && E.bridgeProblem?.includes('pier'),'branch deletion strands surviving slabs');
+  assert(!E.eraseBridge(17,21) && E.bridgeProblem?.includes('pier'),'branch deletion strands surviving slabs');
   assert(World.same(before,W.snapshot()),'refused deletion mutates bridge');
-  W.fence[W.idx(14,20)]=0;
-  assert(E.eraseBridge(15,21),'valid branch deletion refused');W.updatePlateau();
+  W.fence[W.idx(20,20)]=0;
+  assert(E.eraseBridge(17,21),'valid branch deletion refused');W.updatePlateau();
   assert(!stoneBridgeLayout(W,bridgeProfiles(W)).problem,'remaining span unsupported after deletion');
 }
 // Render and preview use the same layout and dispose their temporary geometry cleanly.
@@ -164,7 +223,7 @@ for (const axis of [0, 1]) {
   features.clearBridgePreview();
   E.bridge(route(),false,BridgeKind.Stone); W.updatePlateau(); features.rebuildBridges();
   assert(features.stoneBridgeGroup.children.length > 0 && features.bridgeGroup.children.length === 0,'stone rendered as wood');
-  assert(features.wetPosts.length === features.stoneLayout.piers.filter(p=>p.wet).length,'stone wakes missing');
+  assert(features.wetPosts.length === [...features.stoneLayout.piers,...features.stoneLayout.abutments].filter(p=>p.wet).length,'stone wakes missing');
   const livePosts=features.wetPosts; features.previewBridge(new Map()); features.clearBridgePreview();
   assert(features.wetPosts===livePosts && livePosts.length>0,'cancelled preview loses live pier wakes');
   const h = new History(new Objects(W,SEASONS.spring),W,()=>{}), after=W.snapshot();
@@ -186,5 +245,5 @@ for (const axis of [0, 1]) {
   for(const key of ['h','land','surf','hint','bridge','fence']) small.land[key]=btoa(String.fromCharCode(...new Uint8Array(32*32).fill(key==='land'?1:key==='hint'?255:0)));
   delete small.land.hill; raw=JSON.stringify(small); assert(readSave()?.land.bridge.length===N*N,'small save migration failed');
 }
-console.log(`${layouts} stone layouts · ${meshes} closed meshes · both axes and directions`);
+console.log(`${layouts} stone layouts · ${meshes} slab meshes · ${archMeshes} arch meshes · ${landings} landing samples · both axes and directions`);
 console.log('Wood arches, wide decks, movement, rejection, junctions, picking, previews, undo and save migrations pass.');

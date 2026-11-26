@@ -4,13 +4,14 @@ import type { Objects } from './objects';
 import { HALF, Surface, type World } from './world';
 
 /** Development-only comparison (`?bridges`): real editing rules and a pond shared by wood and stone. */
-export function bridgeStudy(W: World, objects: Objects) {
+export function bridgeStudy(W: World, objects: Objects, wide = false) {
   objects.clear(); W.h.fill(0); W.hill.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass);
   W.bridge.fill(0); W.bridgeKind.fill(0); W.fence.fill(0); W.hint.fill(-1);
   for (let x = 21; x <= 26; x++) for (let z = 18; z <= 28; z++) W.surf[W.idx(x, z)] = Surface.Water;
   W.solveWater();
   const editor = new Editor(W, objects);
-  for (const [row, kind] of [[21, BridgeKind.Stone], [25, BridgeKind.Wood]] as const) {
+  const crossings: [number, BridgeKind][] = wide ? [[21, BridgeKind.Stone], [22, BridgeKind.Stone], [25, BridgeKind.Wood]] : [[21, BridgeKind.Stone], [25, BridgeKind.Wood]];
+  for (const [row, kind] of crossings) {
     const route = Array.from({ length: 8 }, (_, i): [number, number] => [20 + i, row]);
     if (!editor.bridge(route, false, kind)) throw new Error(editor.bridgeProblem ?? 'Bridge study failed');
     for (const x of [18, 19, 20, 27, 28, 29]) editor.path(x, row, kind === BridgeKind.Stone);
