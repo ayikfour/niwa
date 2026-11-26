@@ -366,6 +366,15 @@ export const TEX = {
   shingle: pixelCanvas(T, T, (p) => roofTiles(p, 6, 3, [186, 122, 66], true)),
   tile: pixelCanvas(T, T, kawara),
   thatch: pixelCanvas(T, T, (p) => roofTiles(p, 6, 3, [160, 143, 103], true)),
+  // A bridge slab is one stone, with broad mineral variation rather than masonry joints.
+  // Coordinate hashes do not consume the shared texture RNG, preserving every existing material.
+  slab: pixelCanvas(T, T, (p) => {
+    for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) {
+      const tone = tnoise(x, y, 18, 1702) > 0.6 ? 8 : tnoise(x, y, 18, 1702) < 0.35 ? -7 : 0;
+      const grain = hash3(x, y, 0, 1703) > 0.975 ? -15 : 0;
+      p(x, y, 235 + tone + grain, 237 + tone + grain, 231 + tone + grain);
+    }
+  }),
   // coursed stone: each block lit on its top-left edge, shadowed on its bottom-right, speckled, in grey mortar
   stone: pixelCanvas(T, T, (p) => {
     const BH = q(5), BW = q(6), SG = q(3);

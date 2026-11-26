@@ -1,4 +1,4 @@
-import { DECK } from '../world/bridges';
+import { BridgeKind, DECK } from '../world/bridges';
 import * as THREE from 'three';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import { glassMat } from '../objects/build';
@@ -144,7 +144,7 @@ export class Thumbs {
     // the diorama: an rw × rd patch of tiles in the island's far corner (its +x / +z cliffs face the camera)
     const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.habitat === 'water' ? [4, 4] : item.habitat ? [3, 3] : item.canopy ? [2, 2] : [1, 1]) : id === 'water' ? [4, 4] : [3, 3];
     const x0 = N - rw, z0 = N - rd;
-    W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.hint.fill(-1); W.hill.fill(0);
+    W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.bridgeKind.fill(0); W.hint.fill(-1); W.hill.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));
     if (id === 'paddy') {
       // two terraces, the back one a step up, so its stone wall shows
@@ -154,9 +154,9 @@ export class Thumbs {
     } else if (id === 'dirtPath' || id === 'stonePath') {
       const s = id === 'dirtPath' ? Surface.Dirt : Surface.Stone;
       for (const [lx, lz] of [[0, 1], [1, 1], [1, 2]]) set(lx, lz, (i) => { W.surf[i] = s; });
-    } else if (id === 'bridge') {
+    } else if (id === 'bridge' || id === 'stoneBridge') {
       set(0, 1, (i) => { W.surf[i] = Surface.Stone; });
-      set(1, 1, (i) => { W.surf[i] = Surface.Water; W.bridge[i] = DECK | 3; });
+      set(1, 1, (i) => { W.surf[i] = Surface.Water; W.bridge[i] = DECK | 3; W.bridgeKind[i] = id === 'stoneBridge' ? BridgeKind.Stone : BridgeKind.Wood; });
       set(2, 1, (i) => { W.surf[i] = Surface.Stone; });
     } else if (id === 'fence') {
       for (const [lx, lz] of [[0, 1], [1, 1], [2, 1]]) set(lx, lz, (i) => { W.fence[i] = 1; });
@@ -186,8 +186,8 @@ export class Thumbs {
     const kind = item ? item.shore || item.habitat || 'item' : id;
     const key = `${kind === 'item' ? kind : `${kind}:${rw}x${rd}`}:${season.ground}`;
     if (key !== this.landKey) {
-      const wantsWater = id === 'water' || id === 'bridge' || !!item?.shore || item?.habitat === 'water' || item?.habitat === 'shore';
-      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || id === 'bridge' || id === 'fence';
+      const wantsWater = id === 'water' || (id === 'bridge' || id === 'stoneBridge') || !!item?.shore || item?.habitat === 'water' || item?.habitat === 'shore';
+      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || (id === 'bridge' || id === 'stoneBridge') || id === 'fence';
       const wasFirstPlain = !this.landKey && kind === 'item';
       this.landKey = key;
       if (wantsWater || this.hadWater) W.solveWater(PATCH);

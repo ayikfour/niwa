@@ -1,6 +1,7 @@
 import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
-import { DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, bridgeKind, DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { stoneBridgeLayout } from './stoneBridge';
 import { DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
 
 /** Plants that may share a tile with a fence (small enough to grow between the rails). */
@@ -10,7 +11,8 @@ export const WATER_R = [0, 1.5, 2.3, 3.2];
 /** What may stand in raked gravel: rocks, moss, lanterns, basins and the like (not grass plants). */
 const IN_GRAVEL: ItemId[] = ITEM_IDS.filter((id) => !ITEMS[id].grass && !ITEMS[id].habitat);
 
-export type BridgePlan = ReadonlyMap<number, number>;
+export interface BridgeChange { links: number; kind: BridgeKind }
+export type BridgePlan = ReadonlyMap<number, BridgeChange>;
 
 /**
  * Editing the land: paths, water, fences, terrain height. Each op returns the placed objects it had
@@ -72,7 +74,7 @@ export class Editor {
   bridgeProblem: string | null = null;
 
   /** Validate the entire route before writing any links. The Path tool uses the water-only rule. */
-  bridgePlan(route: BridgeTile[], waterOnly = false, profiles?: ReadonlyMap<number, DeckProfile>): BridgePlan | false {
+  bridgePlan(route: BridgeTile[], waterOnly = false, profiles?: ReadonlyMap<number, DeckProfile>, kind: BridgeKind = BridgeKind.Wood): BridgePlan | false {
     const W = this.world, last = route.length - 1;
     const fail = (problem: string) => { this.bridgeProblem = problem; return false as const; };
     this.bridgeProblem = null;
@@ -122,25 +124,52 @@ export class Editor {
         if (wet && W.waterAt(wx, wz) > a + (b - a) * (i - from) / (to - from) + 0.08) return fail('the deck would sit below the water');
       }
     }
-    const links = new Map<number, number>();
+    const links = new Map<number, BridgeChange>();
     route.forEach((tile, i) => {
       const code = deckCode(W, ...tile);
       if ((i === 0 || i === last) && !code) return;
       let next = code | DECK;
       if (i) next |= linkBit(directionTo(tile, route[i - 1]));
       if (i < last) next |= linkBit(directionTo(tile, route[i + 1]));
-      if (next !== code) links.set(W.idx(...tile), next);
+      if (next !== code) links.set(W.idx(...tile), { links: next, kind: code ? bridgeKind(W, ...tile) : kind });
     });
+    if (kind === BridgeKind.Wood && !W.bridgeKind.some((value, i) => value === BridgeKind.Stone && !!W.bridge[i])) return links;
+    // Apply only to a scratch world: reject material conflicts and validate the actual stone layout.
+    const draft = this.bridgeDraft ??= new World();
+    draft.copyBridgeTerrain(W);
+    for (const [index, change] of links) { draft.bridge[index] = change.links; draft.bridgeKind[index] = change.kind; }
+    for (const [index, change] of links) {
+      const tile: BridgeTile = [index % N, Math.floor(index / N)];
+      const kinds = new Set<BridgeKind>([change.kind]);
+      DIRS.forEach((_, d) => { if (change.links & linkBit(d)) {
+        const other = offsetTile(tile, d);
+        if (deckCode(draft, ...other)) kinds.add(bridgeKind(draft, ...other));
+      } });
+      if (kinds.size > 1 && !straightDeck(change.links)) return fail('wood and stone can meet end to end; use one material at a bend or junction');
+      // Adding an arm beside a material boundary must also keep the old neighbour straight.
+      const meetsMixedJunction = DIRS.some((_, d) => {
+        const other = offsetTile(tile, d), code = deckCode(draft, ...other);
+        return (change.links & linkBit(d)) && code && bridgeKind(draft, ...other) !== change.kind && !straightDeck(code);
+      });
+      if (meetsMixedJunction) return fail('wood and stone can meet end to end; use one material at a bend or junction');
+    }
+    if (draft.bridgeKind.some((value, i) => value === BridgeKind.Stone && !!draft.bridge[i])) {
+      draft.updatePlateau(); draft.resettle(); draft.updatePlateau();
+      const problem = stoneBridgeLayout(draft, bridgeProfiles(draft)).problem;
+      if (problem) return fail(problem);
+    }
     return links;
   }
 
-  bridge(route: BridgeTile[], waterOnly = false): Rec[] | null {
-    const plan = this.bridgePlan(route, waterOnly);
+  private bridgeDraft?: World;
+
+  bridge(route: BridgeTile[], waterOnly = false, kind: BridgeKind = BridgeKind.Wood): Rec[] | null {
+    const plan = this.bridgePlan(route, waterOnly, undefined, kind);
     if (!plan) return null;
     const W = this.world, removed: Rec[] = [];
-    for (const [index, links] of plan) {
+    for (const [index, change] of plan) {
       const fresh = !W.bridge[index];
-      W.bridge[index] = links;
+      W.bridge[index] = change.links; W.bridgeKind[index] = change.kind;
       if (fresh && W.land[index]) removed.push(...this.sweep(index % N, Math.floor(index / N)));
     }
     return removed;
@@ -158,7 +187,7 @@ export class Editor {
       while (deckCode(W, ...current) & linkBit(side)) {
         current = offsetTile(current, side);
         route.push(current);
-        if (!straightDeck(deckCode(W, ...current))) break;
+        if (!straightDeck(deckCode(W, ...current)) || bridgeKind(W, ...current) !== bridgeKind(W, ...tile)) break;
       }
       return route;
     };
@@ -177,7 +206,7 @@ export class Editor {
         const next = lane.map(tile => offsetTile(tile, side));
         if (!W.hasLand(...next[0]) || !W.hasLand(...next.at(-1)!) ||
             W.isWater(...next[0]) || W.isWater(...next.at(-1)!) ||
-            next.some((tile, i) => deckCode(W, ...tile) !== deckCode(W, ...route[i]))) break;
+            next.some((tile, i) => deckCode(W, ...tile) !== deckCode(W, ...route[i]) || (deckCode(W, ...tile) && bridgeKind(W, ...tile) !== bridgeKind(W, ...route[i])))) break;
         sections.push(next);
         lane = next;
       }
@@ -186,7 +215,7 @@ export class Editor {
   }
 
   bridgeTiles(x: number, z: number, direction?: number) {
-    return this.bridgeSections([x, z], direction).flat().filter(tile => deckCode(this.world, ...tile));
+    return this.bridgeSections([x, z], direction).flat().filter(tile => deckCode(this.world, ...tile) && bridgeKind(this.world, ...tile) === bridgeKind(this.world, x, z));
   }
 
   private clearBridgeSection(route: BridgeTile[]) {
@@ -196,8 +225,9 @@ export class Editor {
       if (!code) return;
       const remaining = code & ~linkBit(directionTo(tile, other));
       W.bridge[W.idx(...tile)] = remaining === DECK ? 0 : remaining;
+      if (!W.bridge[W.idx(...tile)]) W.bridgeKind[W.idx(...tile)] = BridgeKind.Wood;
     };
-    if (route.length === 1) W.bridge[W.idx(...route[0])] = 0;
+    if (route.length === 1) { W.bridge[W.idx(...route[0])] = 0; W.bridgeKind[W.idx(...route[0])] = BridgeKind.Wood; }
     for (let i = 1; i < route.length; i++) {
       unlink(route[i - 1], route[i]);
       unlink(route[i], route[i - 1]);
@@ -209,9 +239,9 @@ export class Editor {
     const plan = this.moveBridgePlan(x, z, dx, dz, direction);
     if (!plan) return null;
     const W = this.world, removed: Rec[] = [];
-    for (const [index, links] of plan) {
-      const fresh = !W.bridge[index] && links;
-      W.bridge[index] = links;
+    for (const [index, change] of plan) {
+      const fresh = !W.bridge[index] && change.links;
+      W.bridge[index] = change.links; W.bridgeKind[index] = change.kind;
       if (fresh && W.land[index]) removed.push(...this.sweep(index % N, Math.floor(index / N)));
     }
     return removed;
@@ -224,19 +254,20 @@ export class Editor {
   moveBridgePlan(x: number, z: number, dx: number, dz: number, direction?: number): BridgePlan | null {
     this.bridgeProblem = null;
     if (!dx && !dz) return null;
-    const W = this.world, routes = this.bridgeSections([x, z], direction), before = W.bridge.slice();
+    const W = this.world, routes = this.bridgeSections([x, z], direction), before = W.bridge.slice(), beforeKinds = W.bridgeKind.slice();
     if (!routes.length) return null;
+    const kind = bridgeKind(W, x, z);
     routes.forEach(route => this.clearBridgeSection(route));
     // Apply each lane in turn, as the real move does, so joined lanes are checked against each other.
     let ok = true;
     for (const route of routes) {
-      const plan = this.bridgePlan(route.map(([x, z]): BridgeTile => [x + dx, z + dz]));
+      const plan = this.bridgePlan(route.map(([x, z]): BridgeTile => [x + dx, z + dz]), false, undefined, kind);
       if (!plan) { ok = false; break; }
-      for (const [index, links] of plan) W.bridge[index] = links;
+      for (const [index, change] of plan) { W.bridge[index] = change.links; W.bridgeKind[index] = change.kind; }
     }
-    const changes = new Map<number, number>();
-    if (ok) for (let i = 0; i < before.length; i++) if (W.bridge[i] !== before[i]) changes.set(i, W.bridge[i]);
-    W.bridge.set(before);
+    const changes = new Map<number, BridgeChange>();
+    if (ok) for (let i = 0; i < before.length; i++) if (W.bridge[i] !== before[i] || W.bridgeKind[i] !== beforeKinds[i]) changes.set(i, { links: W.bridge[i], kind: W.bridgeKind[i] as BridgeKind });
+    W.bridge.set(before); W.bridgeKind.set(beforeKinds);
     return ok ? changes : null;
   }
 
@@ -373,7 +404,17 @@ export class Editor {
   }
 
   eraseBridge(x: number, z: number, direction?: number) {
+    const W = this.world, before = W.bridge.slice(), kinds = W.bridgeKind.slice();
+    this.bridgeProblem = null;
     this.bridgeSections([x, z], direction).forEach(route => this.clearBridgeSection(route));
+    // Removing a junction can merge runs and relocate their bearing stations. Validate what remains.
+    if (W.bridgeKind.some((kind, i) => kind === BridgeKind.Stone && !!W.bridge[i])) {
+      const draft = this.bridgeDraft ??= new World();
+      draft.copyBridgeTerrain(W); draft.updatePlateau(); draft.resettle(); draft.updatePlateau();
+      this.bridgeProblem = stoneBridgeLayout(draft, bridgeProfiles(draft)).problem;
+      if (this.bridgeProblem) { W.bridge.set(before); W.bridgeKind.set(kinds); return false; }
+    }
+    return before.some((code, i) => code !== W.bridge[i]);
   }
 
   // ---------- erase ----------
@@ -384,7 +425,7 @@ export class Editor {
     const i = W.idx(x, z);
     if (W.fence[i]) { if (!onlyPeek) W.fence[i] = 0; return 'fence'; }
     if (W.bridge[i]) {
-      if (!onlyPeek) this.eraseBridge(x, z);
+      if (!onlyPeek && !this.eraseBridge(x, z)) return null;
       return 'bridge';
     }
     if (W.isPath(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'path'; }

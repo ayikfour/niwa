@@ -20,7 +20,8 @@ import { Objects } from './world/objects';
 import type { Threshold } from './world/pathNet';
 import { loadStarter, starterLand } from './world/starterScene';
 import { Editor } from './world/edit';
-import { bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
+import { bridgeStudy } from './world/bridgeStudy';
+import { BridgeKind, bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
 import { markTiles, tileRegions, type TileRect } from './world/regions';
 import { Features, lanternPaper } from './world/features';
 import { shojiPaper } from './objects/house/houseMesh';
@@ -74,7 +75,8 @@ moon.shadow.bias = -0.0005; moon.shadow.normalBias = 0.02;
 scene.add(hemi, sun, sun.target, moon, moon.target);
 
 /** The autosaved island, if there is one (read before anything is built, so it starts in the saved season). */
-const saved = readSave();
+const BRIDGE_STUDY = import.meta.env.DEV && new URLSearchParams(location.search).has('bridges');
+const saved = BRIDGE_STUDY ? null : readSave();
 let season: SeasonName = saved?.meta.season ?? 'spring';
 /** The season as drawn right now (part-way between two during the ~1 s crossfade). */
 let cur: Season = SEASONS[season], fadeFrom: Season = cur, fadeT = 1;
@@ -91,7 +93,8 @@ loadStarter(objects);
 /** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
 const studyArgs = new URLSearchParams(location.search);
 const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street'));
-if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
+if (BRIDGE_STUDY) bridgeStudy(world, objects);
+else if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
 else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
 else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
 // (the paths' first build waits until they know the buildings' doors and the growing conditions, further down)
@@ -230,7 +233,7 @@ function refreshWorld() {
 function refreshWaterLife() {
   const records = objects.records, trees = mirroredTrees(objects.models().map(({ rec, crown }) => ({ ...rec, crown })), (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
   // buildings, lanterns and basins, and the bridges with their supports, mirror too (trees go in as crowns)
-  const solids: MirroredSolid[] = [{ root: features.bridgeGroup, kind: MIRROR.bridge }, { root: features.supportGroup, kind: MIRROR.bridge }];
+  const solids: MirroredSolid[] = [{ root: features.bridgeGroup, kind: MIRROR.bridge }, { root: features.supportGroup, kind: MIRROR.bridge }, { root: features.stoneBridgeGroup, kind: MIRROR.stone }];
   for (const { rec, root } of objects.models()) {
     const def = ITEMS[rec.item];
     if (def.canopy || def.habitat) continue; // trees are crowns; water and shore plants lie too low to matter
@@ -250,7 +253,7 @@ function mirrorKey() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 type Rect = [number, number, number, number];
 const grow = (r: TileRect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
@@ -306,7 +309,7 @@ function refreshLand(): boolean {
       if (pathy(was.surf[t]) || pathy(now.surf[t])) paths = mark(paths, x, z);
       pinned ||= padChanged;
     }
-    if (was.bridge[t] !== now.bridge[t]) {
+    if (was.bridge[t] !== now.bridge[t] || was.bridgeKind[t] !== now.bridgeKind[t]) {
       bridgeChanged = true;
       if (pathy(was.surf[t]) || pathy(now.surf[t])) markTiles(repaint, [x, z, x, z], 3);
     }
@@ -481,7 +484,7 @@ const buildMenu = createBuildMenu({
 const syncToolbar = () => {
   U.uEditorGrid.value = tools.tool || tools.selected || tools.selectedBridge ? 1 : 0;
   buildMenu.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo,
-    tools.selected ? ITEMS[tools.selected.item].label : tools.selectedBridge ? 'Bridge' : null, tools.selected ? tools.selected.item : null);
+    tools.selected ? ITEMS[tools.selected.item].label : tools.selectedBridge ? (world.bridgeKind[world.idx(...tools.selectedBridge)] === BridgeKind.Stone ? 'Stone slab bridge' : 'Wooden bridge') : null, tools.selected ? tools.selected.item : null);
   renderer.domElement.classList.toggle('tool', tools.tool !== null);
 };
 /** Trees were placed, moved or removed: refresh the shade under their crowns, then the ground, paths and grass there. */
@@ -514,7 +517,7 @@ function refreshDoors() {
 let saveTimer = 0;
 function saveNow() {
   clearTimeout(saveTimer);
-  if (HOUSE_STUDY) return;
+  if (HOUSE_STUDY || BRIDGE_STUDY) return;
   writeSave(world, objects.records, { hour: clock.hour, day: clock.day, speed: clock.speed, playing: clock.playing, season, letChange, weather: weather.kind, autoWeather: weather.auto });
 }
 /** Save shortly after a change (edits come in bursts: a stroke, then undo, …). */
@@ -558,6 +561,7 @@ const OVERCAST_TINT = new THREE.Vector3(0.84, 0.88, 0.95), oneV = new THREE.Vect
 function setWeather(k: WeatherKind) { weather.set(k); clockPanel.setWeather(k); scheduleSave(); }
 
 const clock = new Clock();
+if (BRIDGE_STUDY) { clock.hour = 10; clock.playing = false; weather.auto = false; }
 let letChange = saved?.meta.letChange ?? false;
 if (saved) Object.assign(clock, { hour: saved.meta.hour, day: saved.meta.day, speed: saved.meta.speed, playing: saved.meta.playing });
 /** Paint the land and everything on it in a season (or a blend of two). */

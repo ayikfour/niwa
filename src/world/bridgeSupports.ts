@@ -1,5 +1,5 @@
 import { TUNE } from '../tune';
-import { DECK_HALF, DECK_THICKNESS, LANDING, bridgeLanding, deckCode, joinedDeck, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
+import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, bridgeLanding, deckCode, joinedDeck, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { DEPTH, DIRS, HALF, type World } from './world';
 
 /**
@@ -270,6 +270,7 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
   const maxSpan = Math.max(1, TUNE.bridges.maxSpan);
 
   for (const deck of profiles.values()) {
+    if (bridgeKind(W, ...deck.tile) === BridgeKind.Stone) continue;
     const { tile: [tx, tz] } = deck, code = deckCode(W, tx, tz);
     const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5;
 
@@ -300,10 +301,10 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
 
     if (visited.has(deck)) continue;
     const along = code & linkBit(0) ? 0 : 2, across = along === 0 ? 2 : 0;
-    if (deckCode(W, ...offsetTile(deck.tile, along ^ 1)) === code) continue;
+    if (bridgeKind(W, ...offsetTile(deck.tile, along ^ 1)) === BridgeKind.Wood && deckCode(W, ...offsetTile(deck.tile, along ^ 1)) === code) continue;
     const run: DeckProfile[] = [];
     let next: DeckProfile | undefined = deck;
-    while (next && deckCode(W, ...next.tile) === code) {
+    while (next && bridgeKind(W, ...next.tile) === BridgeKind.Wood && deckCode(W, ...next.tile) === code) {
       run.push(next);
       const tile = offsetTile(next.tile, along);
       next = W.inBounds(...tile) ? profiles.get(W.idx(...tile)) : undefined;

@@ -3,9 +3,11 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, PPU, toonMat } from '../render/shared';
 import { boxGeo, colMat, texMat } from '../render/textures';
-import { DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APRON, bankMouths, bridgeLanding, bridgeLandingState, bridgeProfiles,
+import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APRON, bankMouths, bridgeLanding, bridgeLandingState, bridgeProfiles,
   deckCode, joinedDeck, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { CAP, STRINGER, bridgeSupports, type Pier, type Point } from './bridgeSupports';
+import { stoneBridgeLayout, type StoneLayout } from './stoneBridge';
+import { stoneSlabGeometry } from './stoneBridgeMesh';
 import type { BridgePlan } from './edit';
 import { tileRegions, type TileRect } from './regions';
 import { buildPathNet, SEG, type PathNet, type Threshold } from './pathNet';
@@ -425,7 +427,7 @@ const FINIAL = new THREE.LatheGeometry([[0, 0], [0.068, 0], [0.068, 0.02], [0.04
 /** Tiles in the straight run that starts at `tile` and continues in direction `d`. */
 function spanLength(W: World, tile: readonly [number, number], d: number) {
   let length = 1, current: [number, number] = [tile[0], tile[1]];
-  while (straightDeck(deckCode(W, ...current)) && deckCode(W, ...current) & linkBit(d)) {
+  while (bridgeKind(W, ...current) === BridgeKind.Wood && straightDeck(deckCode(W, ...current)) && deckCode(W, ...current) & linkBit(d)) {
     current = offsetTile(current, d);
     if (!deckCode(W, ...current)) break;
     length++;
@@ -497,6 +499,8 @@ export class Features {
   /** Live bridge decks, kept apart so a draft can hide them while it shows its own. */
   readonly bridgeGroup = new THREE.Group();
   readonly supportGroup = new THREE.Group();
+  readonly stoneBridgeGroup = new THREE.Group();
+  stoneLayout: StoneLayout = { slabs: [], piers: [], problem: null };
   private readonly bridgePreviewGroup = new THREE.Group();
   private bridgeDraft?: World;
 
@@ -600,7 +604,7 @@ export class Features {
       if (o === this.propGroup) this.propGroup.clear();
       this.group.remove(o);
     }
-    this.bridgeGroup.clear(); this.supportGroup.clear();
+    this.bridgeGroup.clear(); this.supportGroup.clear(); this.stoneBridgeGroup.clear();
     this.bodies = undefined;
     if (repaint === true) this.paint();
     else if (repaint) for (const area of repaint) this.paint(area);
@@ -625,7 +629,7 @@ export class Features {
       b.into(this.propGroup);
       this.propsKey = key;
     }
-    this.group.add(this.propGroup, this.bridgeGroup, this.supportGroup, this.bridgePreviewGroup);
+    this.group.add(this.propGroup, this.bridgeGroup, this.supportGroup, this.stoneBridgeGroup, this.bridgePreviewGroup);
     this.rebuildBridges();
   }
 
@@ -745,15 +749,20 @@ export class Features {
     const supports = new Batch();
     this.buildBridgeSupports(supports, this.world, profiles);
     supports.into(this.supportGroup);
+    for (const mesh of this.stoneBridgeGroup.children) (mesh as THREE.Mesh).geometry.dispose();
+    this.stoneBridgeGroup.clear();
+    const stone = new Batch();
+    this.stoneLayout = this.buildStoneBridges(stone, this.world, profiles);
+    stone.into(this.stoneBridgeGroup);
     // a cheap fingerprint of the geometry: edits near water rebuild the bridges, usually to the same shape
     let count = 0, sum = 0;
-    for (const g of [this.bridgeGroup, this.supportGroup]) g.traverse((o) => {
+    for (const g of [this.bridgeGroup, this.supportGroup, this.stoneBridgeGroup]) g.traverse((o) => {
       const p = (o as THREE.Mesh).isMesh ? (o as THREE.Mesh).geometry.getAttribute('position') : null;
       if (!p) return;
       count += p.count;
       for (let i = 0; i < p.count; i += 7) sum += p.getX(i) * 1.3 + p.getY(i) * 2.1 + p.getZ(i) * 0.7;
     });
-    const sig = `${count}:${sum.toFixed(3)}`;
+    const sig = `${count}:${sum.toFixed(3)}:${this.world.bridgeKind.join('')}`;
     if (sig !== this.bridgeSig) { this.bridgeSig = sig; this.bridgeVersion++; }
   }
 
@@ -761,7 +770,7 @@ export class Features {
     this.clearBridgePreview();
     const W = this.world, draft = this.bridgeDraft ??= new World();
     draft.copyBridgeTerrain(W);
-    for (const [index, links] of plan) draft.bridge[index] = links;
+    for (const [index, change] of plan) { draft.bridge[index] = change.links; draft.bridgeKind[index] = change.kind; }
     const before = bridgeLandingState(W), after = bridgeLandingState(draft), banks = new Uint8Array(N * N);
     for (const face of new Set([...before.keys(), ...after.keys()])) {
       if (before.get(face) === after.get(face)) continue;
@@ -769,20 +778,25 @@ export class Features {
       banks[W.idx(...bank)] = 1;
     }
     for (const bounds of tileRegions(banks)) draft.updatePlateau(...bounds);
+    if (draft.bridgeKind.some((kind, i) => kind === BridgeKind.Stone && !!draft.bridge[i])) { draft.resettle(); draft.updatePlateau(); }
     const profiles = bridgeProfiles(draft), batch = new Batch();
     this.buildBridges(batch, draft, profiles, plan);
-    this.buildBridgeSupports(batch, draft, profiles);
+    const livePosts = this.wetPosts;
+    try {
+      this.buildBridgeSupports(batch, draft, profiles);
+      this.buildStoneBridges(batch, draft, profiles, plan);
+    } finally { this.wetPosts = livePosts; }
     batch.into(this.bridgePreviewGroup);
     // Draw the draft network in place of the live meshes so a new connection
     // actually opens the old railing and shows any changes to nearby spans.
-    this.bridgeGroup.visible = this.supportGroup.visible = false;
+    this.bridgeGroup.visible = this.supportGroup.visible = this.stoneBridgeGroup.visible = false;
     return profiles;
   }
 
   clearBridgePreview() {
     for (const mesh of this.bridgePreviewGroup.children) (mesh as THREE.Mesh).geometry.dispose();
     this.bridgePreviewGroup.clear();
-    this.bridgeGroup.visible = this.supportGroup.visible = true;
+    this.bridgeGroup.visible = this.supportGroup.visible = this.stoneBridgeGroup.visible = true;
   }
 
   /**
@@ -977,6 +991,7 @@ export class Features {
       }
     };
     for (const [index, profile] of profiles) {
+      if (bridgeKind(W, ...profile.tile) === BridgeKind.Stone) continue;
       [deck, rail, cap] = preview?.has(index) ? highlight : timber;
       const { tile, center, faces } = profile, [tx, tz] = tile;
       const code = deckCode(W, tx, tz), straight = straightDeck(code);
@@ -1039,6 +1054,37 @@ export class Features {
         }
       });
     }
+  }
+
+  private buildStoneBridges(batch: Batch, W: World, profiles: ReadonlyMap<number, DeckProfile>, preview?: BridgePlan) {
+    // Use the same conservative path footprint as placement validation, including paths still queued for paint.
+    const layout = stoneBridgeLayout(W, profiles);
+    const stones = ['#b3b4a6', '#a6aa9c', '#c0beae'].map(c => texMat('slab', c));
+    const draft = texMat('slab', '#d2cbb0'), pierStone = texMat('stone', '#92958a'), moss = texMat('stone', '#87936f');
+    const conditions: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
+    for (const slab of layout.slabs) {
+      const changed = preview && slab.tiles.some(tile => preview.has(W.idx(...tile)));
+      batch.add(changed ? draft : stones[Math.min(2, Math.floor(slab.seed * 3))], stoneSlabGeometry(slab));
+      const c = this.ecology?.sample(slab.x, slab.z, conditions);
+      const damp = c ? Math.max(c.moisture, c.shade) : 0.4;
+      if (slab.length > 0.3 && slab.seed < damp * 0.65) {
+        const [dx, dz] = DIRS[slab.direction], side = slab.seed > 0.2 ? 1 : -1;
+        const g = boxGeo(dx ? slab.length * 0.28 : 0.025, 0.004, dz ? slab.length * 0.28 : 0.025);
+        const grade = slab.rise / slab.length;
+        g.applyMatrix4(new THREE.Matrix4().makeShear(dx * grade, 0, 0, 0, 0, dz * grade));
+        batch.add(moss, g.translate(slab.x + dz * side * (slab.width / 2 - 0.045), slab.top + 0.003, slab.z + dx * side * (slab.width / 2 - 0.045)));
+      }
+    }
+    for (const p of layout.piers) {
+      const alongX = p.direction === 0;
+      // Broad buried foot, inset shaft and a small cap directly against the slab underside.
+      const h = p.top - p.base, cap = Math.min(0.1, h / 3);
+      batch.box(pierStone, alongX ? 0.44 : p.width + 0.08, Math.min(0.16, h), alongX ? p.width + 0.08 : 0.44, p.x, p.base + Math.min(0.16, h) / 2, p.z);
+      batch.box(pierStone, alongX ? 0.32 : p.width, h, alongX ? p.width : 0.32, p.x, (p.top + p.base) / 2, p.z);
+      batch.box(stones[1], alongX ? 0.4 : p.width + 0.06, cap, alongX ? p.width + 0.06 : 0.4, p.x, p.top - cap / 2, p.z);
+      if (!preview && p.wet) this.wetPosts.push({ x: p.x, z: p.z });
+    }
+    return layout;
   }
 
   /** Read the painted path footprint, including wide paths, turns, and path-width settings. */

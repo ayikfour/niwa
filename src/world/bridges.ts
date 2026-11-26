@@ -3,6 +3,14 @@ import { DIRS, HALF, N, Surface, dirIndex, type World } from './world';
 
 export type BridgeTile = [x: number, z: number];
 export const DECK = 16;
+export const BridgeKind = { Wood: 0, Stone: 1 } as const;
+export type BridgeKind = typeof BridgeKind[keyof typeof BridgeKind];
+export const STONE_THICKNESS = 0.16;
+/** Profiles retain the wooden deck centre; both materials share its walking height. */
+export const deckTop = (height: number) => height + DECK_THICKNESS / 2;
+export const deckBottom = (height: number, kind: BridgeKind) => deckTop(height) - (kind === BridgeKind.Stone ? STONE_THICKNESS : DECK_THICKNESS);
+export const bridgeKind = (world: World, x: number, z: number): BridgeKind =>
+  world.inBounds(x, z) && world.bridgeKind[world.idx(x, z)] === BridgeKind.Stone ? BridgeKind.Stone : BridgeKind.Wood;
 // Keep the last plank on a ground-mesh sample (K2 samples per tile).
 export const LANDING = 3 / 8;
 export const LANDING_BLEND = 0.76;
@@ -33,7 +41,7 @@ export function parallelDeck(world: World, tile: BridgeTile, d: number) {
   const code = deckCode(world, ...tile);
   if (!straightDeck(code) || code & linkBit(d)) return false;
   const other = offsetTile(tile, d);
-  if (code !== deckCode(world, ...other)) return false;
+  if (code !== deckCode(world, ...other) || bridgeKind(world, ...tile) !== bridgeKind(world, ...other)) return false;
   return DIRS.every((_, side) => bridgeLanding(world, ...tile, side) === bridgeLanding(world, ...other, side));
 }
 
@@ -96,7 +104,7 @@ export function bridgeLandingState(world: World) {
       const across = d < 2 ? 2 : 0;
       const widths = Number(parallelDeck(world, tile, across)) + 2 * Number(parallelDeck(world, tile, across + 1));
       // Keep height and lane widths in one comparable value. Heights vary continuously.
-      state.set(index * 4 + d, landingHeight(world, ...tile, d) + widths * 16);
+      state.set(index * 4 + d, landingHeight(world, ...tile, d) + widths * 16 + bridgeKind(world, ...tile) * 64);
     });
   }
   return state;
@@ -141,6 +149,7 @@ const nearPost = (along: number, posts: readonly number[]) => posts.some(p => Ma
  */
 export function deckSurface(world: World, decks: ReadonlyMap<number, DeckProfile>, deck: DeckProfile, x: number, z: number) {
   const [tx, tz] = deck.tile, code = deckCode(world, tx, tz), straight = straightDeck(code);
+  if (bridgeKind(world, tx, tz) === BridgeKind.Stone) return null;
   const a = x - (tx - HALF + 0.5), b = z - (tz - HALF + 0.5);
   const edge = DECK_HALF + POST_HALF;
   if (!straight && Math.abs(a) <= edge && Math.abs(b) <= edge) {
@@ -221,7 +230,7 @@ export function bridgeUnderpass(world: World, deck: DeckProfile) {
   if (!world.hasLand(x, z) || world.isWater(x, z)) return false;
   const code = deckCode(world, x, z);
   const low = deck.faces.reduce((y, face, d) => code & linkBit(d) ? Math.min(y, face) : y, deck.center);
-  return low - world.visibleSurface(x, z, x - HALF + 0.5, z - HALF + 0.5) >= 0.45;
+  return deckBottom(low, bridgeKind(world, x, z)) + DECK_THICKNESS / 2 - world.visibleSurface(x, z, x - HALF + 0.5, z - HALF + 0.5) >= 0.45;
 }
 
 /** Height an arched water crossing gains at its middle: more for a longer span, scaled by Bridges › arch. */
@@ -315,7 +324,7 @@ export function bridgeProfiles(world: World) {
       continue;
     }
     // A water crossing from bank to bank rises in a gentle arch; every other span grades straight.
-    const rise = ends[0].landing && ends[1].landing && tiles.filter(deck => world.isWater(...deck.tile)).length * 2 >= tiles.length
+    const rise = tiles.every(deck => bridgeKind(world, ...deck.tile) === BridgeKind.Wood) && ends[0].landing && ends[1].landing && tiles.filter(deck => world.isWater(...deck.tile)).length * 2 >= tiles.length
       ? archRise(tiles.length) : 0;
     const sample = (t: number) => a + (b - a) * t / tiles.length + rise * Math.sin(Math.PI * t / tiles.length);
     tiles.forEach((deck, i) => {

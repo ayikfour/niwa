@@ -2,7 +2,7 @@ import { TUNE } from '../tune';
 import { hash3 } from '../render/shared';
 import { CARVE, settle } from './hydro';
 import { markTiles } from './regions';
-import { DECK_THICKNESS, LANDING, LANDING_BLEND, bridgeLanding, deckCode, landingCoords, landingHeight, landingMouth, offsetTile } from './bridges';
+import { DECK_THICKNESS, deckBottom, bridgeKind, LANDING, LANDING_BLEND, bridgeLanding, deckCode, landingCoords, landingHeight, landingMouth, offsetTile } from './bridges';
 
 /** Island size in tiles. Tile (x, z) covers world [x - HALF, x - HALF + 1] × [z - HALF, z - HALF + 1]. */
 export const N = 48;
@@ -65,7 +65,7 @@ export interface StairFlight {
   /** From the top: where each tread starts (from the edge), its depth, and its height. */
   treads: { f: number; len: number; y: number }[];
 }
-export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array }
+export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array }
 
 /** A change of current smaller than this (in either component) isn't worth redrawing the water for. */
 const FLOW_SAME = 0.03;
@@ -81,6 +81,8 @@ export class World {
   readonly hint = new Int8Array(N * N).fill(-1);
   /** Bridge deck marker and a bit per connected side (another deck tile or a dry bank). */
   readonly bridge = new Uint8Array(N * N);
+  /** Material per deck: 0 wood (including older saves), 1 stone slab. */
+  readonly bridgeKind = new Uint8Array(N * N);
   /** 1 where a fence post stands; rails join posts on neighbouring tiles at the same level. */
   readonly fence = new Uint8Array(N * N);
   /** 1 under buildings (kept by Objects): the plateau stays an exact, flat pad there. Not part of the land's undo. */
@@ -434,7 +436,8 @@ export class World {
           // Seat the bridge on a shallow shelf and bring the bank up to the
           // walking surface only where the planks end.
           const threshold = smooth((along - 1 / K2) / (LANDING - 1 / K2));
-          const target = deck - 0.025 + threshold * (DECK_THICKNESS / 2 + 0.019);
+          const shelf = deckBottom(deck, bridgeKind(this, tx, tz)) + 0.01;
+          const target = shelf + threshold * (deck + DECK_THICKNESS / 2 - 0.006 - shelf);
           const ground = target - this.hillAt(x, z) + this.rimDrop(ax, az, x, z) + this.carve[index];
           const old = pads.get(index), distance = Math.abs(along - LANDING);
           if (!old || weight > old.weight || (weight === old.weight && distance < old.distance)) {
@@ -674,19 +677,20 @@ export class World {
   }
 
   snapshot(): Snap {
-    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice() };
+    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice() };
   }
   restore(s: Snap) {
     this.h.set(s.h); this.land.set(s.land); this.surf.set(s.surf); this.flow.set(s.flow);
-    this.bridge.set(s.bridge); this.fence.set(s.fence); this.hint.set(s.hint);
+    this.bridge.set(s.bridge); this.bridgeKind.set(s.bridgeKind ?? new Uint8Array(N * N)); this.fence.set(s.fence); this.hint.set(s.hint);
     if (s.hill) this.hill.set(s.hill); else this.hill.fill(0);
   }
 
   /** Copy the current terrain and water for a bridge draft. Its banks can then
    * be reshaped locally while the editor and its picking surfaces stay live. */
   copyBridgeTerrain(source: World) {
-    for (const field of ['h', 'land', 'surf', 'bridge', 'fence', 'pinned', 'hill', 'plat', 'lip',
-      'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'carve'] as const) this[field].set(source[field]);
+    for (const field of ['h', 'land', 'surf', 'bridge', 'bridgeKind', 'fence', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
+      'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve'] as const) this[field].set(source[field]);
+    this.waterBox = source.waterBox ? [...source.waterBox] : null;
     this.settleCache = null; // its water arrays are now another world's: work all of it out next time
   }
 

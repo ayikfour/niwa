@@ -199,7 +199,7 @@ export function settle(W: World): [number, number, number, number] | null {
     let h1 = 0x811c9dc5 ^ tuneBits[0], h2 = 0x9e3779b9 ^ tuneBits[1];
     const mix = (v: number) => { h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 + v, 0x85ebca6b) ^ (h2 >>> 13); };
     for (const t of [...tiles].sort((p, q) => p - q)) {
-      mix(t); mix(wet[t]); mix(W.h[t]); mix(W.surf[t]); mix(W.hint[t]); mix(W.bridge[t]); mix(W.land[t]); mix(W.pinned[t]);
+      mix(t); mix(wet[t]); mix(W.h[t]); mix(W.surf[t]); mix(W.hint[t]); mix(W.bridge[t]); mix(W.bridgeKind[t]); mix(W.land[t]); mix(W.pinned[t]);
       const tx = t % N, tz = (t / N) | 0;
       for (let gz = tz * K2; gz <= Math.min(GN - 1, tz * K2 + K2); gz++) for (let gx = tx * K2; gx <= Math.min(GN - 1, tx * K2 + K2); gx++) mix(g0Bits[gz * GN + gx]);
     }

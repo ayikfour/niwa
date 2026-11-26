@@ -3,7 +3,8 @@ import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { CameraRig } from '../render/camera';
 import { makeRng } from '../render/shared';
-import { bridgeUnderpass, deckCode, linkBit, pickDeck, straightDeck, type BridgeTile, type DeckProfile } from '../world/bridges';
+import { BridgeKind, bridgeUnderpass, deckCode, linkBit, pickDeck, straightDeck, type BridgeTile, type DeckProfile } from '../world/bridges';
+import { pickStoneDeck, stoneBridgeLayout } from '../world/stoneBridge';
 import { Editor } from '../world/edit';
 import type { Features } from '../world/features';
 import { GridStroke } from './gridStroke';
@@ -16,14 +17,15 @@ import type { Season } from '../world/seasons';
 import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
 
-export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'paddy' | 'bridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
+export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'paddy' | 'bridge' | 'stoneBridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
 /** null = the default hand: click to select, drag an object to move it, drag the ground to pan. */
 export type ToolId = ItemId | WorldTool | 'delete' | null;
 export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'Water & land'; hint: string }[] = [
   { id: 'dirtPath', label: 'Dirt path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · Shift: force straight' },
-  { id: 'stonePath', label: 'Stone path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · Shift: force straight' },
+  { id: 'stonePath', label: 'Stone path', category: 'Paths', hint: 'Drag: lay path · crossing water makes stone slabs · Shift: force straight' },
   { id: 'gravel', label: 'Raked gravel', category: 'Paths', hint: 'Click or drag: lay raked gravel · rocks and lanterns in it get raked rings · [ ]: brush size' },
-  { id: 'bridge', label: 'Bridge', category: 'Paths', hint: 'Drag between banks or decks · Click waypoints for bends · Shift: add a waypoint on land' },
+  { id: 'bridge', label: 'Wooden bridge', category: 'Paths', hint: 'Drag between banks or decks · Click waypoints for bends · Shift: add a waypoint on land' },
+  { id: 'stoneBridge', label: 'Stone slab bridge', category: 'Paths', hint: 'Drag between gentle banks · Click waypoints for bends · Stone piers need ground or a riverbed' },
   { id: 'fence', label: 'Fence', category: 'Paths', hint: 'Drag across tiles: posts, joined by rails · Shift: force straight' },
   { id: 'water', label: 'Water', category: 'Water & land', hint: 'Click or drag: paint water · it runs downhill and pours over drops · [ ]: width' },
   { id: 'paddy', label: 'Rice terrace', category: 'Water & land', hint: 'Click or drag: lay rice paddies · on stepped ground each step gets a stone wall · [ ]: brush size' },
@@ -33,6 +35,7 @@ export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'W
   { id: 'removeLand', label: 'Remove land', category: 'Water & land', hint: 'Click or drag: cut away the island · [ ]: brush size' },
   { id: 'restoreLand', label: 'Restore land', category: 'Water & land', hint: 'Click or drag: restore removed land within the 48×48 canvas · [ ]: brush size' },
 ];
+const isBridgeTool = (t: ToolId): t is 'bridge' | 'stoneBridge' => t === 'bridge' || t === 'stoneBridge';
 const isWorldTool = (t: ToolId): t is WorldTool => WORLD_TOOLS.some((w) => w.id === t);
 /** Brush radii in world units; 0 = place exactly one at the cursor. */
 export const BRUSH = [0, 1, 1.75, 2.5];
@@ -65,6 +68,7 @@ interface BridgePreview {
   source: ReadonlyMap<number, DeckProfile>;
   elevations?: ReadonlyMap<number, DeckProfile>;
   canTurn: boolean;
+  problem?: string | null;
 }
 
 /**
@@ -163,7 +167,7 @@ export class Tools {
     };
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', () => {
-      if (this.tool === 'bridge') this.cancelBridgeDraft();
+      if (isBridgeTool(this.tool)) this.cancelBridgeDraft();
       else up();
     });
   }
@@ -176,7 +180,7 @@ export class Tools {
   get strokeTile() { return this.wstroke?.grid.tile ?? null; }
 
   setTool(t: ToolId) {
-    if (this.tool === 'bridge') this.cancelBridgeDraft();
+    if (isBridgeTool(this.tool)) this.cancelBridgeDraft();
     if (this.down) { this.down = false; this.end(); }
     if (this.grab) this.release(true);
     if (this.bridgeGrab) this.releaseBridge(true);
@@ -206,7 +210,7 @@ export class Tools {
       else if (this.houseGizmo.active) this.houseGizmo.cancel();
       else if (this.grab) this.release(true);
       else if (this.bridgeGrab) this.releaseBridge(true);
-      else if (this.tool === 'bridge' && (this.bridgeWaypoints.length || this.down)) this.cancelBridgeDraft();
+      else if (isBridgeTool(this.tool) && (this.bridgeWaypoints.length || this.down)) this.cancelBridgeDraft();
       else if (this.tool) this.setTool(null);
       else if (this.selected) { this.selected = null; this.onChange?.(); }
       else if (this.selectedBridge) { this.selectedBridge = null; this.onChange?.(); }
@@ -272,17 +276,17 @@ export class Tools {
     if (this.down && this.wstroke) this.strokeWorld(t, hit);
     const [tx, tz] = this.wstroke?.grid.tile ?? this.world.tileAt(hit.x, hit.z);
     const W = this.world;
-    if (t === 'bridge') {
+    if (isBridgeTool(t)) {
       const points = this.bridgeWaypoints;
       const start = points.at(-1) ?? this.wstroke?.bridgeStart ?? [tx, tz];
       const end = this.bridgeTarget(start, hit);
       const route = this.editor.bridgeRoute([...(points.length ? points : [start]), end]);
-      const key = `${Number(this.shift)}:${route.join(';')}`, source = this.features.bridgeElevations;
+      const key = `${t}:${Number(this.shift)}:${route.join(';')}`, source = this.features.bridgeElevations;
       if (this.bridgePreview?.key !== key || this.bridgePreview.source !== source) {
         this.clearBridgePreview();
         const canTurn = this.canAddBridgeWaypoint(route);
-        const plan = !(this.shift && canTurn) && this.editor.bridgePlan(route, false, source);
-        this.bridgePreview = { key, source, canTurn, elevations: plan ? this.features.previewBridge(plan) : undefined };
+        const plan = !(this.shift && canTurn) && this.editor.bridgePlan(route, false, source, t === 'stoneBridge' ? BridgeKind.Stone : BridgeKind.Wood);
+        this.bridgePreview = { key, source, canTurn, problem: this.editor.bridgeProblem, elevations: plan ? this.features.previewBridge(plan) : undefined };
       }
       const { canTurn, elevations } = this.bridgePreview;
       const canStart = route.length === 1 && this.editor.bridgeAnchor(...start);
@@ -297,7 +301,7 @@ export class Tools {
       } else this.drawTiles(route, canTurn || canStart ? VALID : INVALID);
       if (points.length || this.wstroke) {
         this.showTip(elevations ? this.down ? 'Release to build' : 'Click to build' :
-          canTurn ? 'Add a waypoint' : 'Choose a destination or waypoint');
+          canTurn ? 'Add a waypoint' : this.bridgePreview.problem ? `Can't build here: ${this.bridgePreview.problem}` : 'Choose a destination or waypoint');
       }
       return;
     }
@@ -335,9 +339,9 @@ export class Tools {
     const [tx, tz] = this.world.tileAt(hit.x, hit.z), before = this.world.snapshot();
     // paths and fences lock onto straight runs; water and terrain follow the trail freely
     this.wstroke = { before, removed: [], grid: new GridStroke(t === 'dirtPath' || t === 'stonePath' || t === 'fence'),
-      bridgeStart: t === 'bridge' ? this.bridgeWaypoints.at(-1) ?? [tx, tz] : undefined,
+      bridgeStart: isBridgeTool(t) ? this.bridgeWaypoints.at(-1) ?? [tx, tz] : undefined,
       pathBridge: t === 'dirtPath' || t === 'stonePath' ? [] : undefined,
-      emptyLevel: t === 'bridge' ? this.world.level(tx, tz) : undefined };
+      emptyLevel: isBridgeTool(t) ? this.world.level(tx, tz) : undefined };
     if (t === 'raise' || t === 'lower') this.wstroke.target = this.world.level(tx, tz) + (t === 'raise' ? 1 : -1);
     this.strokeWorld(t, hit);
   }
@@ -345,7 +349,7 @@ export class Tools {
   /** Apply the current land tool to every tile the cursor's trail entered since last frame. */
   private strokeWorld(t: WorldTool, hit: THREE.Vector3) {
     const w = this.wstroke!, E = this.editor;
-    if (t === 'bridge') { w.bridgeEnd = this.bridgeTarget(w.bridgeStart!, hit); return; }
+    if (isBridgeTool(t)) { w.bridgeEnd = this.bridgeTarget(w.bridgeStart!, hit); return; }
     let changed = false;
     const sweep = (r: Rec[] | null) => { if (r) { changed = true; w.removed.push(...r); } };
     {
@@ -380,7 +384,20 @@ export class Tools {
         }
       }
     }
-    if (changed) { this.objects.reposition(); this.onWorld?.(); }
+    if (changed) {
+      this.objects.reposition(); this.onWorld?.();
+      if (this.world.bridgeKind.some((kind, i) => kind === BridgeKind.Stone && !!this.world.bridge[i])) {
+        const problem = stoneBridgeLayout(this.world, this.features.bridgeElevations).problem;
+        if (problem) {
+          // Keep the whole stroke atomic, including swept plants, when an edit would strand a slab.
+          this.world.restore(w.before);
+          for (const rec of w.removed) this.objects.add(rec);
+          w.removed.length = 0;
+          this.objects.reposition(); this.onWorld?.();
+          this.showTip(`Can't change here: ${problem}`);
+        }
+      }
+    }
   }
 
   /** Accumulate the wet part of a path stroke until it reaches another bank or deck. */
@@ -408,7 +425,8 @@ export class Tools {
     const joinsWetDecks = trail.length === 1 && W.isWater(...trail[0]) && W.isWater(...tile) &&
       deckCode(W, ...trail[0]) && deckCode(W, ...tile);
     const placed = trail.length > 1 || joinsWetDecks ?
-      E.bridge([...trail, tile], true) : null;
+      E.bridge([...trail, tile], true, this.tool === 'stonePath' ? BridgeKind.Stone : BridgeKind.Wood) : null;
+    if (!placed && E.bridgeProblem && trail.length > 1) this.showTip(`Can't build here: ${E.bridgeProblem}`);
     trail.length = 0;
     trail.push(tile);
     return placed;
@@ -416,7 +434,7 @@ export class Tools {
 
   private endWorld() {
     const w = this.wstroke!;
-    if (this.tool === 'bridge' && w.bridgeStart) {
+    if (isBridgeTool(this.tool) && w.bridgeStart) {
       this.clearBridgePreview();
       const hit = this.groundHit(), start = w.bridgeStart;
       const end = hit ? this.bridgeTarget(start, hit) : w.bridgeEnd;
@@ -426,7 +444,7 @@ export class Tools {
           const points = this.bridgeWaypoints.length ? this.bridgeWaypoints : [first];
           const route = this.editor.bridgeRoute([...points, end]);
           const waypoint = this.canAddBridgeWaypoint(route);
-          const removed = this.shift && waypoint ? null : this.editor.bridge(route);
+          const removed = this.shift && waypoint ? null : this.editor.bridge(route, false, this.tool === 'stoneBridge' ? BridgeKind.Stone : BridgeKind.Wood);
           if (removed) {
             this.bridgeWaypoints = [];
             w.removed.push(...removed);
@@ -566,7 +584,9 @@ export class Tools {
     if (!this.pointer) return null;
     this.rig.ray(this.pointer.x, this.pointer.y, this.ray);
     const { origin: o, direction: d } = this.ray.ray;
-    const hit = pickDeck(this.world, this.features.bridgeElevations, o.x, o.y, o.z, d.x, d.y, d.z);
+    const wood = pickDeck(this.world, this.features.bridgeElevations, o.x, o.y, o.z, d.x, d.y, d.z);
+    const stone = pickStoneDeck(this.world, this.features.stoneLayout, o.x, o.y, o.z, d.x, d.y, d.z);
+    const hit = stone && (!wood || o.distanceToSquared(new THREE.Vector3(stone.x, stone.y, stone.z)) < o.distanceToSquared(new THREE.Vector3(wood.x, wood.y, wood.z))) ? stone : wood;
     if (!hit) return null;
     const { tile } = hit, code = deckCode(this.world, ...tile);
     const x = hit.x - (tile[0] - HALF + 0.5), z = hit.z - (tile[1] - HALF + 0.5);
@@ -646,7 +666,7 @@ export class Tools {
   private deleteSelected() {
     if (this.selectedBridge) {
       const [x, z] = this.selectedBridge, before = this.world.snapshot();
-      this.editor.eraseBridge(x, z, this.selectedBridgeSide);
+      if (!this.editor.eraseBridge(x, z, this.selectedBridgeSide)) { this.showTip(`Can't remove here: ${this.editor.bridgeProblem}`); return; }
       this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } });
       this.selectedBridge = null; this.onWorld?.(); this.onChange?.();
       return;
@@ -712,7 +732,7 @@ export class Tools {
       if (deckCode(W, x, z)) {
         const side = x === cx && z === cz ? bridgeSide : undefined;
         const span = E.bridgeTiles(x, z, side);
-        E.eraseBridge(x, z, side);
+        if (!E.eraseBridge(x, z, side)) { this.showTip(`Can't remove here: ${E.bridgeProblem}`); continue; }
         for (const tile of span) stroke.erasedTiles?.add(W.idx(...tile));
         changed = true;
         continue;
@@ -743,9 +763,10 @@ export class Tools {
     if (bridge) {
       const tiles = this.editor.bridgeTiles(...bridge.tile, bridge.side);
       if (this.canEraseTile(...bridge.tile)) {
-        this.editor.eraseBridge(...bridge.tile, bridge.side);
-        for (const [x, z] of tiles) this.wstroke?.erasedTiles?.add(this.world.idx(x, z));
-        this.onWorld?.();
+        if (this.editor.eraseBridge(...bridge.tile, bridge.side)) {
+          for (const [x, z] of tiles) this.wstroke?.erasedTiles?.add(this.world.idx(x, z));
+          this.onWorld?.();
+        } else this.showTip(`Can't remove here: ${this.editor.bridgeProblem}`);
       }
       this.drawBridgeTiles(tiles, INVALID);
       return;
@@ -819,7 +840,7 @@ export class Tools {
     const bridge = this.pickBridge();
     if (bridge) {
       const before = this.world.snapshot();
-      this.editor.eraseBridge(...bridge.tile, bridge.side);
+      if (!this.editor.eraseBridge(...bridge.tile, bridge.side)) { this.showTip(`Can't remove here: ${this.editor.bridgeProblem}`); return; }
       this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } });
       this.selectedBridge = null; this.onWorld?.(); this.onChange?.();
       return;
@@ -840,14 +861,14 @@ export class Tools {
   private groundHit() {
     if (!this.pointer) return null;
     this.rig.ray(this.pointer.x, this.pointer.y, this.ray);
-    if (this.tool === 'bridge') {
+    if (isBridgeTool(this.tool)) {
       const deck = this.pickBridge();
       if (deck) return new THREE.Vector3(deck.tile[0] - HALF + 0.5, deck.point.y, deck.tile[1] - HALF + 0.5);
     }
     // Aim at the land as it was when the drag began, so removing tiles cannot lose the cursor.
     if (isWorldTool(this.tool)) {
       const ground = this.fieldHit(this.wstroke?.before.h ?? this.world.h, this.wstroke?.before.land ?? this.world.land,
-        this.tool === 'restoreLand' || this.tool === 'bridge', this.wstroke?.emptyLevel);
+        this.tool === 'restoreLand' || isBridgeTool(this.tool), this.wstroke?.emptyLevel);
       return this.tool === 'dirtPath' || this.tool === 'stonePath' ? this.pathHit(ground) : ground;
     }
     if (this.tool === 'delete') {

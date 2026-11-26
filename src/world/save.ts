@@ -8,14 +8,14 @@ import { HN, K, N, World, type Snap } from './world';
 const HILL_Q = 1024;
 
 /** The single autosave slot. Older versions are read through their migrations. */
-const KEY = 'niwa:save', VERSION = 2;
+const KEY = 'niwa:save', VERSION = 3;
 
 /** What a save holds besides the land and objects. */
 export interface SaveMeta { hour: number; day: number; speed: 1 | 4; playing: boolean; season: SeasonName; letChange: boolean; weather: WeatherKind; autoWeather: boolean }
 export interface Save { land: Snap; objects: Rec[]; meta: SaveMeta }
 
 // the land arrays are small (N×N bytes each): base64 keeps the save compact
-const LAND = ['h', 'land', 'surf', 'hint', 'bridge', 'fence'] as const;
+const LAND = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence'] as const;
 const b64 = (a: Int8Array | Uint8Array | Int16Array) => {
   const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
   let out = '';
@@ -41,13 +41,14 @@ export function readSave(): Save | null {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
     const d = JSON.parse(raw);
-    if (d?.v !== 1 && d?.v !== VERSION) return null;
+    if (d?.v !== 1 && d?.v !== 2 && d?.v !== VERSION) return null;
     const land = { flow: new Int8Array(N * N).fill(-1) } as Snap;
     // a save from a smaller island (32 tiles) is set in the middle of this one: tile arrays shift by `o`,
     // world positions (objects) stay as they were, and the new rim around it is flat meadow
     const hLen = unb64(d.land.h).length, sz = Math.round(Math.sqrt(hLen)), o = (N - sz) / 2;
     if (sz * sz !== hLen || sz > N || !Number.isInteger(o)) return null;
     for (const k of LAND) {
+      if (k === 'bridgeKind' && d.v < 3) { land.bridgeKind = new Uint8Array(N * N); continue; }
       if (k === 'land' && typeof d.land.land !== 'string') { land.land = new Uint8Array(N * N).fill(1); continue; }
       const bytes = unb64(d.land[k]);
       if (bytes.length !== sz * sz) return null;
@@ -55,6 +56,7 @@ export function readSave(): Save | null {
       for (let z = 0; z < sz; z++) out.set(src.subarray(z * sz, (z + 1) * sz), (z + o) * N + o);
       land[k] = out as never;
     }
+    for (let i = 0; i < land.bridge.length; i++) if (!land.bridge[i] || land.bridgeKind[i] !== 1) land.bridgeKind[i] = 0;
     if (d.v === 1) migrateBridges(land.bridge, land.land, land.h, land.surf);
     land.hill = new Float32Array(HN * HN);
     if (typeof d.land.hill === 'string') {

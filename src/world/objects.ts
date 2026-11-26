@@ -11,6 +11,7 @@ import { blocksOf, bounds, grid, sideCells } from '../objects/house/blocks';
 import { houseMassing } from '../objects/house/massing';
 import { STOREY_UP } from '../objects/house/town';
 import { TUNE } from '../tune';
+import { BridgeKind, bridgeKind } from './bridges';
 import type { Dir } from '../objects/house/plan';
 
 /** A site's key, whichever kind it is (a tree's or a house's). */
@@ -401,6 +402,7 @@ export class Objects {
       // (a house may stand across level steps and slopes: it builds a stone base or stilts under its low side)
       const lv = W.level(t0x, t0z), spans = !!def.sized;
       for (const [tx, tz] of tiles) {
+        if (W.bridge[W.idx(tx, tz)] && bridgeKind(W, tx, tz) === BridgeKind.Stone) return no;
         if (!W.inBounds(tx, tz) || !W.hasLand(tx, tz) || (!spans && W.level(tx, tz) !== lv) || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
       if (def.shore) {
