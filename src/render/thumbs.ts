@@ -237,6 +237,8 @@ export class Thumbs {
     // light it like the island at midday, then render and read the finished pixels back
     applyLook(look, this.sun, this.hemi, this.post.mat, center);
     const u = this.post.mat.uniforms;
+    u.uFogInvVP.value.multiplyMatrices(this.cam.matrixWorld, this.cam.projectionMatrixInverse);
+    u.uHazeCamera.value.copy(this.cam.position);
     u.uRes.value.set(THUMB, THUMB); u.uBgAlpha.value = 0;
     // outlines are measured in depth units: keep the same thickness as on the island
     u.uEdge.value = look.edgeThreshold / 300;

@@ -1,41 +1,9 @@
 import * as THREE from 'three';
-import { NOISE, U, lin, srgb } from './shared';
-import { ensurePaletteLut, LUT_N, MAX_PAL, PALETTE_LUT, PALETTE_RGB } from './palette';
+import { DITHER, NOISE, U, lin, srgb } from './shared';
+import { ensurePaletteLut, setPalette, LUT_N, MAX_PAL, PALETTE_LUT, PALETTE_RGB } from './palette';
 
-/** Everything that shapes the final look. This is the daytime light; the clock blends dawn, dusk and night over it (see world/sky). */
-export interface Look {
-  sunAzimuth: number; sunElevation: number; sunIntensity: number; ambient: number; shadows: boolean;
-  shadowBand: number; halfBand: number; highlightBand: number; halfMix: number;
-  shadowColor: string; highlightColor: string; highlightBoost: number; dither: number;
-  edges: boolean; edgeThreshold: number; rim: number; rimColor: string; outline: number; outlineColor: string;
-  /** Outline along top silhouettes too (a plateau's far edge, a roof against the ground behind it), 0 = off. */
-  topOutline: number;
-  shafts: number; shaftAngle: number; shaftWidth: number; shaftSpeed: number;
-  clouds: number; cloudScale: number; cloudSpeed: number;
-  exposure: number; saturation: number; contrast: number; gain: string; lift: string; posterize: number; background: string;
-  waterDeep: string; waterMid: string; waterShallow: string; foamColor: string;
-  shoreBand1: number; shoreBand2: number; foam: number; ripples: number; flowSpeed: number;
-  /** Split toning: shadows lean toward one hue, highlights toward another (0 = off). */
-  tone: number; toneShadow: string; toneHigh: string;
-  /** Snap every pixel to the fixed palette, dithering between the two nearest entries near their midpoint. */
-  palette: boolean; paletteDither: number;
-  /** Shadow-map filter radius in texels: wide, so shadow edges fade (the banding and dither turn the fade into steps). */
-  shadowSoftness: number;
-}
-
-// The calm look: muted-but-rich colour locked to a fixed palette, cool soft shadows, no bright rim.
-export const DEFAULT_LOOK: Look = {
-  sunAzimuth: 120, sunElevation: 55, sunIntensity: 1.25, ambient: 0.42, shadows: true, shadowSoftness: 22,
-  shadowBand: 0.72, halfBand: 1.10, highlightBand: 1.60, halfMix: 0.55,
-  shadowColor: '#8ea3c6', highlightColor: '#fff3cc', highlightBoost: 1.18, dither: 0.22,
-  edges: true, edgeThreshold: 0.35, rim: 0, rimColor: '#ffffe6', outline: 0.8, outlineColor: '#6f7590', topOutline: 0.6,
-  shafts: 0.15, shaftAngle: 62, shaftWidth: 26, shaftSpeed: 0.25,
-  clouds: 0.3, cloudScale: 0.12, cloudSpeed: 0.35,
-  exposure: 0.94, saturation: 0.9, contrast: 1.04, gain: '#fffbea', lift: '#06090a', posterize: 0, background: '#15191a',
-  waterDeep: '#2f6f7a', waterMid: '#3f8f93', waterShallow: '#74b6aa', foamColor: '#e3efe9',
-  shoreBand1: 0.45, shoreBand2: 0.8, foam: 0.6, ripples: 0.05, flowSpeed: 0.5,
-  tone: 0.25, toneShadow: '#5f8f99', toneHigh: '#efe3c2', palette: true, paletteDither: 0.4,
-};
+import { DEFAULT_LOOK, type Look, type CelestialLight } from './look';
+export { DEFAULT_LOOK, type Look } from './look';
 
 /**
  * Two passes. The art pass runs once per art pixel: edges, light shafts, grading, toning and the palette lock
@@ -52,20 +20,29 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uOutline: { value: 1 }, uTopOutline: { value: 0.6 }, uOutlineColor: { value: new THREE.Vector3(0.66, 0.68, 0.76) },
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
       uExposure: { value: 1 }, uSat: { value: 1 }, uContrast: { value: 1 }, uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
+      uWhiteBalance: { value: new THREE.Vector3(1, 1, 1) }, uVibrance: { value: 0 },
+      uTonal: { value: new THREE.Vector3() }, uPoints: { value: new THREE.Vector2(0, 1) },
       uPosterize: { value: 0 }, uBg: { value: new THREE.Vector3() }, uBgAlpha: { value: 1 },
       uFogOn: { value: 0 }, uFogY: { value: -2.6 }, uFogInvVP: { value: new THREE.Matrix4() }, uFogColor: { value: new THREE.Vector3() },
+      uHazeDensity: { value: 0 }, uHazeHeight: { value: 2 }, uHazeDistance: { value: 12 }, uHazeCamera: { value: new THREE.Vector3() },
       uTone: { value: 0 }, uToneShadow: { value: new THREE.Vector3(1, 1, 1) }, uToneHigh: { value: new THREE.Vector3(1, 1, 1) },
+      uToneMid: { value: new THREE.Vector3(1, 1, 1) }, uToneMidStrength: { value: 0 }, uToneBalance: { value: 0 },
+      uDitherPattern: U.uDitherPattern, uDitherSize: U.uDitherSize,
       tPalLut: { value: PALETTE_LUT }, uPalRgb: { value: PALETTE_RGB }, uPalOn: { value: 0 }, uPalDither: { value: 0.6 },
     },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: `${NOISE}
+      ${DITHER}
       uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 uRes; uniform vec2 uScreen; uniform vec2 uOffset;
       uniform float uScale; uniform float uDpr; uniform float uTime;
       uniform float uEdges; uniform float uEdge; uniform float uRim; uniform vec3 uRimColor; uniform float uOutline; uniform float uTopOutline; uniform vec3 uOutlineColor;
       uniform float uShafts; uniform vec2 uShaftDir; uniform float uShaftWidth; uniform float uShaftSpeed;
       uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg; uniform float uBgAlpha;
+      uniform vec3 uWhiteBalance; uniform float uVibrance; uniform vec3 uTonal; uniform vec2 uPoints;
       uniform float uFogOn; uniform float uFogY; uniform mat4 uFogInvVP; uniform vec3 uFogColor;
+      uniform float uHazeDensity; uniform float uHazeHeight; uniform float uHazeDistance; uniform vec3 uHazeCamera;
       uniform float uTone; uniform vec3 uToneShadow; uniform vec3 uToneHigh;
+      uniform vec3 uToneMid; uniform float uToneMidStrength; uniform float uToneBalance;
       uniform sampler2D tPalLut; uniform vec3 uPalRgb[${MAX_PAL}]; uniform float uPalOn; uniform float uPalDither;
       float D(vec2 p){ return texture2D(tDepth, (p + 0.5) / uRes).r; }
       vec3 worldAt(vec2 ndc, float depth){
@@ -83,8 +60,8 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
         vec3 gq = floor(clamp(c, 0.0, 1.0) * ${LUT_N - 1}.0 + 0.5);
         vec4 e = texture2D(tPalLut, vec2((gq.r + gq.b * ${LUT_N}.0 + 0.5) / ${LUT_N * LUT_N}.0, (gq.g + 0.5) / ${LUT_N}.0));
         float t = e.b;
-        float p = smoothstep(0.5 - 0.5 * uPalDither, 0.5, t) * 0.5;
-        int k = int(((bayer4(px) < p) ? e.g : e.r) * 255.0 + 0.5);
+        float p = uPalDither > 0.0 ? smoothstep(0.5 - 0.5 * uPalDither, 0.5, t) * 0.5 : 0.0;
+        int k = int(((artDither(px) < p) ? e.g : e.r) * 255.0 + 0.5);
         return uPalRgb[k];
       }
       void main(){
@@ -116,16 +93,36 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
           if (bayer4(px) < mask) c = c * vec3(1.1, 1.09, 1.0) + vec3(0.035, 0.03, 0.012);
         }
         c = c * uGain + uLift * (1.0 - c);
+        c *= uWhiteBalance;
         float l = dot(c, vec3(0.299, 0.587, 0.114)); c = mix(vec3(l), c, uSat);
+        float chroma = (max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b)) / max(max(max(c.r, c.g), c.b), 1e-4);
+        c = mix(vec3(l), c, 1.0 + uVibrance * (1.0 - clamp(chroma, 0.0, 1.0)));
         c = (c - 0.5) * uContrast + 0.5;
+        c = (c - uPoints.x) / max(uPoints.y - uPoints.x, 0.05);
+        float tonalL = clamp(dot(c, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        vec3 weights = vec3(1.0 - smoothstep(0.05, 0.5, tonalL),
+                            smoothstep(0.05, 0.4, tonalL) * (1.0 - smoothstep(0.6, 0.95, tonalL)),
+                            smoothstep(0.5, 0.95, tonalL));
+        c += dot(weights, uTonal) * 0.35;
         if (uTone > 0.0) {
           // tints normalised to unit brightness, so toning shifts hue without darkening
           float lt = dot(clamp(c, 0.0, 1.0), vec3(0.299, 0.587, 0.114));
           vec3 ts = uToneShadow / max(dot(uToneShadow, vec3(0.299, 0.587, 0.114)), 1e-3);
           vec3 th = uToneHigh / max(dot(uToneHigh, vec3(0.299, 0.587, 0.114)), 1e-3);
-          c = mix(c, c * mix(ts, th, smoothstep(0.15, 0.75, lt)), uTone);
+          c = mix(c, c * mix(ts, th, smoothstep(0.15 + uToneBalance * 0.2, 0.75 + uToneBalance * 0.2, lt)), uTone);
         }
-        if (uPosterize > 1.5) c = floor(c * uPosterize + bayer4(px) * 0.999) / uPosterize;
+        vec3 tm = uToneMid / max(dot(uToneMid, vec3(0.299, 0.587, 0.114)), 1e-3);
+        c = mix(c, c * tm, weights.y * uToneMidStrength);
+        if (uHazeDensity > 0.0) {
+          vec2 ndc = (px + 0.5) / uRes * 2.0 - 1.0;
+          vec3 wp = worldAt(ndc, D(px) * 2.0 - 1.0);
+          vec3 view = normalize(worldAt(ndc, 1.0) - worldAt(ndc, -1.0));
+          float distanceFog = max(0.0, dot(wp - uHazeCamera, view) - uHazeDistance);
+          float heightFog = 1.0 - smoothstep(uHazeHeight, uHazeHeight + 4.0, wp.y);
+          float haze = (1.0 - exp(-distanceFog * uHazeDensity * 0.03)) * heightFog;
+          c = mix(c, uFogColor, haze);
+        }
+        if (uPosterize > 1.5) c = floor(c * uPosterize + artDither(px) * 0.999) / uPosterize;
         c = paletteColor(c, px);
         if (uFogOn > 0.5) {
           vec2 ndc = (px + 0.5) / uRes * 2.0 - 1.0;
@@ -173,14 +170,40 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
   };
 }
 
-export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.HemisphereLight, post: THREE.ShaderMaterial, center: THREE.Vector3) {
+export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.HemisphereLight, post: THREE.ShaderMaterial, center: THREE.Vector3,
+  moon?: { light: THREE.DirectionalLight; state: CelestialLight }) {
   const u = post.uniforms;
   const az = THREE.MathUtils.degToRad(P.sunAzimuth), el = THREE.MathUtils.degToRad(P.sunElevation);
   U.uFormDir.value.set(Math.sin(az), Math.cos(az));
   sun.position.set(center.x + Math.cos(el) * Math.sin(az) * 40, Math.sin(el) * 40, center.z + Math.cos(el) * Math.cos(az) * 40);
   sun.target.position.copy(center);
   sun.intensity = Math.PI * P.sunIntensity; hemi.intensity = Math.PI * P.ambient;
-  sun.castShadow = P.shadows; sun.shadow.radius = P.shadowSoftness;
+  sun.color.set(P.sunColor); hemi.color.set(P.skyColor); hemi.groundColor.set(P.groundColor).multiplyScalar(P.groundBounce);
+  sun.castShadow = P.shadows && P.sunIntensity > 0; sun.shadow.radius = P.shadowSoftness;
+  U.uShadowStrength.value = P.shadowStrength; U.uContactShadow.value = P.contactShadow;
+  U.uSunTint.value.copy(lin(P.sunColor)); U.uSkyTint.value.copy(lin(P.skyColor));
+  U.uFormStrength.value = 1;
+  if (moon) {
+    const M = moon.state, ma = THREE.MathUtils.degToRad(M.azimuth), me = THREE.MathUtils.degToRad(M.elevation);
+    moon.light.position.set(center.x + Math.cos(me) * Math.sin(ma) * 40, center.y + Math.sin(me) * 40, center.z + Math.cos(me) * Math.cos(ma) * 40);
+    moon.light.target.position.copy(center);
+    moon.light.intensity = Math.PI * M.intensity; moon.light.color.set(M.color);
+    moon.light.castShadow = P.shadows && M.intensity > 0; moon.light.shadow.radius = P.shadowSoftness;
+    const total = P.sunIntensity + M.intensity;
+    // Toon shading replaces Lambert's output colour: retain both sources' hue and let the
+    // dominant source steer form shading without a sudden sun-to-moon direction switch.
+    if (total > 0) {
+      U.uSunTint.value.multiplyScalar(P.sunIntensity).addScaledVector(lin(M.color), M.intensity).divideScalar(total);
+      U.uFormDir.value.multiplyScalar(P.sunIntensity).addScaledVector(MOON_DIR.set(Math.sin(ma), Math.cos(ma)), M.intensity).normalize();
+    }
+    if (P.lightingMode === 'followTime') U.uFormStrength.value = Math.min(1, total);
+  }
+  U.uBounceTint.value.copy(lin(P.groundColor)).divide(BOUNCE_BASE);
+  U.uBounceStrength.value = P.groundBounce;
+  U.uDitherPattern.value = ['ordered4', 'ordered2', 'noise'].indexOf(P.ditherPattern); U.uDitherSize.value = P.ditherSize;
+  const lw = P.lanternWarmth, ww = P.windowWarmth;
+  U.uLampColor.value.set(1 + lw * 0.18, 0.7 * (1 - lw * 0.08), 0.36 * (1 - lw * 0.6)).multiplyScalar(P.lanternBrightness);
+  U.uWindowLightColor.value.set(1 + ww * 0.18, 0.7 * (1 - ww * 0.08), 0.36 * (1 - ww * 0.6)).multiplyScalar(P.windowBrightness);
   U.uT1.value = P.shadowBand; U.uT2.value = P.halfBand; U.uT3.value = P.highlightBand; U.uHalfMix.value = P.halfMix; U.uDither.value = P.dither;
   U.uShadowTint.value.copy(lin(P.shadowColor)); U.uHighTint.value.copy(lin(P.highlightColor)).multiplyScalar(P.highlightBoost);
   U.uCloud.value = P.clouds; U.uCloudScale.value = P.cloudScale; U.uCloudSpeed.value = P.cloudSpeed;
@@ -191,9 +214,18 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   const sa = THREE.MathUtils.degToRad(P.shaftAngle);
   u.uShafts.value = P.shafts; u.uShaftDir.value.set(Math.cos(sa), Math.sin(sa)); u.uShaftWidth.value = P.shaftWidth; u.uShaftSpeed.value = P.shaftSpeed;
   u.uExposure.value = P.exposure; u.uSat.value = P.saturation; u.uContrast.value = P.contrast;
+  u.uWhiteBalance.value.set(1 + P.temperature * 0.18 + P.tint * 0.06, 1 - P.tint * 0.12, 1 - P.temperature * 0.18 + P.tint * 0.06);
+  u.uVibrance.value = P.vibrance;
+  u.uTonal.value.set(P.shadowsAdjustment, P.midtonesAdjustment, P.highlightsAdjustment); u.uPoints.value.set(P.blackPoint, P.whitePoint);
   u.uLift.value.copy(srgb(P.lift)); u.uGain.value.copy(srgb(P.gain)); u.uPosterize.value = P.posterize;
   u.uBg.value.copy(srgb(P.background));
   u.uTone.value = P.tone; u.uToneShadow.value.copy(srgb(P.toneShadow)); u.uToneHigh.value.copy(srgb(P.toneHigh));
+  u.uToneMid.value.copy(srgb(P.toneMid)); u.uToneMidStrength.value = P.toneMidStrength; u.uToneBalance.value = P.toneBalance;
+  u.uFogColor.value.copy(srgb(P.hazeColor)); u.uHazeDensity.value = P.hazeDensity; u.uHazeHeight.value = P.hazeHeight; u.uHazeDistance.value = P.hazeDistance;
   u.uPalOn.value = P.palette ? 1 : 0; u.uPalDither.value = P.paletteDither;
+  setPalette(P);
   if (typeof document !== 'undefined' && document.body.style.background !== P.background) document.body.style.background = P.background;
 }
+
+const BOUNCE_BASE = lin('#8a8f7a');
+const MOON_DIR = new THREE.Vector2();

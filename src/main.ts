@@ -4,10 +4,11 @@ import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
-import { makeRng, PPU, U, srgb } from './render/shared';
+import { makeRng, PPU, U } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
 import type { Tuning } from './ui/lookPanel';
+import type { Look } from './render/look';
 import { createBuildMenu } from './ui/buildMenu';
 import { ThumbClient } from './render/thumbClient';
 import { readSave, writeSave } from './world/save';
@@ -28,7 +29,7 @@ import { RAINBOW, Water } from './world/water';
 import { Grass } from './world/grass';
 import { Ecology, canopiesOf, type Canopy } from './world/ecology';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
-import { Clock, skyAt, type Sky } from './world/sky';
+import { Clock, PERIOD_HOURS, skyAt, createSky } from './world/sky';
 import { Ambient } from './world/ambient';
 import { SnowMap } from './world/snowMap';
 import { Weather, type WeatherKind } from './world/weather';
@@ -59,13 +60,18 @@ post.mat.uniforms.uFogOn.value = 1;
 const scene = new THREE.Scene();
 const hemi = new THREE.HemisphereLight('#ffffff', '#8a8f7a', 1);
 const sun = new THREE.DirectionalLight('#ffffff', 1);
+const moon = new THREE.DirectionalLight('#ffffff', 0);
 sun.castShadow = true;
 sun.shadow.mapSize.set(3072, 3072);
 // the shadow map covers the whole island (plus room for tall trees and the sun's slant)
 const SH = HALF + 10;
 Object.assign(sun.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 0.5, far: 100 + N });
 sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
-scene.add(hemi, sun, sun.target);
+// Moonlight is a separate source. Its softer shadow map only renders when the moon is lit.
+moon.shadow.mapSize.set(1024, 1024);
+Object.assign(moon.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 0.5, far: 100 + N });
+moon.shadow.bias = -0.0005; moon.shadow.normalBias = 0.02;
+scene.add(hemi, sun, sun.target, moon, moon.target);
 
 /** The autosaved island, if there is one (read before anything is built, so it starts in the saved season). */
 const saved = readSave();
@@ -522,6 +528,7 @@ setInterval(saveNow, 30000); // keeps the time of day roughly where it was
 let thumbTimer = 0, thumbLook = '';
 function invalidateThumbs() { clearTimeout(thumbTimer); thumbTimer = window.setTimeout(() => buildMenu.invalidate(), 300); }
 let base: Tuning = { ...DEFAULT_LOOK } as Tuning;
+let compareLook: Look | null = null;
 /** Applies the Look panel's values (development builds; production keeps the defaults). */
 function applyTuning(t: Tuning) {
   base = t;
@@ -585,10 +592,15 @@ clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_O
 clockPanel.setSeason(season); clockPanel.setLetChange(letChange); hud.setInfo(SEASONS[season].label);
 applySeason(cur); // the starting (possibly saved) season, everywhere
 
-const sky: Sky = { look: { ...DEFAULT_LOOK }, tint: new THREE.Vector3(), night: 0 };
+const sky = createSky();
+const moonSource = { light: moon, state: sky.moon };
 const DAY_CHOCHIN = new THREE.Color('#b5352b'), NIGHT_CHOCHIN = new THREE.Color('#ff8a4c');
 const DAY_SHOJI = new THREE.Color('#ddd6c2'), DAY_GLASS = new THREE.Color('#9fb4ba'), DAY_PAPER = new THREE.Color('#e6d8b8'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
-const FOG_DAY = srgb('#aab9c6'), FOG_NIGHT = srgb('#455269');
+const WINDOW_GLOW = new THREE.Color(), LANTERN_GLOW = new THREE.Color(), RED_GLOW = new THREE.Color();
+function warmGlow(out: THREE.Color, source: THREE.Color, warmth: number, brightness: number) {
+  out.copy(source); out.r *= 1 + warmth * 0.18; out.g *= 1 - warmth * 0.08; out.b *= 1 - warmth * 0.6;
+  return out.multiplyScalar(brightness);
+}
 
 // ---------- nature, world & building tuning ----------
 const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', 'lantern', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || ITEMS[id as keyof typeof ITEMS].category === 'House')]);
@@ -608,33 +620,40 @@ function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWo
 if (import.meta.env.DEV) {
   // loaded after the rest of the game is set up (everything the callbacks touch exists by then)
   Promise.all([import('./ui/lookPanel'), import('./ui/worldPanel')]).then(([{ createLookPanel }, { createWorldPanels }]) => {
-    panel = createLookPanel(applyTuning, () => { for (const kit of Object.values(worldPanels ?? {})) kit.resetValues(); });
+    panel = createLookPanel(applyTuning,
+      () => { for (const kit of Object.values(worldPanels ?? {})) kit.resetValues(); },
+      reference => { compareLook = reference; },
+      period => { clock.hour = PERIOD_HOURS[period]; clock.playing = false; clockPanel.sync(); scheduleSave(); });
     rig.onZoom = (z) => { panel?.setZoom(z); };
     worldPanels = createWorldPanels(applyWorldTuning);
-    Object.assign((window as unknown as { niwa: object }).niwa, { worldPanels });
+    Object.assign((window as unknown as { niwa: object }).niwa, { worldPanels, lookPanel: panel });
   });
 }
 /** Light the scene for the current time of day. */
 function updateSky(dt: number) {
-  skyAt(base, clock.hour, sky);
+  skyAt(compareLook ?? base, clock.hour, sky);
   // rain and snowfall: an overcast sky (dimmer, softer, cooler, no light shafts)
   const oc = weather.overcast, L = sky.look;
-  if (oc > 0) {
-    L.sunIntensity *= 1 - 0.55 * oc; L.ambient += 0.22 * oc; L.shafts *= 1 - oc; L.clouds *= 1 - oc;
+  if (oc > 0 && sky.look.lightingMode === 'followTime') {
+    L.sunIntensity *= 1 - 0.55 * oc; sky.moon.intensity *= 1 - 0.75 * oc;
+    L.ambient += 0.22 * oc * (1 - sky.night); L.shafts *= 1 - oc; L.clouds *= 1 - oc;
     L.highlightBoost = 1 + (L.highlightBoost - 1) * (1 - oc); L.saturation *= 1 - 0.14 * oc;
     sky.tint.multiply(tmpV.copy(oneV).lerp(OVERCAST_TINT, oc));
   }
-  applyLook(L, sun, hemi, post.mat, center);
-  post.mat.uniforms.uFogColor.value.copy(FOG_DAY).lerp(FOG_NIGHT, sky.night);
+  applyLook(L, sun, hemi, post.mat, center, moonSource);
+  post.mat.uniforms.uHazeCamera.value.copy(rig.renderCam.position);
   wet = Math.max(0, Math.min(weather.rain, wet + (weather.rain > 0.3 ? dt / 8 : 0)), wet - dt / 40);
   U.uWet.value = wet; U.uRipples.value += weather.rain * 0.22; U.uSway.value = weather.wind;
   U.uTint.value.copy(sky.tint); U.uNight.value = sky.night;
   const lit = THREE.MathUtils.smoothstep(sky.night, 0.2, 0.75);
-  glassMat.color.copy(DAY_GLASS).lerp(NIGHT_GLASS, lit);
-  lanternPaper.color.copy(DAY_PAPER).lerp(NIGHT_GLASS, lit);
-  shojiPaper.color.copy(DAY_SHOJI).lerp(NIGHT_GLASS, lit);
-  chochinRed.color.copy(DAY_CHOCHIN).lerp(NIGHT_CHOCHIN, lit);
-  U.uLampCount.value = features.lights(U.uLamps.value, objects.lights(U.uLamps.value));
+  warmGlow(WINDOW_GLOW, NIGHT_GLASS, L.windowWarmth, L.windowBrightness);
+  warmGlow(LANTERN_GLOW, NIGHT_GLASS, L.lanternWarmth, L.lanternBrightness);
+  warmGlow(RED_GLOW, NIGHT_CHOCHIN, L.lanternWarmth, L.lanternBrightness);
+  glassMat.color.copy(DAY_GLASS).lerp(WINDOW_GLOW, lit);
+  lanternPaper.color.copy(DAY_PAPER).lerp(LANTERN_GLOW, lit);
+  shojiPaper.color.copy(DAY_SHOJI).lerp(WINDOW_GLOW, lit);
+  chochinRed.color.copy(DAY_CHOCHIN).lerp(RED_GLOW, lit);
+  U.uLampCount.value = features.lights(U.uLamps.value, objects.lights(U.uLamps.value, U.uLampKinds.value), U.uLampKinds.value);
   ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind);
   precip.update(dt, rig.target, weather.rain, weather.snow, weather.wind, rig.k);
   life.update(dt, weather.wind, weather.rain, rig.k);

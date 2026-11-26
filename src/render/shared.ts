@@ -50,9 +50,14 @@ export const U = {
   uWet: { value: 0 },
   uT1: { value: 0.72 }, uT2: { value: 1.1 }, uT3: { value: 1.6 }, uHalfMix: { value: 0.55 }, uDither: { value: 0.14 },
   uShadowTint: { value: new THREE.Vector3() }, uHighTint: { value: new THREE.Vector3() },
+  uShadowStrength: { value: 1 }, uContactShadow: { value: 1 },
+  uSunTint: { value: new THREE.Vector3(1, 1, 1) }, uSkyTint: { value: new THREE.Vector3(1, 1, 1) }, uBounceTint: { value: new THREE.Vector3(1, 1, 1) },
+  uBounceStrength: { value: 1 },
+  uDitherPattern: { value: 0 }, uDitherSize: { value: 1 },
   uCloud: { value: 0 }, uCloudScale: { value: 0.12 }, uCloudSpeed: { value: 0.35 },
   // form light: the sun's compass direction (xz), so slopes read even when the sun is overhead
   uFormDir: { value: new THREE.Vector2(0, 1) },
+  uFormStrength: { value: 1 },
   uWaterDeep: { value: new THREE.Vector3() }, uWaterMid: { value: new THREE.Vector3() }, uWaterShallow: { value: new THREE.Vector3() }, uFoamColor: { value: new THREE.Vector3(1, 1, 1) },
   uShoreBands: { value: new THREE.Vector2(0.45, 0.8) }, uRipples: { value: 0.05 }, uFoam: { value: 0.6 }, uFlowSpeed: { value: 0.5 }, uIce: { value: 0 },
   // rain on the water (rings), and rings where a koi rose or something touched the surface: x, z, start time, size
@@ -67,7 +72,9 @@ export const U = {
   // time of day: a tint over every lit surface, and warm light pools around lamps and windows at night
   uTint: { value: new THREE.Vector3(1, 1, 1) }, uNight: { value: 0 },
   uLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uLampCount: { value: 0 },
+  uLampKinds: { value: Array.from({ length: MAX_LAMPS }, () => 0) },
   uLampColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
+  uWindowLightColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
   // winter: snow settles on up-facing surfaces
   uPPU: { value: PPU },
   uSnow: { value: 0 }, uSnowColor: { value: new THREE.Vector3(0.74, 0.83, 0.95) },
@@ -85,15 +92,31 @@ float bayer4(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4;
   float m[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.); return m[i] / 16.0; }
 `;
 
+/** Used by light bands, posterisation and palette matching; never animated, so noise does not shimmer. */
+export const DITHER = `
+uniform float uDitherPattern; uniform float uDitherSize;
+float artDither(vec2 px){
+  vec2 p = floor(px / max(uDitherSize, 1.0));
+  if (uDitherPattern > 1.5) return hash2(p);
+  if (uDitherPattern > 0.5) {
+    vec2 q = mod(p, 2.0);
+    return (q.y < 0.5 ? q.x * 2.0 : 3.0 - q.x * 2.0) / 4.0;
+  }
+  return bayer4(p);
+}`;
+
 const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm; uniform float uPPU;
-uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor;
+uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor; uniform vec3 uWindowLightColor; uniform float uLampKinds[${MAX_LAMPS}];
+uniform float uShadowStrength; uniform vec3 uSunTint; uniform vec3 uSkyTint; uniform vec3 uBounceTint; uniform float uBounceStrength;
 uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable; uniform float uSnowUp; uniform float uSnowMix; uniform float uSnowCover; uniform float uSnowGround;
 uniform sampler2D uSnowMap; uniform float uSnowMapOn;
-uniform vec2 uFormDir; uniform float uForm; uniform vec3 uShadowTint; uniform float uShadowHue; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
+uniform vec2 uFormDir; uniform float uForm; uniform float uFormStrength; uniform vec3 uShadowTint; uniform float uShadowHue; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
 uniform float uT1; uniform float uT2; uniform float uT3; uniform float uHalfMix;
 uniform float uCloud; uniform float uCloudScale; uniform float uCloudSpeed; uniform float uTime;
 float pathCode = 0.0;
-${NOISE}`;
+${NOISE}
+${DITHER}
+`;
 
 // Banded, hue-shifted lighting: luminance of the lit result picks one of four bands.
 const TOON_BODY = `
@@ -107,8 +130,8 @@ const TOON_BODY = `
   }
   // form light (ground): slopes facing the sun's compass direction brighten, those facing away darken,
   // however high the sun stands; flat ground is untouched
-  if (uForm > 0.0) L += uForm * dot(normalize(vWNrm).xz, uFormDir);
-  float dz = (bayer4(gl_FragCoord.xy) - 0.47) * uDither * uDitherScale;
+  if (uForm > 0.0) L += uForm * uFormStrength * dot(normalize(vWNrm).xz, uFormDir);
+  float dz = (artDither(gl_FragCoord.xy) - 0.47) * uDither * uDitherScale;
   L += dz;
 #ifdef PATH_CODES
   // dirt sits below the turf: within a pixel or two of the edge toward the sun, the bank shades it; at the far
@@ -158,17 +181,30 @@ const TOON_BODY = `
   if (L < uT1) c *= sT;
   else if (L < uT2) c *= mix(sT, vec3(1.0), uHalfMix);
   else if (L >= uT3 && !snowed) c *= uHighTint; // no warm highlight on snow: it only dithered into yellow specks
+  // The toon bands replace Lambert's colour. Restore the light's hue separately, retaining
+  // the existing neutral look and giving direct light and shaded fill distinct colours.
+  float direct = dot(reflectedLight.directDiffuse, vec3(0.299, 0.587, 0.114));
+  float indirect = dot(reflectedLight.indirectDiffuse, vec3(0.299, 0.587, 0.114));
+  float share = direct / max(direct + indirect, 1e-4);
+  float skyWeight = clamp(vWNrm.y * 0.5 + 0.5, 0.0, 1.0);
+  float groundWeight = (1.0 - skyWeight) * uBounceStrength * 0.26;
+  vec3 fillTint = (uBounceTint * groundWeight + uSkyTint * skyWeight) / max(groundWeight + skyWeight, 1e-4);
+  vec3 lightTint = mix(fillTint, uSunTint, share);
+  c *= lightTint / max(dot(lightTint, vec3(0.299, 0.587, 0.114)), 1e-4);
   c *= uTint;
   // lamp light: a few hard-edged steps, dithered between them, like hand-painted light pools
   if (uNight > 0.01) {
-    float g = 0.0;
+    float lantern = 0.0, windowLight = 0.0;
     for (int i = 0; i < ${MAX_LAMPS}; i++) {
       if (i >= uLampCount) break;
       vec4 l = uLamps[i];
-      g += max(0.0, 1.0 - distance(vWPos, l.xyz) / l.w);
+      float g = max(0.0, 1.0 - distance(vWPos, l.xyz) / l.w);
+      if (uLampKinds[i] > 0.5) lantern += g; else windowLight += g;
     }
-    float q = floor(min(g, 1.0) * 3.0 + bayer4(gl_FragCoord.xy) * 0.95) / 3.0;
-    c += albedo * uLampColor * q * uNight * 1.25;
+    float total = lantern + windowLight;
+    float q = floor(min(total, 1.0) * 3.0 + bayer4(gl_FragCoord.xy) * 0.95) / 3.0;
+    vec3 lampColor = (uLampColor * lantern + uWindowLightColor * windowLight) / max(total, 1e-4);
+    c += albedo * lampColor * q * uNight * 1.25;
   }
   outgoingLight = c;
 }
@@ -423,6 +459,8 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
+    const shadowSample = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
+    fs = fs.replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(shadowSample, `mix(1.0, ${shadowSample}, uShadowStrength)`));
     if (pathCodes) fs = fs.replace('#include <map_fragment>', '#include <map_fragment>\n  pathCode = sampledDiffuseColor.a < 0.5 ? 0.0 : floor((1.0 - sampledDiffuseColor.a) * 255.0 + 0.5);' +
       (pathFallback ? '\n  if (sampledDiffuseColor.a < 0.5) diffuseColor = vec4(uPathFallback, 1.0);' : ''));
     if (pathFallback) { s.uniforms.uPathFallback = { value: new THREE.Color(pathFallback) }; fs = 'uniform vec3 uPathFallback;\n' + fs; }

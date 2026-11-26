@@ -128,3 +128,6 @@ body.tuning-open .sky, body.tuning-open .help { right: 316px; }
 .help dd { margin: 0; color: var(--muted); }
 
 .tuning[hidden] { display: none; }
+.tuning .look-hint { margin: 0 0 10px; color: #bdbdbd; font-size: 11px; line-height: 1.5; }
+.tuning .dialkit-button[aria-pressed="true"] { background: #c4c78e; color: #20241c; }
+.tuning button:focus-visible { outline: 2px solid #c4c78e; outline-offset: 2px; }

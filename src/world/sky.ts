@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Look } from '../render/post';
+import { freshLook, type Look, type LightPeriod, type PeriodLook, type CelestialLight } from '../render/look';
 
 /** Real seconds per in-game hour at 1× (one day = 24 real minutes). */
 const HOUR_SECONDS = 60;
@@ -25,57 +25,84 @@ export class Clock {
   }
 }
 
-/** One moment of the day's light. `null` fields use the tuned (daytime) look. */
-interface Key {
-  h: number;
-  /** Multiplies every lit surface (how dark and blue the night is). */
-  tint: [number, number, number];
-  shadowColor: string | null; highlightColor: string | null; highlightBoost: number | null;
-  sunIntensity: number | null; ambient: number | null; shafts: number | null; background: string | null;
-  /** 0 = full day, 1 = full night: windows, lamps and fireflies follow it. */
-  night: number;
-}
-const DAY: Omit<Key, 'h'> = { tint: [1, 1, 1], shadowColor: null, highlightColor: null, highlightBoost: null, sunIntensity: null, ambient: null, shafts: null, background: null, night: 0 };
-const NIGHT: Omit<Key, 'h'> = { tint: [0.34, 0.4, 0.66], shadowColor: '#6d7bb5', highlightColor: '#c9d6ff', highlightBoost: 1.1, sunIntensity: 0.9, ambient: 0.35, shafts: 0, background: '#06080e', night: 1 };
-const DAWN: Omit<Key, 'h'> = { tint: [0.96, 0.88, 0.9], shadowColor: '#9c95cf', highlightColor: '#ffe0c0', highlightBoost: 1.2, sunIntensity: 1.0, ambient: 0.42, shafts: 0.45, background: '#1a1a24', night: 0.3 };
-const DUSK: Omit<Key, 'h'> = { tint: [1.03, 0.9, 0.76], shadowColor: '#9c95c8', highlightColor: '#ffd08f', highlightBoost: 1.32, sunIntensity: 1.45, ambient: 0.34, shafts: 0.5, background: '#1e1716', night: 0.55 };
-const KEYS: Key[] = [
-  { h: 0, ...NIGHT }, { h: 4.6, ...NIGHT }, { h: 6.2, ...DAWN }, { h: 8, ...DAY },
-  { h: 16.4, ...DAY }, { h: 18.2, ...DUSK }, { h: 19.8, ...NIGHT }, { h: 24, ...NIGHT },
+/** Day uses Sun & shadows; the other periods are editable profiles. */
+const KEYS: { h: number; period: LightPeriod | null; night: number }[] = [
+  { h: 0, period: 'night', night: 1 }, { h: 4.6, period: 'night', night: 1 },
+  { h: 6.2, period: 'dawn', night: 0.3 }, { h: 8, period: null, night: 0 },
+  { h: 16.4, period: null, night: 0 }, { h: 18.2, period: 'dusk', night: 0.55 },
+  { h: 19.8, period: 'night', night: 1 }, { h: 24, period: 'night', night: 1 },
 ];
+export const PERIOD_HOURS = { dawn: 6.2, day: 12, dusk: 18.2, night: 0 } as const;
 
 const ca = new THREE.Color(), cb = new THREE.Color();
 const mixHex = (a: string, b: string, t: number) => '#' + ca.set(a).lerp(cb.set(b), t).getHexString();
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
-export interface Sky { look: Look; tint: THREE.Vector3; night: number }
+export interface Sky { look: Look; moon: CelestialLight; tint: THREE.Vector3; night: number }
+export function createSky(): Sky {
+  return { look: freshLook(), moon: { intensity: 0, color: '#ffffff', azimuth: 120, elevation: 0 }, tint: new THREE.Vector3(1, 1, 1), night: 0 };
+}
 
 /**
  * The look at a time of day: the tuned look is the daytime light; dawn, dusk and night blend in
- * around it. The sun rises in the east-ish, peaks at the tuned elevation at noon and sets; at night
- * a dimmer, bluer moon takes the same path twelve hours later.
+ * around it. Sunlight fades out through dusk; a separately tuned moon fades in, following
+ * its own direction and elevation. The two never teleport one shared light across the sky.
  */
 export function skyAt(base: Look, hour: number, out: Sky): Sky {
+  const look = out.look;
+  Object.assign(look, base);
+  out.moon.intensity = 0;
+  if (base.lightingMode === 'manual') {
+    out.tint.set(1, 1, 1); out.night = base.manualNight;
+    return out;
+  }
+  hour = ((hour % 24) + 24) % 24;
   let i = 0;
   while (i < KEYS.length - 2 && hour >= KEYS[i + 1].h) i++;
   const a = KEYS[i], b = KEYS[i + 1], t = smooth(Math.min(1, Math.max(0, (hour - a.h) / (b.h - a.h))));
-  const num = (k: 'sunIntensity' | 'ambient' | 'shafts' | 'highlightBoost') => (a[k] ?? base[k]) + ((b[k] ?? base[k]) - (a[k] ?? base[k])) * t;
-  const col = (k: 'shadowColor' | 'highlightColor' | 'background') => mixHex(a[k] ?? base[k], b[k] ?? base[k], t);
+  const pa = a.period ? base.timeOfDay[a.period] : null, pb = b.period ? base.timeOfDay[b.period] : null;
+  const num = (key: keyof Look, pk: keyof PeriodLook = key as keyof PeriodLook) => {
+    const av = (pa?.[pk] ?? base[key]) as number, bv = (pb?.[pk] ?? base[key]) as number;
+    return av + (bv - av) * t;
+  };
+  const col = (key: keyof Look, pk: keyof PeriodLook = key as keyof PeriodLook) =>
+    mixHex((pa?.[pk] ?? base[key]) as string, (pb?.[pk] ?? base[key]) as string, t);
+  // Night's intensity belongs to the moon, not to the sun. The existing keyframe blend
+  // gives a continuous handoff through dusk/dawn while allowing both lights to coexist.
+  const sunA = a.period === 'night' ? 0 : pa?.lightIntensity ?? base.sunIntensity;
+  const sunB = b.period === 'night' ? 0 : pb?.lightIntensity ?? base.sunIntensity;
+  look.sunIntensity = sunA + (sunB - sunA) * t;
+  const sunColorA = a.period === 'night' ? base.timeOfDay.dawn.lightColor : pa?.lightColor ?? base.sunColor;
+  const sunColorB = b.period === 'night' ? base.timeOfDay.dusk.lightColor : pb?.lightColor ?? base.sunColor;
+  look.sunColor = mixHex(sunColorA, sunColorB, t);
+  look.ambient = num('ambient'); look.skyColor = col('skyColor'); look.groundColor = col('groundColor');
+  look.shafts = num('shafts'); look.highlightBoost = num('highlightBoost');
+  look.shadowColor = col('shadowColor'); look.highlightColor = col('highlightColor');
+  look.background = col('background'); look.hazeColor = col('hazeColor');
 
-  const look = out.look;
-  Object.assign(look, base);
-  look.sunIntensity = num('sunIntensity'); look.ambient = num('ambient'); look.shafts = num('shafts'); look.highlightBoost = num('highlightBoost');
-  look.shadowColor = col('shadowColor'); look.highlightColor = col('highlightColor'); look.background = col('background');
-
-  // the sun by day, the moon by night (same arc, half a day later)
-  const isSun = hour >= 5.3 && hour < 19.3, h = isSun ? hour : (hour + 12) % 24;
-  const k = (Math.min(18, Math.max(6, h)) - 6) / 12, peak = isSun ? base.sunElevation : Math.min(50, base.sunElevation);
-  // kept fairly high and swinging only ±50° around the tuned azimuth, so the faces the camera sees
-  // stay lit at dawn and dusk instead of dropping into shadow
-  look.sunElevation = Math.max(17, peak * Math.sin(Math.PI * k));
+  // Keep the incumbent daytime arc, including its readable low-sun angle during twilight.
+  const k = (Math.min(18, Math.max(6, hour)) - 6) / 12;
+  look.sunElevation = Math.max(17, base.sunElevation * Math.sin(Math.PI * k));
   look.sunAzimuth = base.sunAzimuth + (k - 0.5) * 100;
 
-  out.tint.set(a.tint[0] + (b.tint[0] - a.tint[0]) * t, a.tint[1] + (b.tint[1] - a.tint[1]) * t, a.tint[2] + (b.tint[2] - a.tint[2]) * t);
+  const nightA = a.period === 'night' ? 1 : 0, nightB = b.period === 'night' ? 1 : 0;
+  const moonShare = nightA + (nightB - nightA) * t;
+  const moonHour = hour < 12 ? hour + 24 : hour;
+  const mk = THREE.MathUtils.clamp((moonHour - 18) / 12, 0, 1), moon = base.timeOfDay.night;
+  out.moon.azimuth = moon.moonAzimuth + (mk - 0.5) * 80;
+  out.moon.elevation = moon.moonElevation * Math.sin(Math.PI * mk);
+  out.moon.color = moon.lightColor;
+  const horizon = THREE.MathUtils.smoothstep(out.moon.elevation, 0, 5);
+  out.moon.intensity = moon.lightIntensity * moonShare * horizon;
+
+  const tintA = pa ? srgbTint(pa.sceneTint, pa.tintBrightness) : [1, 1, 1];
+  const tintB = pb ? srgbTint(pb.sceneTint, pb.tintBrightness) : [1, 1, 1];
+  out.tint.set(tintA[0] + (tintB[0] - tintA[0]) * t, tintA[1] + (tintB[1] - tintA[1]) * t, tintA[2] + (tintB[2] - tintA[2]) * t);
   out.night = a.night + (b.night - a.night) * t;
   return out;
+}
+
+function srgbTint(hex: string, brightness: number) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) / 255 * brightness, ((n >> 8) & 255) / 255 * brightness, (n & 255) / 255 * brightness];
 }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
-import { makeRng } from '../render/shared';
+import { makeRng, U } from '../render/shared';
 import type { Season } from './seasons';
 import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -37,10 +37,10 @@ const HOUSE_SPAN = 1.65;
 // Multiplied over whatever is already drawn; overlapping blobs compound, so woods get a darker floor.
 // Each is a grid draped over the terrain, so it never hangs out past a ledge.
 const BLOB_MAT = new THREE.ShaderMaterial({
-  uniforms: { uColor: { value: new THREE.Color('#4f5d74') } },
+  uniforms: { uColor: { value: new THREE.Color('#4f5d74') }, uContactShadow: U.uContactShadow },
   vertexShader: 'attribute float aStr; attribute vec2 aOff; varying vec2 vOff; varying float vS; void main(){ vOff = aOff; vS = aStr; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform vec3 uColor; varying vec2 vOff; varying float vS;
-    void main(){ float r = length(vOff); float a = vS * (1.0 - smoothstep(0.15, 1.0, r));
+  fragmentShader: `uniform vec3 uColor; uniform float uContactShadow; varying vec2 vOff; varying float vS;
+    void main(){ float r = length(vOff); float a = clamp(vS * uContactShadow * (1.0 - smoothstep(0.15, 1.0, r)), 0.0, 1.0);
       if (a < 0.003) discard;
       gl_FragColor = vec4(mix(vec3(1.0), uColor, a), 1.0); }`,
   transparent: true, depthWrite: false, blending: THREE.MultiplyBlending, premultipliedAlpha: true,
@@ -613,13 +613,14 @@ export class Objects {
    * Night light sources in world space, written into `out` as (x, y, z, radius): lanterns throw a
    * wide pool, windows a smaller one. Returns how many were written.
    */
-  lights(out: THREE.Vector4[]) {
+  lights(out: THREE.Vector4[], kinds?: number[]) {
     let n = 0;
     for (const { rec, model, holder } of this.live.values()) {
       if (!holder.visible) continue;
       for (const p of model.lights) {
         if (n >= out.length) return n;
         const w = model.root.localToWorld(tmpV.copy(p));
+        if (kinds) kinds[n] = rec.item === 'lantern' ? 1 : 0;
         out[n++].set(w.x, w.y, w.z, rec.item === 'lantern' ? 2.8 : 2.1);
       }
     }
