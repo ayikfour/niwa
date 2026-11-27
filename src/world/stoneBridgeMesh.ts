@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { STONE_THICKNESS, STONE_ARCH_RING } from './bridges';
 import { slabRing, type StoneSlab, type StoneArch } from './stoneBridge';
 import { DIRS } from './world';
+import type { StoneBlock } from './stoneBridgeDetails';
 
 /** Closed bevelled slab with a single planar walking surface and world-sized stone UVs. */
 export function stoneSlabGeometry(slab: StoneSlab, thickness = STONE_THICKNESS) {
@@ -67,25 +68,53 @@ export function stoneArchRingGeometry(arch: StoneArch, index: number) {
 }
 
 
+/** Solid masonry parapet with horizontal courses on either world axis and on graded decks. */
+export function stoneParapetGeometry(block: StoneBlock) {
+  const mesh = new MasonryMesh(block, 0.5, 1, block.grade), l = block.length / 2, w = block.width / 2;
+  const low = (u: number) => block.y + block.grade * u - block.height / 2;
+  const high = (u: number) => low(u) + block.height;
+  for (const side of [-1, 1]) {
+    mesh.quad([-l,low(-l),side*w],[l,low(l),side*w],[l,high(l),side*w],[-l,high(-l),side*w],[0,0,side]);
+    mesh.quad([side*l,low(side*l),-w],[side*l,low(side*l),w],[side*l,high(side*l),w],[side*l,high(side*l),-w],[side,0,0]);
+  }
+  mesh.quad([-l,high(-l),-w],[l,high(l),-w],[l,high(l),w],[-l,high(-l),w],[0,1,0]);
+  mesh.quad([-l,low(-l),-w],[-l,low(-l),w],[l,low(l),w],[l,low(l),-w],[0,-1,0]);
+  return mesh.geometry();
+}
+
+/** Broad weathered coping stones: a low faceted crown, closed at both ends. */
+export function stoneCopingGeometry(block: StoneBlock) {
+  const mesh = new MasonryMesh(block), l = block.length / 2, w = block.width / 2, h = block.height;
+  const section = [[-w,0],[-w,h*0.38],[-w*0.65,h*0.82],[-w*0.25,h],[w*0.25,h],[w*0.65,h*0.82],[w,h*0.38],[w,0]];
+  const at = (u: number, i: number) => [u,block.y - h/2 + block.grade*u + section[i][1],section[i][0]];
+  for(let i=0;i<section.length;i++) {
+    const j=(i+1)%section.length;
+    mesh.quad(at(-l,i),at(l,i),at(l,j),at(-l,j),[0,i===section.length-1?-1:1,(section[i][0]+section[j][0])/w]);
+  }
+  for(const end of [-1,1])for(let i=1;i<section.length-1;i++)mesh.tri(at(end*l,0),at(end*l,i),at(end*l,i+1),[end,0,0]);
+  return mesh.geometry();
+}
+
+
 /** Local along/height/across coordinates keep winding and coursed UVs consistent on both axes. */
 class MasonryMesh {
   private positions: number[] = [];
   private uv: number[] = [];
-  constructor(private arch: StoneArch) {}
+  constructor(private arch: Pick<StoneArch, 'x' | 'z' | 'direction'>, private uScale = 2, private vScale = 2, private grade = 0) {}
   private point(p: number[]) {
     const [dx, dz] = DIRS[this.arch.direction];
     return [this.arch.x + dx * p[0] + dz * p[2], p[1], this.arch.z + dz * p[0] + dx * p[2]];
   }
-  private triangle(a: number[], b: number[], c: number[], normal: number[]) {
+  tri(a: number[], b: number[], c: number[], normal: number[]) {
     const [dx, dz] = DIRS[this.arch.direction], n = [dx * normal[0] + dz * normal[2], normal[1], dz * normal[0] + dx * normal[2]];
     const aa = this.point(a), bb = this.point(b), cc = this.point(c), u = bb.map((v, i) => v - aa[i]), v = cc.map((x, i) => x - aa[i]);
     const cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     for (const p of cross.reduce((sum, x, i) => sum + x * n[i], 0) < 0 ? [a, c, b] : [a, b, c]) {
-      this.positions.push(...this.point(p)); this.uv.push(p[0] * 2, p[1] * 2 + p[2] * 0.1);
+      this.positions.push(...this.point(p)); this.uv.push(p[0] * this.uScale, (p[1] - this.grade * p[0]) * this.vScale + p[2] * 0.1);
     }
   }
   quad(a: number[], b: number[], c: number[], d: number[], normal: number[]) {
-    this.triangle(a, b, c, normal); this.triangle(a, c, d, normal);
+    this.tri(a, b, c, normal); this.tri(a, c, d, normal);
   }
   geometry() {
     const g = new THREE.BufferGeometry();

@@ -1,16 +1,15 @@
 import { hash3 } from '../render/shared';
 import { BridgeKind, DECK_HALF, LANDING, bridgeKind, bridgeLanding, deckCode, deckTop, joinedDeck, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
-import type { StonePier, StoneSlab } from './stoneBridge';
+import type { StoneSlab } from './stoneBridge';
 import { DIRS, HALF, type World } from './world';
 
-export type StoneBlockRole = 'rail' | 'coping' | 'post' | 'base' | 'cap';
+export type StoneBlockRole = 'wall' | 'coping';
 /** A box in along/height/across coordinates. The same sheared box is drawn and picked. */
 export interface StoneBlock {
   x: number; y: number; z: number; direction: number; length: number; width: number; height: number; grade: number;
-  role: StoneBlockRole; seed: number; tiles: BridgeTile[];
+  role: StoneBlockRole; seed: number; tiles: BridgeTile[]; rounded?: boolean; normal?: number;
 }
-export interface StonePost { x: number; z: number; top: number; entrance: boolean; tiles: BridgeTile[] }
-export interface StoneDetails { blocks: StoneBlock[]; posts: StonePost[]; paving: StoneSlab[] }
+export interface StoneDetails { blocks: StoneBlock[]; paving: StoneSlab[] }
 interface Edge {
   axis: number; line: number; normal: number; a: number; b: number; ya: number; yb: number;
   entranceA: boolean; entranceB: boolean; tiles: BridgeTile[];
@@ -19,9 +18,9 @@ const INSET = 0.025, EPS = 1e-5;
 const key = (x: number, z: number) => `${Math.round(x * 1024)},${Math.round(z * 1024)}`;
 const uniqueTiles = (tiles: BridgeTile[]) => [...new Map(tiles.map(t => [key(...t), t])).values()];
 
-/** Exposed edges own the balustrade. Complete joined lanes share one outer boundary. */
-export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckProfile>, slabs: StoneSlab[], piers: StonePier[]): StoneDetails {
-  const edges: Edge[] = [], blocks: StoneBlock[] = [], posts: StonePost[] = [], paving: StoneSlab[] = [];
+/** Exposed edges own the solid parapet. Complete joined lanes share one outer boundary. */
+export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckProfile>, slabs: StoneSlab[]): StoneDetails {
+  const edges: Edge[] = [], blocks: StoneBlock[] = [], paving: StoneSlab[] = [];
   const groups = new Map<number, string>();
   for (const slab of slabs) if (slab.width > 1) {
     const group = key(...slab.tiles[0]);
@@ -77,47 +76,39 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
       last.b = e.b; last.yb = e.yb; last.entranceB = e.entranceB; last.tiles = uniqueTiles([...last.tiles, ...e.tiles]);
     } else runs.push({ ...e, tiles: e.tiles.slice() });
   }
-  // Corners share one pillar. Collect normals before insetting it so both adjoining rails meet it.
-  const corners = new Map<string, { x: number; z: number; top: number; normals: Set<string>; entrance: boolean; tiles: BridgeTile[] }>();
+  // Adjacent faces share a corner cap; bodies overlap underneath it without a gap at the turn.
+  const ends = new Map<string, { x: number; z: number; top: number; normals: Set<string>; tiles: BridgeTile[] }>();
   for (const e of runs) for (const end of [0, 1]) {
     const u = end ? e.b : e.a, x = e.axis === 0 ? u : e.line, z = e.axis === 0 ? e.line : u;
-    const k = key(x, z), c = corners.get(k) ?? { x, z, top: end ? e.yb : e.ya, normals: new Set<string>(), entrance: false, tiles: [] };
-    c.normals.add(`${e.axis}:${e.normal}`); c.entrance ||= end ? e.entranceB : e.entranceA;
-    c.tiles = uniqueTiles([...c.tiles, ...e.tiles]); corners.set(k, c);
+    const k = key(x, z), c = ends.get(k) ?? { x, z, top: end ? e.yb : e.ya, normals: new Set<string>(), tiles: [] };
+    c.normals.add(`${e.axis}:${e.normal}`); c.tiles = uniqueTiles([...c.tiles, ...e.tiles]); ends.set(k, c);
   }
-  const postMap = new Map<string, StonePost>();
-  const addPost = (x: number, z: number, top: number, entrance: boolean, tiles: BridgeTile[]) => {
-    const k = key(x, z), previous = postMap.get(k);
-    if (previous) { previous.entrance ||= entrance; previous.tiles = uniqueTiles([...previous.tiles, ...tiles]); }
-    else postMap.set(k, { x, z, top, entrance, tiles });
+  const corner = (e: Edge, end: number) => {
+    const u = end ? e.b : e.a, c = ends.get(key(e.axis === 0 ? u : e.line, e.axis === 0 ? e.line : u))!;
+    return c.normals.size > 1;
   };
-  for (const c of corners.values()) {
-    let x = c.x, z = c.z;
-    for (const n of c.normals) { const [axis, sign] = n.split(':').map(Number); if (axis === 0) z -= sign * INSET; else x -= sign * INSET; }
-    addPost(x, z, c.top, c.entrance, c.tiles);
-  }
   for (const e of runs) {
     const line = e.line - e.normal * INSET, length = e.b - e.a, grade = (e.yb - e.ya) / length;
+    const ca = corner(e, 0), cb = corner(e, 1), a = e.a - (ca ? 0.055 : 0), b = e.b + (cb ? 0.055 : 0);
     const seed = hash3(Math.round(e.a * 32), Math.round(e.line * 32), e.axis, 1720);
-    const x = e.axis === 0 ? (e.a + e.b) / 2 : line, z = e.axis === 0 ? line : (e.a + e.b) / 2;
-    blocks.push({ x, y: (e.ya + e.yb) / 2 + 0.32, z, direction: e.axis, length, width: 0.10, height: 0.10, grade, role: 'rail', seed, tiles: e.tiles });
-    blocks.push({ x, y: (e.ya + e.yb) / 2 + 0.03, z, direction: e.axis, length, width: 0.14, height: 0.06, grade, role: 'coping', seed, tiles: e.tiles });
-    // Intermediate posts sit over the structural piers, on both outer edges of a wide crossing.
-    for (const p of piers) {
-      const u = e.axis === 0 ? p.x : p.z, cross = e.axis === 0 ? p.z : p.x;
-      const half = (e.axis === p.direction ? p.width : p.length) / 2;
-      if (u <= e.a + 0.12 || u >= e.b - 0.12 || Math.abs(e.line - cross) > half + 0.04) continue;
-      addPost(e.axis === 0 ? u : line, e.axis === 0 ? line : u, e.ya + grade * (u - e.a), false, e.tiles);
+    const x = e.axis === 0 ? (a + b) / 2 : line, z = e.axis === 0 ? line : (a + b) / 2;
+    blocks.push({ x, y: e.ya + grade * ((a + b) / 2 - e.a) + 0.21, z, direction: e.axis, length: b - a,
+      width: 0.16, height: 0.42, grade, role: 'wall', seed, tiles: e.tiles, normal: e.normal });
+    const from = e.a + (ca ? 0.125 : 0), to = e.b - (cb ? 0.125 : 0);
+    const count = Math.max(1, Math.ceil((to - from) / 0.4));
+    for (let i = 0; i < count && to - from > 0.008; i++) {
+      const left = from + (to - from) * i / count, right = from + (to - from) * (i + 1) / count, u = (left + right) / 2;
+      const tone = hash3(Math.round(e.line * 32), Math.round(u * 32), e.axis, 1721), height = 0.10 + tone * 0.008;
+      blocks.push({ x: e.axis === 0 ? u : line, y: e.ya + grade * (u - e.a) + 0.415 + height / 2, z: e.axis === 0 ? line : u,
+        direction: e.axis, length: right - left - Math.min(0.009, (right - left) / 8), width: 0.20, height, grade,
+        role: 'coping', seed: tone, tiles: e.tiles, rounded: true });
     }
   }
-  for (const post of postMap.values()) {
-    posts.push(post);
-    const seed = hash3(Math.round(post.x * 32), Math.round(post.z * 32), 0, 1721), stem = post.entrance ? 0.44 : 0.32, width = post.entrance ? 0.17 : 0.115;
-    const block = (role: StoneBlockRole, size: number, height: number, y: number) => blocks.push({ x: post.x, y: post.top + y, z: post.z,
-      direction: 0, length: size, width: size, height, grade: 0, role, seed, tiles: post.tiles });
-    block('base', post.entrance ? 0.21 : 0.17, 0.10, 0.06);
-    block('post', width, stem, 0.11 + stem / 2);
-    block('cap', post.entrance ? 0.22 : 0.18, 0.065, 0.11 + stem + 0.0325);
+  for (const c of ends.values()) if (c.normals.size > 1) {
+    let x = c.x, z = c.z;
+    for (const n of c.normals) { const [axis, sign] = n.split(':').map(Number); if (axis === 0) z -= sign * INSET; else x -= sign * INSET; }
+    blocks.push({ x, y: c.top + 0.465, z, direction: 0, length: 0.20, width: 0.20, height: 0.10, grade: 0,
+      role: 'coping', seed: hash3(Math.round(x * 32), Math.round(z * 32), 0, 1724), tiles: c.tiles });
   }
 
   // Large cut stones cover the dark structural bed. Courses share a world-space lattice,
@@ -125,7 +116,7 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
   for (const slab of slabs) {
     if (slab.length < 0.2) continue;
     const [dx, dz] = DIRS[slab.direction], along = dx ? slab.x : slab.z;
-    const usable = slab.width - 0.24, courses = Math.max(1, Math.ceil(usable / 0.9)), courseWidth = usable / courses;
+    const usable = slab.width - 0.28, courses = Math.max(1, Math.ceil(usable / 0.9)), courseWidth = usable / courses;
     if (usable < 0.15) continue;
     const min = along - slab.length / 2 + 0.015, max = along + slab.length / 2 - 0.015;
     for (let lane = 0; lane < courses; lane++) {
@@ -141,10 +132,10 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
       }
     }
   }
-  return { blocks, posts, paving };
+  return { blocks, paving };
 }
 
-/** Pick each graded trim block individually so the open rail gaps stay open. */
+/** Pick the graded wall and coping blocks using the same dimensions as the renderer. */
 export function pickStoneBlock(block: StoneBlock, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number) {
   const [ax, az] = DIRS[block.direction], u = (ox - block.x) * ax + (oz - block.z) * az, v = (ox - block.x) * az + (oz - block.z) * ax;
   const du = dx * ax + dz * az, dv = dx * az + dz * ax;

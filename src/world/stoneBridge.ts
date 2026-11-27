@@ -4,14 +4,14 @@ import { stoneBridgeDetails, pickStoneBlock, type StoneDetails } from './stoneBr
 import { DIRS, HALF, type World } from './world';
 
 /** Bearing spacing and grade limits for garden slabs, in world/tile units. */
-export const STONE_MAX_SPAN = 2, STONE_MAX_GRADE = 0.2;
-const JOINT = 0.024, PIER_HALF = 0.18, MAX_PIER_HEIGHT = 2.5;
+export const STONE_MAX_SPAN = 2, STONE_MAX_GRADE = 0.5;
+const JOINT = 0.024, PIER_HALF = 0.18;
 export interface StoneSlab {
   x: number; z: number; direction: number; length: number; width: number;
   /** Walking height at the centre and change from the negative to positive local end. */
   top: number; rise: number; seed: number; tiles: BridgeTile[]; landing: boolean;
 }
-export interface StonePier { x: number; z: number; direction: number; length: number; width: number; base: number; top: number; wet: boolean }
+export interface StonePier { x: number; z: number; direction: number; length: number; width: number; base: number; top: number; wet: boolean; footing: number }
 export interface StoneArch {
   x: number; z: number; direction: number; length: number; width: number;
   /** Upper masonry plane at the crown, grade along the span, and opening rise. */
@@ -55,10 +55,21 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       low = Math.min(low, ground); high = Math.max(high, ground);
     }
     const top = deckBottom(height, BridgeKind.Stone);
-    if ((!bankFoot && high - low > 0.85) || top - low > MAX_PIER_HEIGHT) { fail('a required stone pier needs a shallower, more level footing'); return; }
+    // A masonry foundation seats into the hillside down to its lowest sampled bearing.
+    // Height and a stepped bank are not placement failures: tall piers get a broader buried foot.
+    const footing = 0.08 + Math.min(0.28, Math.max(0, top - high - 1) * 0.07);
+    // Probe the expanded footing too: every exposed bottom corner reaches the bed, including
+    // stepped valley floors. A tall pier must not silently grow into a path or off the island.
+    for (const u of [-(length + footing)/2,0,(length + footing)/2]) for (const v of [-(width + footing)/2,0,(width + footing)/2]) {
+      const px=x+ax*u+az*v,pz=z+az*u+ax*v,[tx,tz]=W.tileAt(px,pz);
+      if (!W.hasLand(tx,tz)||!W.onDrawnLand(px,pz)) { fail('a stone foundation needs ground or a riverbed beneath its full width');return; }
+      if (W.pinned[W.idx(tx,tz)]||W.hasFence(tx,tz)||(!bankFoot&&pathAt(px,pz,0.08))) { fail('a stone foundation would block a path, fence or building');return; }
+      const surface=W.waterAt(px,pz),inWater=Number.isFinite(surface)&&W.wetAt(px,pz)>0.3;
+      low=Math.min(low,inWater?W.heightAt(px,pz):W.groundAt(px,pz));wet ||= inWater;
+    }
     // A bank already touching the underside is a bearing itself.
     if (top <= low + 0.025) return;
-    (bank ? abutments : piers).push({ x, z, direction, length, width, base: low - 0.08, top, wet });
+    (bank ? abutments : piers).push({ x, z, direction, length, width, base: low - 0.08, top, wet, footing });
   };
 
   const addLanding = (x: number, z: number, direction: number, width: number, height: number, tiles: BridgeTile[]) => {
@@ -162,7 +173,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
         fail('the ground meets the stone slab; lower the ground beneath the crossing');
     }
   }
-  return { slabs, piers, abutments, arches, problem, ...stoneBridgeDetails(W, profiles, slabs, piers) };
+  return { slabs, piers, abutments, arches, problem, ...stoneBridgeDetails(W, profiles, slabs) };
 }
 
 /** The eight-sided footprint keeps shared ends square and chips only the outside corners. */

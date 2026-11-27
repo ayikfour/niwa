@@ -7,7 +7,7 @@ import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APR
   deckCode, joinedDeck, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { CAP, STRINGER, bridgeSupports, type Pier, type Point } from './bridgeSupports';
 import { stoneBridgeLayout, type StoneLayout } from './stoneBridge';
-import { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, ARCH_STONES } from './stoneBridgeMesh';
+import { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, stoneParapetGeometry, stoneCopingGeometry, ARCH_STONES } from './stoneBridgeMesh';
 import type { BridgePlan } from './edit';
 import { tileRegions, type TileRect } from './regions';
 import { buildPathNet, SEG, type PathNet, type Threshold } from './pathNet';
@@ -502,7 +502,7 @@ export class Features {
   readonly bridgeGroup = new THREE.Group();
   readonly supportGroup = new THREE.Group();
   readonly stoneBridgeGroup = new THREE.Group();
-  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], blocks: [], posts: [], paving: [], problem: null };
+  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], blocks: [], paving: [], problem: null };
   private readonly bridgePreviewGroup = new THREE.Group();
   private bridgeDraft?: World;
 
@@ -1073,17 +1073,22 @@ export class Features {
       const changed = preview && slab.tiles.some(tile => preview.has(W.idx(...tile)));
       batch.add(changed ? draft : stones[Math.min(2, Math.floor(slab.seed * 3))], stoneSlabGeometry(slab, 0.04));
     }
-    const trim = texMat('slab', '#a8ac9e'), coping = texMat('slab', '#bfc0ae'), caps = texMat('slab', '#cccbba');
+    const wall = texMat('stone', '#d0cebd'), coping = ['#b5b7a5', '#bec0ae', '#c7c6b4'].map(c => texMat('slab', c));
     for (const block of layout.blocks) {
       const changed = preview && block.tiles.some(tile => preview.has(W.idx(...tile)));
-      const mat = block.role === 'cap' ? caps : block.role === 'coping' ? coping : trim;
-      batch.add(changed ? draft : mat, stoneSlabGeometry({ x: block.x, z: block.z, direction: block.direction, length: block.length,
-        width: block.width, top: block.y + block.height / 2, rise: block.grade * block.length, seed: block.seed, tiles: block.tiles,
-        landing: block.role === 'rail' || block.role === 'coping' || block.role === 'post' }, block.height));
-      // Small, seeded moss patches gather on the sheltered plinths; the paving stays readable.
-      if (block.role === 'base') {
+      const mat = block.role === 'wall' ? wall : coping[Math.min(2, Math.floor(block.seed * 3))];
+      const geometry = block.role === 'wall' ? stoneParapetGeometry(block) : block.rounded ? stoneCopingGeometry(block) :
+        stoneSlabGeometry({x:block.x,z:block.z,direction:block.direction,length:block.length,width:block.width,
+          top:block.y+block.height/2,rise:block.grade*block.length,seed:block.seed,tiles:block.tiles,landing:false},block.height);
+      batch.add(changed ? draft : mat, geometry);
+      if (block.role === 'wall') {
         const c = this.ecology?.sample(block.x, block.z, conditions), damp = c ? Math.max(c.moisture, c.shade) : 0.4;
-        if (block.seed < damp * 0.7) batch.box(moss, block.length * 0.65, 0.006, 0.03, block.x, block.y + block.height / 2 + 0.004, block.z + block.width * 0.25);
+        if (block.seed < damp * 0.7) {
+          const [dx,dz] = DIRS[block.direction], side = -(block.normal ?? 1) * 0.065;
+          const patch = boxGeo(dx ? Math.min(0.28,block.length*0.5) : 0.025,0.006,dz ? Math.min(0.28,block.length*0.5) : 0.025);
+          patch.applyMatrix4(new THREE.Matrix4().makeShear(dx*block.grade,0,0,0,0,dz*block.grade));
+          batch.add(moss,patch.translate(block.x+dz*side,block.y-block.height/2+0.008,block.z+dx*side));
+        }
       }
     }
     const masonry = texMat('stone', '#c7c6b6');
@@ -1097,7 +1102,7 @@ export class Features {
       const h = p.top - p.base, cap = Math.min(0.1, h / 3), foot = Math.min(0.16, h);
       const mat = preview ? draft : pierStone;
       // The pier is wider than the deck and reaches from the buried footing to the spring seats.
-      batch.box(mat, alongX ? p.length + 0.08 : p.width + 0.08, foot, alongX ? p.width + 0.08 : p.length + 0.08, p.x, p.base + foot / 2, p.z);
+      batch.box(mat, alongX ? p.length + p.footing : p.width + p.footing, foot, alongX ? p.width + p.footing : p.length + p.footing, p.x, p.base + foot / 2, p.z);
       batch.box(preview ? draft : masonry, alongX ? p.length : p.width, h, alongX ? p.width : p.length, p.x, (p.top + p.base) / 2, p.z);
       batch.box(preview ? draft : ring[1], alongX ? p.length + 0.06 : p.width + 0.06, cap, alongX ? p.width + 0.06 : p.length + 0.06, p.x, p.top - cap / 2, p.z);
       if (!preview && p.wet) this.wetPosts.push({ x: p.x, z: p.z });

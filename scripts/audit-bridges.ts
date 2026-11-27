@@ -13,7 +13,7 @@ const { Objects } = await import('../src/world/objects');
 const { SEASONS } = await import('../src/world/seasons');
 const { BridgeKind, DECK, LANDING, bankMouths, bridgeProfiles, joinedDeck, pickDeck, bridgeUnderpass } = await import('../src/world/bridges');
 const { stoneBridgeLayout, pickStoneDeck, STONE_MAX_GRADE } = await import('../src/world/stoneBridge');
-const { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, ARCH_STONES } = await import('../src/world/stoneBridgeMesh');
+const { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, stoneParapetGeometry, stoneCopingGeometry, ARCH_STONES } = await import('../src/world/stoneBridgeMesh');
 const { Features } = await import('../src/world/features');
 const { writeSave, readSave } = await import('../src/world/save');
 const { History } = await import('../src/tools/history');
@@ -54,17 +54,27 @@ for (const axis of [0, 1]) for (const length of [1, 2, 3, 4, 6, 9]) for (const r
   const slab = layout.slabs.find(s => !s.landing)!;
   const hit = pickStoneDeck(W, layout, slab.x, slab.top + 3, slab.z, 0, -1, 0);
   assert(hit && close(hit.y, slab.top), 'stone top cannot be selected');
-  assert(layout.posts.filter(p=>p.entrance).length===4,'bank entrances need exactly four capped pillars');
+  assert(layout.blocks.filter(b=>b.role==='wall').length===2,'straight crossing needs two continuous parapets');
   assert(layout.paving.length>layout.slabs.length,'deck is missing its individual paving stones');
   const acrossSide=axis===0?[0,1]:[1,0], sideX=slab.x+acrossSide[0]*0.415, sideZ=slab.z+acrossSide[1]*0.415;
   const railHit=pickStoneDeck(W,layout,sideX,slab.top+2,sideZ,0,-1,0);
-  assert(railHit && railHit.y>slab.top+0.3,'stone balustrade is not selectable');
+  assert(railHit && railHit.y>slab.top+0.4,'stone parapet is not selectable');
   const gap=pickStoneDeck(W,layout,slab.x+acrossSide[0]*2,slab.top+0.18,slab.z+acrossSide[1]*2,-acrossSide[0],0,-acrossSide[1]);
-  assert(!gap,'invisible wall fills the opening below the rail');
+  assert(gap,'solid parapet has an unintended opening');
   for(const block of layout.blocks) {
-    const g=stoneSlabGeometry({x:block.x,z:block.z,direction:block.direction,length:block.length,width:block.width,
-      top:block.y+block.height/2,rise:block.grade*block.length,seed:block.seed,tiles:block.tiles,landing:true},block.height);
-    assert(Array.from(g.attributes.position.array).every(Number.isFinite),'trim has non-finite vertices');g.dispose();detailChecks++;
+    const g=block.role==='wall'?stoneParapetGeometry(block):block.rounded?stoneCopingGeometry(block):
+      stoneSlabGeometry({x:block.x,z:block.z,direction:block.direction,length:block.length,width:block.width,
+        top:block.y+block.height/2,rise:block.grade*block.length,seed:block.seed,tiles:block.tiles,landing:false},block.height);
+    assert(Array.from(g.attributes.position.array).every(Number.isFinite),'trim has non-finite vertices');
+    // New solid wall/crown faces must be visible from outside on either axis, including graded ends.
+    const mesh=new THREE.Mesh(g,new THREE.MeshBasicMaterial());mesh.updateMatrixWorld(true);
+    const [ax,az]=DIRS[block.direction];
+    for(const [u,v,y] of [[0,0,2],[0,0,-2],[0,2,0],[0,-2,0],[block.length/2+1,0,0],[-block.length/2-1,0,0]]) {
+      const offset=new THREE.Vector3(ax*u+az*v,y+block.grade*u,az*u+ax*v);
+      const ray=new THREE.Raycaster(new THREE.Vector3(block.x,block.y,block.z).add(offset),offset.clone().negate().normalize());
+      assert(ray.intersectObject(mesh).length>0,'parapet or coping has an open or reversed face');
+    }
+    mesh.material.dispose();g.dispose();detailChecks++;
   }
   assert(!pickDeck(W, profiles, slab.x, slab.top + 3, slab.z, 0, -1, 0), 'wood picker sees phantom stone rails');
   for (const s of layout.slabs) checkGeometry(s);
@@ -132,14 +142,39 @@ for (const axis of [0, 1]) {
   assert(joinedDeck(W, p, p.get(W.idx(...tile(1)))!, axis === 0 ? 2 : 0), 'stone lanes do not join');
   assert(layout.slabs.length === 4 && layout.slabs.every(s => close(s.width, 1.88)), 'wide deck duplicated or cracked');
   const groupCross=(axis===0?tile(2)[1]:tile(2)[0])+1-WORLD_HALF;
-  assert(layout.blocks.filter(b=>b.role==='rail').every(b=>Math.abs((axis===0?b.z:b.x)-groupCross)>0.8),'railing divides a merged wide deck');
-  assert(layout.posts.filter(p=>p.entrance).length===4,'wide bridge duplicates entrance posts between lanes');
+  assert(layout.blocks.filter(b=>b.role==='wall').every(b=>Math.abs((axis===0?b.z:b.x)-groupCross)>0.8),'railing divides a merged wide deck');
+  assert(layout.blocks.filter(b=>b.role==='wall').length===2,'wide bridge duplicates walls between lanes');
   assert(layout.paving.some(p=>(axis===0?p.z:p.x)<groupCross-0.1) && layout.paving.some(p=>(axis===0?p.z:p.x)>groupCross+0.1),'wide paving has no staggered courses');
   const before = W.snapshot();
   const move = E.moveBridgePlan(...tile(2), axis === 0 ? 0 : 1, axis === 0 ? 1 : 0);
   assert(move, E.bridgeProblem ?? 'move refused'); assert(World.same(before, W.snapshot()), 'move preview mutates world');
   assert(E.moveBridge(...tile(2), axis === 0 ? 0 : 1, axis === 0 ? 1 : 0), 'move commit failed');
   assert(W.bridgeKind[W.idx(...tile(2, 2))] === BridgeKind.Stone, 'move loses stone material');
+}
+// Raised banks share the endpoint grading mechanism with wood; tall masonry reaches the real valley floor.
+for(const axis of [0,1])for(const reverse of [false,true])for(const [a,b] of [[2,2],[4,4],[3,4],[4,2]]) {
+  const {W,E,route,tile}=fixture(6,axis);
+  for(let j=-1;j<=1;j++)for(const i of [-1,0,7,8])W.h[W.idx(...tile(i,j))]=i<=0?a:b;
+  W.solveWater();const before=W.snapshot(),points=reverse?route().reverse():route();
+  const plan=E.bridgePlan(points,false,undefined,BridgeKind.Stone);
+  assert(plan,`raised-bank crossing ${a}/${b}/${axis}: ${E.bridgeProblem}`);
+  assert(World.same(before,W.snapshot()),'raised bridge preview mutates the live terrain');
+  assert(E.bridge(points,false,BridgeKind.Stone),E.bridgeProblem??'raised bridge commit');W.updatePlateau();W.resettle();W.updatePlateau();
+  const layout=stoneBridgeLayout(W,bridgeProfiles(W));
+  assert(!layout.problem,'raised bridge becomes invalid after settling');
+  assert(layout.piers.length===2&&layout.abutments.length===2,'raised bridge has missing support');
+  assert(layout.piers.every(p=>p.top>p.base&&p.footing>=0.08),'tall foundation is inverted');
+  if(a===4&&b===4)assert(layout.piers.some(p=>p.top-p.base>2.5),'fixture never exercises the old pier height limit');
+  for(const p of layout.piers){const water=W.waterAt(p.x,p.z),ground=Number.isFinite(water)&&W.wetAt(p.x,p.z)>0.3?W.heightAt(p.x,p.z):W.groundAt(p.x,p.z);assert(p.base<ground,'tall pier floats above the valley floor');}
+  const saved=W.snapshot();W.restore(before);W.restore(saved);assert(World.same(saved,W.snapshot()),'raised bridge undo/restore loses material');
+}
+// A stepped dry valley can bury a masonry footing across different local heights.
+{
+  const W=new World(),O=new Objects(W,SEASONS.spring),E=new Editor(W,O);
+  for(let z=18;z<=22;z++)for(const x of [11,12,19,20])W.h[W.idx(x,z)]=4;
+  for(let x=13;x<=18;x++)for(let z=19;z<=21;z++)W.h[W.idx(x,z)]=z===19?-2:0;
+  W.solveWater();assert(E.bridge(E.bridgeRoute([[12,20],[19,20]]),false,BridgeKind.Stone),E.bridgeProblem??'stepped valley refused');W.updatePlateau();
+  const layout=stoneBridgeLayout(W,bridgeProfiles(W));assert(!layout.problem&&layout.piers.length===2,'stepped valley lost a pier');
 }
 // Failures are atomic and explain the missing bearing, grade or clearance.
 {
@@ -267,5 +302,5 @@ for(const dx of [-1,1])for(const dz of [-1,1]) {
   for(const key of ['h','land','surf','hint','bridge','fence']) small.land[key]=btoa(String.fromCharCode(...new Uint8Array(32*32).fill(key==='land'?1:key==='hint'?255:0)));
   delete small.land.hill; raw=JSON.stringify(small); assert(readSave()?.land.bridge.length===N*N,'small save migration failed');
 }
-console.log(`${layouts} stone layouts · ${meshes} slab meshes · ${archMeshes} arch meshes · ${landings} landing samples · ${detailChecks} railing and coping blocks · both axes and directions`);
+console.log(`${layouts} stone layouts · ${meshes} slab meshes · ${archMeshes} arch meshes · ${landings} landing samples · ${detailChecks} parapet and coping blocks · both axes and directions`);
 console.log('Wood arches, wide decks, movement, rejection, junctions, picking, previews, undo and save migrations pass.');
