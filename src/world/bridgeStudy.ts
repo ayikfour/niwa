@@ -4,11 +4,12 @@ import type { Objects } from './objects';
 import { HALF, Surface, type World } from './world';
 
 /** Development-only comparison (`?bridges`): real editing rules and a pond shared by wood and stone. */
-export function bridgeStudy(W: World, objects: Objects, wide = false, raised = false, underpass = false) {
+export function bridgeStudy(W: World, objects: Objects, wide = false, raised = false, underpass = false, offCenter = false) {
   objects.clear(); W.h.fill(0); W.hill.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass);
   W.bridge.fill(0); W.bridgeKind.fill(0); W.fence.fill(0); W.hint.fill(-1);
   if (!underpass) for (let x = 21; x <= 26; x++) for (let z = 18; z <= 28; z++) W.surf[W.idx(x, z)] = Surface.Water;
-  if (raised || underpass) for(let z=17;z<=29;z++) for(const x of [18,19,20,27,28,29]) W.h[W.idx(x,z)]=underpass?2:x<=20?3:4;
+  if (offCenter) for (let x = 21; x <= 26; x++) for (let z = 16; z <= 30; z++) W.h[W.idx(x, z)] = -1;
+  if (raised || underpass) for(let z=17;z<=29;z++) for(const x of [18,19,20,27,28,29]) W.h[W.idx(x,z)]=offCenter?4:underpass?2:x<=20?3:4;
   W.solveWater();
   const editor = new Editor(W, objects);
   const crossings: [number, BridgeKind][] = wide ? [[21, BridgeKind.Stone], [22, BridgeKind.Stone], [25, BridgeKind.Wood]] : [[21, BridgeKind.Stone], [25, BridgeKind.Wood]];
@@ -19,7 +20,7 @@ export function bridgeStudy(W: World, objects: Objects, wide = false, raised = f
     W.updatePlateau();
   }
   if (underpass) for (let z = 16; z <= 30; z++) {
-    if (!editor.path(23, z, false)) throw new Error(editor.pathProblem ?? 'Underpass study failed');
+    if (!editor.path(offCenter ? 22 : 23, z, false)) throw new Error(editor.pathProblem ?? 'Underpass study failed');
     W.updatePlateau();
   }
   W.solveWater(); W.updatePlateau();

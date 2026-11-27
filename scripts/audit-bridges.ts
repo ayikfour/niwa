@@ -194,13 +194,17 @@ for(const axis of [0,1])for(const reverse of [false,true])for(const [a,b] of [[2
   const layout=stoneBridgeLayout(W,bridgeProfiles(W));assert(!layout.problem&&layout.piers.length===2,'stepped valley lost a pier');
 }
 // A ground ribbon can be drawn before or after the bridge; supports and arches adapt together.
-for (const axis of [0, 1]) for (const stone of [false, true]) for (const pathFirst of [false, true]) for (const lanes of [1, 2]) {
+for (const axis of [0, 1]) for (const stone of [false, true]) for (const pathFirst of [false, true]) for (const lanes of [1, 2]) for (const cross of [2, 3, 4, 5]) {
   const { W, E, route, tile } = fixture(6, axis, lanes);
-  for (let i = 1; i <= 6; i++) for (let j = -3; j <= lanes + 2; j++) W.surf[W.idx(...tile(i, j))] = Surface.Grass;
-  for (const i of [-1, 0, 7, 8]) for (let j = -3; j <= lanes + 2; j++) W.h[W.idx(...tile(i, j))] = 2;
+  for (let i = 1; i <= 6; i++) for (let j = -3; j <= lanes + 2; j++) {
+    W.surf[W.idx(...tile(i, j))] = Surface.Grass; W.h[W.idx(...tile(i, j))] = -1;
+  }
+  for (const i of [-1, 0, 7, 8]) for (let j = -3; j <= lanes + 2; j++) W.h[W.idx(...tile(i, j))] = 4;
   W.solveWater(); W.updatePlateau();
   const path = () => {
-    for (let j = -3; j <= lanes + 2; j++) assert(E.path(...tile(3, j), stone), E.pathProblem ?? 'underpass path refused');
+    const rows = Array.from({ length: lanes + 6 }, (_, i) => i - 3);
+    if (cross % 2) rows.reverse();
+    for (const j of rows) assert(E.path(...tile(cross, j), stone), `underpass ${axis}/${cross}/${lanes}/${pathFirst}: ${E.pathProblem}`);
     W.updatePlateau();
   };
   if (pathFirst) path();
@@ -209,8 +213,8 @@ for (const axis of [0, 1]) for (const stone of [false, true]) for (const pathFir
   if (!pathFirst) path();
   const layout = stoneBridgeLayout(W, bridgeProfiles(W));
   assert(!layout.problem, layout.problem ?? 'adaptive underpass invalid');
-  assert(layout.piers.length >= 2 && layout.piers.length <= 4, 'adaptive bridge has missing or excessive supports');
-  for (const slab of layout.slabs.filter(s => !s.landing)) assert(slab.length < 2 && slab.length > 0.5, 'adaptive slab exceeds its supported reach');
+  assert(layout.piers.length >= 2 && layout.piers.length <= 5, 'adaptive bridge has missing or excessive supports');
+  for (const slab of layout.slabs.filter(s => !s.landing)) assert(slab.length < 2 && slab.length > 0.45, 'adaptive slab exceeds its supported reach');
   for (const arch of layout.arches) {
     const [ax, az] = DIRS[arch.direction];
     for (const end of [-1, 1]) {
@@ -224,6 +228,19 @@ for (const axis of [0, 1]) for (const stone of [false, true]) for (const pathFir
     const after = W.snapshot(); W.restore(old); W.restore(after);
     assert(JSON.stringify(stoneBridgeLayout(W, bridgeProfiles(W))) === JSON.stringify(layout), 'underpass restore changes its bearings');
   }
+}
+// A path close to a bank can move the buried seat without moving the landing past the cliff lip.
+for (const axis of [0, 1]) for (const cross of [1, 6]) {
+  const { W, E, route, tile } = fixture(6, axis);
+  for (let i = 1; i <= 6; i++) for (let j = -3; j <= 3; j++) {
+    W.surf[W.idx(...tile(i, j))] = Surface.Grass; W.h[W.idx(...tile(i, j))] = -1;
+  }
+  for (const i of [-1, 0, 7, 8]) for (let j = -3; j <= 3; j++) W.h[W.idx(...tile(i, j))] = 4;
+  W.solveWater(); W.updatePlateau(); assert(E.bridge(route(), false, BridgeKind.Stone), 'bank-seat fixture'); W.updatePlateau();
+  for (let j = -3; j <= 0; j++) assert(E.path(...tile(cross, j), false), E.pathProblem ?? 'bank-seat path refused');
+  W.updatePlateau(); const layout = stoneBridgeLayout(W, bridgeProfiles(W));
+  assert(!layout.problem && layout.abutments.some(p => p.length < LANDING + 0.18 - 0.01), 'bank seat did not recede');
+  assert(layout.slabs.filter(s => s.landing).every(s => close(s.length, LANDING)), 'receding seat moved the landing edge');
 }
 // Slab clearance alone is insufficient: the actual arch must also clear a lower path.
 {

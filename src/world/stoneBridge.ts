@@ -76,12 +76,13 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     else if (bearing.pier) (bank ? abutments : piers).push(bearing.pier);
   };
 
-  const addLanding = (x: number, z: number, direction: number, width: number, height: number, tiles: BridgeTile[]) => {
+  const addLanding = (x: number, z: number, direction: number, width: number, height: number, tiles: BridgeTile[], bearing?: Bearing) => {
     const [dx, dz] = DIRS[direction], axis = direction & ~1;
     add(x + dx * LANDING / 2, z + dz * LANDING / 2, axis, LANDING, width, height, height, tiles, true);
     // The same seat rule serves a straight end, bend or junction, extending into the dry bank.
     const into = (LANDING - PIER_HALF) / 2;
-    pier(x + dx * into, z + dz * into, axis, width + 0.12, height, LANDING + PIER_HALF, true);
+    if (bearing) { if (bearing.pier) abutments.push(bearing.pier); }
+    else pier(x + dx * into, z + dz * into, axis, width + 0.12, height, LANDING + PIER_HALF, true);
   };
 
   for (const [index, deck] of profiles) {
@@ -127,46 +128,73 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       const i = Math.max(0, Math.min(L - 1, Math.floor(u + 0.5))), t = Math.max(0, Math.min(1, u - i + 0.5)), p = run[i];
       return p.faces[d ^ 1] + (p.faces[d] - p.faces[d ^ 1]) * t;
     };
-    // Keep the original even layout whenever it fits. Try nearby stations first; if a
-    // two-tile span has no spare reach, add a bearing rather than stretching an arch.
-    const initialCount = Math.ceil(L / STONE_MAX_SPAN), cache = new Map<number, Bearing>();
+    // A bank seat may shorten into its bank to keep its exposed front and foot clear
+    // of a lower path. The landing/deck never extends farther across the cliff top.
+    const ends = [[-0.5, run[0], d ^ 1], [L - 0.5, run.at(-1)!, d]] as const;
+    const seats = ends.map(([u, end, side]) => {
+      const bank = bridgeLanding(W, ...end.tile, side), sign = side === d ? 1 : -1;
+      let problem: string | undefined;
+      for (const retreat of bank ? [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35] : [0]) {
+        const into = bank ? (LANDING - PIER_HALF + retreat) / 2 : 0;
+        const [px, pz] = at(u + sign * into);
+        const bearing = probe(px, pz, d, width + 0.12, height(u), bank ? LANDING + PIER_HALF - retreat : PIER_HALF * 2, bank);
+        if (!bearing.problem) return { u: u + sign * retreat, bearing, bank };
+        problem ??= bearing.problem;
+      }
+      return { u, bank, bearing: { problem } as Bearing };
+    });
+    if (seats.some(s => s.bearing.problem)) { for (const seat of seats) if (seat.bearing.problem) fail(seat.bearing.problem); continue; }
+    const start = seats[0].u, finish = seats[1].u;
+    const cache = new Map<number, Bearing>();
     const bearingAt = (u: number) => {
       const key = Math.round(u * 1e6);
       if (!cache.has(key)) { const [px, pz] = at(u); cache.set(key, probe(px, pz, d, width + 0.12, height(u))); }
       return cache.get(key)!;
     };
+    const minSpan = 0.5, initialCount = Math.ceil((finish - start) / STONE_MAX_SPAN);
+    // Preserve the original even layout on a clear site. Otherwise search all nearby
+    // ground along this span; a fixed window around nominal stations misses valid gaps.
     let stations: number[] | undefined, bearingProblem: string | undefined;
-    for (let count = initialCount; count <= initialCount + 2 && !stations; count++) {
-      let paths = [{ u: -0.5, stations: [-0.5], cost: 0 }];
-      for (let k = 1; k < count && paths.length; k++) {
-        const nominal = -0.5 + L * k / count, next: typeof paths = [];
-        for (const shift of [0, -0.1, 0.1, -0.2, 0.2, -0.3, 0.3, -0.4, 0.4]) {
-          const u = nominal + shift;
-          if (u <= -0.5 + 0.6 || u >= L - 0.5 - 0.6) continue;
+    const even = Array.from({ length: initialCount + 1 }, (_, i) => start + (finish - start) * i / initialCount);
+    if (even.slice(1, -1).every(u => !bearingAt(u).problem)) stations = even;
+    if (!stations) {
+      type Route = { u: number; stations: number[]; cost: number };
+      const routes: Route[] = [{ u: start, stations: [start], cost: 0 }];
+      const points = Array.from({ length: Math.max(0, Math.floor((finish - start - 2 * minSpan) / 0.05) + 1) }, (_, i) => start + minSpan + i * 0.05);
+      for (const u of [...points, finish]) {
+        const end = Math.abs(u - finish) < 1e-5;
+        if (!end) {
           const bearing = bearingAt(u);
           if (bearing.problem) { bearingProblem ??= bearing.problem; continue; }
-          const previous = paths.filter(p => u - p.u >= 0.6 - 1e-5 && u - p.u <= STONE_MAX_SPAN + 1e-5)
-            .sort((a, b) => a.cost - b.cost)[0];
-          if (previous) next.push({ u, stations: [...previous.stations, u], cost: previous.cost + Math.abs(shift) });
         }
-        paths = next;
+        let best: Route | undefined, cost = Infinity;
+        for (const previous of routes) {
+          const gap = u - previous.u;
+          if (gap < minSpan - 1e-5 || gap > STONE_MAX_SPAN + 1e-5) continue;
+          // Fewer piers first, then balanced spans. Every state represents a fully
+          // supported route; rejected probes cannot leave a partial bridge behind.
+          const score = previous.cost + (end ? 0 : 1000) + gap * gap;
+          if (score < cost) { cost = score; best = previous; }
+        }
+        if (!best) continue;
+        const next = { u, stations: [...best.stations, u], cost };
+        if (end) stations = next.stations;
+        else routes.push(next);
       }
-      const last = paths.filter(p => L - 0.5 - p.u <= STONE_MAX_SPAN + 1e-5).sort((a, b) => a.cost - b.cost)[0];
-      if (last) stations = [...last.stations, L - 0.5];
     }
     if (!stations) { fail(bearingProblem ?? 'stone piers need a clear footing within reach of each span'); continue; }
     for (const u of stations.slice(1, -1)) { const bearing = bearingAt(u); if (bearing.pier) piers.push(bearing.pier); }
     for (let k = 1; k < stations.length; k++) {
       const a = stations[k - 1], b = stations[k];
-      const [px, pz] = at((a + b) / 2);
-      add(px, pz, d, b - a, width, height(a), height(b), tiles);
+      const va = Math.max(-0.5, a), vb = Math.min(L - 0.5, b), [px, pz] = at((va + vb) / 2);
+      add(px, pz, d, vb - va, width, height(va), height(vb), tiles);
       // Each opening springs from the inner faces of its two masonry bearings. Full-width
       // spandrels and soffits fill the space up to the deck instead of hanging a curved trim below it.
       const clear = b - a - PIER_HALF * 2;
       let opening = Math.min(STONE_ARCH_RISE, clear * 0.42);
       if (clear > 0.2) {
-        const mid = (a + b) / 2, [px, pz] = at(mid), top = deckBottom(height(mid), BridgeKind.Stone);
-        const grade = (height(b) - height(a)) / (b - a);
+        const mid = (a + b) / 2, [px, pz] = at(mid), grade = (height(vb) - height(va)) / (vb - va);
+        const top = deckBottom(height(va) + grade * (mid - va), BridgeKind.Stone);
         let fits = true;
         for (let sample = 0; sample <= 12; sample++) {
           const t = sample / 12, u = (t - 0.5) * clear, drop = 1 - Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 2));
@@ -181,13 +209,12 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
         if (fits && opening >= 0.12) arches.push({ x: px, z: pz, direction: d, length: clear, width: width - 0.02, top, grade, opening, seed: hash3(tx, tz, k, 1710) });
       }
     }
-    for (const [u, end, side] of [[-0.5, run[0], d ^ 1], [L - 0.5, run.at(-1)!, d]] as const) {
-      if (bridgeLanding(W, ...end.tile, side)) {
-        const [px, pz] = at(u); addLanding(px, pz, side, width, height(u), tiles);
-      } else {
-        const [px, pz] = at(u); pier(px, pz, d, width + 0.12, height(u));
-      }
-    }
+    ends.forEach(([u, , side], i) => {
+      const seat = seats[i];
+      if (seat.bank) {
+        const [px, pz] = at(u); addLanding(px, pz, side, width, height(u), tiles, seat.bearing);
+      } else if (seat.bearing.pier) piers.push(seat.bearing.pier);
+    });
   }
 
   // Test the actual arch profile over the walking ribbon, including curved path edges.
