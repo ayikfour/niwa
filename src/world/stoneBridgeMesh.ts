@@ -31,8 +31,8 @@ export function stoneSlabGeometry(slab: StoneSlab, thickness = STONE_THICKNESS) 
 
 /** Closed masonry above an elliptical opening, including its full-width curved soffit. */
 export function stoneArchGeometry(arch: StoneArch) {
-  const mesh = new MasonryMesh(arch), n = 16, r = arch.length / 2, w = arch.width / 2;
-  const inner = (u: number) => arch.top + arch.grade * u - STONE_ARCH_RING - arch.opening + arch.opening * Math.sqrt(Math.max(0, 1 - (u / r) ** 2));
+  const mesh = new MasonryMesh(arch), n = arch.steps ?? 16, r = arch.length / 2, w = arch.width / 2;
+  const inner = (u: number) => arch.top + arch.grade * u - (arch.ring ?? STONE_ARCH_RING) - arch.opening + arch.opening * Math.sqrt(Math.max(0, 1 - (u / r) ** 2));
   const upper = (u: number) => arch.top + arch.grade * u + 0.004;
   for (let i = 0; i < n; i++) {
     const a = -r + arch.length * i / n, b = -r + arch.length * (i + 1) / n;
@@ -47,11 +47,13 @@ export function stoneArchGeometry(arch: StoneArch) {
 export const ARCH_STONES = 9;
 /** Radiating, individually jointed voussoirs on both faces; the centre stone reads as a keystone. */
 export function stoneArchRingGeometry(arch: StoneArch, index: number) {
-  const mesh = new MasonryMesh(arch), r = arch.length / 2, spring = arch.top - STONE_ARCH_RING - arch.opening;
-  const a = Math.PI * index / ARCH_STONES + 0.006, b = Math.PI * (index + 1) / ARCH_STONES - 0.006;
+  const ringWidth = arch.ring ?? STONE_ARCH_RING, count = arch.stones ?? ARCH_STONES;
+  const mesh = new MasonryMesh(arch), r = arch.length / 2, spring = arch.top - ringWidth - arch.opening;
+  const joint = Math.min(0.006, Math.PI / count * 0.06);
+  const a = Math.PI * index / count + joint, b = Math.PI * (index + 1) / count - joint;
   const point = (angle: number, outer: boolean) => {
-    const u = -(r + (outer ? STONE_ARCH_RING : 0)) * Math.cos(angle);
-    return [u, spring + (arch.opening + (outer ? STONE_ARCH_RING : 0)) * Math.sin(angle) + arch.grade * u];
+    const u = -(r + (outer ? ringWidth : 0)) * Math.cos(angle);
+    return [u, spring + (arch.opening + (outer ? ringWidth : 0)) * Math.sin(angle) + arch.grade * u];
   };
   const ring = [point(a, false), point(a, true), point(b, true), point(b, false)];
   for (const side of [-1, 1]) {

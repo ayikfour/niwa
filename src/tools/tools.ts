@@ -4,7 +4,7 @@ import { ITEMS, type ItemId } from '../objects/catalog';
 import type { CameraRig } from '../render/camera';
 import { makeRng } from '../render/shared';
 import { BridgeKind, bridgeUnderpass, deckCode, linkBit, pickDeck, straightDeck, type BridgeTile, type DeckProfile } from '../world/bridges';
-import { pickStoneDeck, stoneBridgeLayout } from '../world/stoneBridge';
+import { pickStoneDeck } from '../world/stoneBridge';
 import { Editor } from '../world/edit';
 import type { Features } from '../world/features';
 import { GridStroke } from './gridStroke';
@@ -387,16 +387,14 @@ export class Tools {
     }
     if (changed) {
       this.objects.reposition(); this.onWorld?.();
-      if (this.world.bridgeKind.some((kind, i) => kind === BridgeKind.Stone && !!this.world.bridge[i])) {
-        const problem = stoneBridgeLayout(this.world, this.features.bridgeElevations).problem;
-        if (problem) {
-          // Keep the whole stroke atomic, including swept plants, when an edit would strand a slab.
-          this.world.restore(w.before);
-          for (const rec of w.removed) this.objects.add(rec);
-          w.removed.length = 0;
-          this.objects.reposition(); this.onWorld?.();
-          this.showTip(`Can't change here: ${problem}`);
-        }
+      const problem = E.supportProblem();
+      if (problem) {
+        // Keep the whole stroke atomic, including swept plants, if it invalidates bridge supports.
+        this.world.restore(w.before);
+        for (const rec of w.removed) this.objects.add(rec);
+        w.removed.length = 0;
+        this.objects.reposition(); this.onWorld?.();
+        this.showTip(`Can't change here: ${problem}`);
       }
     }
   }
@@ -686,14 +684,14 @@ export class Tools {
 
   // ---------- place / paint / delete ----------
   /** Larger eraser sizes follow the same rounded tile footprint as the terrain brushes. */
-  private eraseWithBrush(center: BridgeTile, bridgeSide?: number) {
+  private eraseWithBrush(center: BridgeTile, bridgeSide?: number, preferGround = false) {
     const W = this.world, E = this.editor, stroke = this.wstroke;
     const tiles = E.eraseTiles(...center, this.brush);
     this.ring.visible = false;
     this.drawTiles(tiles, INVALID);
     tiles.forEach(([x, z], i) => {
       const deck = this.features.bridgeElevations.get(W.idx(x, z));
-      if (deck && i < this.tiles.length) this.tiles[i].position.y = deck.center + 0.05;
+      if (deck && !preferGround && i < this.tiles.length) this.tiles[i].position.y = deck.center + 0.05;
     });
     if (!this.down || !stroke) return;
 
@@ -731,6 +729,11 @@ export class Tools {
       const id = W.idx(x, z);
       if (!pending.has(id) || !this.canEraseTile(x, z)) continue;
       if (deckCode(W, x, z)) {
+        if (preferGround) {
+          if (W.isPath(x, z) && E.erase(x - HALF + 0.5, z - HALF + 0.5, false, true)) changed = true;
+          else if (E.pathProblem) this.showTip(`Can't remove here: ${E.pathProblem}`);
+          continue;
+        }
         const side = x === cx && z === cz ? bridgeSide : undefined;
         const span = E.bridgeTiles(x, z, side);
         if (!E.eraseBridge(x, z, side)) { this.showTip(`Can't remove here: ${E.bridgeProblem}`); continue; }
@@ -757,7 +760,7 @@ export class Tools {
     this.showGhost(null);
     const bridge = this.pickBridge();
     if (this.brush > 0) {
-      this.eraseWithBrush(bridge?.tile ?? [...this.world.tileAt(hit.x, hit.z)], bridge?.side);
+      this.eraseWithBrush(bridge?.tile ?? [...this.world.tileAt(hit.x, hit.z)], bridge?.side, !bridge);
       return;
     }
 
@@ -778,8 +781,11 @@ export class Tools {
     }
     if (target) { this.highlight(target, INVALID); return; }
     // no object: a land feature (fence, bridge, path, water)
-    const kind = this.editor.erase(hit.x, hit.z, true);
-    if (kind && this.canEraseTile(...this.world.tileAt(hit.x, hit.z))) { this.editor.erase(hit.x, hit.z); this.onWorld?.(); }
+    const kind = this.editor.erase(hit.x, hit.z, true, true);
+    if (kind && this.canEraseTile(...this.world.tileAt(hit.x, hit.z))) {
+      if (this.editor.erase(hit.x, hit.z, false, true)) this.onWorld?.();
+      else if (this.editor.pathProblem) this.showTip(`Can't remove here: ${this.editor.pathProblem}`);
+    }
     this.hideOverlay();
     if (kind) this.drawTiles([this.world.tileAt(hit.x, hit.z) as [number, number]], INVALID);
   }
@@ -850,7 +856,7 @@ export class Tools {
     if (!target) {
       if (!hit) return;
       const before = this.world.snapshot();
-      if (this.editor.erase(hit.x, hit.z)) { this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } }); this.onWorld?.(); }
+      if (this.editor.erase(hit.x, hit.z, false, true)) { this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } }); this.onWorld?.(); }
       return;
     }
     this.history.do({ add: [], remove: [target] });

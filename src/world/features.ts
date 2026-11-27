@@ -6,6 +6,7 @@ import { boxGeo, colMat, texMat } from '../render/textures';
 import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APRON, bankMouths, bridgeLanding, bridgeLandingState, bridgeProfiles,
   deckCode, joinedDeck, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { CAP, STRINGER, bridgeSupports, type Pier, type Point } from './bridgeSupports';
+import { timberArchGeometry } from './timberBridgeArch';
 import { stoneBridgeLayout, type StoneLayout } from './stoneBridge';
 import { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, stoneParapetGeometry, stoneCopingGeometry, ARCH_STONES } from './stoneBridgeMesh';
 import type { BridgePlan } from './edit';
@@ -1095,7 +1096,7 @@ export class Features {
     const ring = ['#b9b7a4', '#aaa997', '#c5c0ad'].map(c => texMat('slab', c));
     for (const arch of layout.arches) {
       batch.add(preview ? draft : masonry, stoneArchGeometry(arch));
-      for (let i = 0; i < ARCH_STONES; i++) batch.add(preview ? draft : ring[i % ring.length], stoneArchRingGeometry(arch, i));
+      for (let i = 0; i < (arch.stones ?? ARCH_STONES); i++) batch.add(preview ? draft : ring[i % ring.length], stoneArchRingGeometry(arch, i));
     }
     for (const p of [...layout.piers, ...layout.abutments]) {
       const alongX = p.direction === 0;
@@ -1133,7 +1134,7 @@ export class Features {
   }
 
   private buildBridgeSupports(batch: Batch, W: World, profiles: ReadonlyMap<number, DeckProfile>) {
-    const { towers, stringers, abutments } = bridgeSupports(W, profiles, (x, z, radius) => this.pathOccupies(x, z, radius, W));
+    const { towers, stringers, abutments, arches } = bridgeSupports(W, profiles, (x, z, radius) => this.pathOccupies(x, z, radius, W));
     // The same lacquer as the railings: vermilion posts and ties, deeper red braces, and the railing caps'
     // dark brown for the beams under the deck. Iron bands at the post feet; pale cut stone.
     const post = colMat(BRIDGE_RED), brace = colMat('#86392c'), capWood = colMat(BRIDGE_DARK), iron = colMat('#2b2927');
@@ -1161,6 +1162,16 @@ export class Features {
 
     for (const [a, b] of stringers) run(capWood, a, b, STRINGER.height, STRINGER.width);
     this.wetPosts = [];
+    for (const arch of arches) {
+      for (const rib of arch.ribs) for (const layer of [0, 1]) batch.add(layer ? capWood : post, timberArchGeometry(arch, rib, layer));
+      for (const [a, b] of arch.struts) beam(post, a, b, 0.075);
+      for (const [a, b] of arch.ties) beam(capWood, a, b, 0.06);
+      for (const seat of arch.seats) {
+        const alongX = seat.direction === 0, h = seat.top - seat.base;
+        batch.box(stone, alongX ? seat.length : seat.width, h, alongX ? seat.width : seat.length, seat.x, (seat.top + seat.base) / 2, seat.z);
+        if (seat.wet) this.wetPosts.push({ x: seat.x, z: seat.z });
+      }
+    }
     for (const { legs, caps, sills, bolsters, braces, ties, pier } of towers) {
       if (pier) batch.add(pierStone, pierGeometry(pier));
       for (const { foot, top, plinthBase, bands } of legs) {

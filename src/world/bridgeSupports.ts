@@ -1,6 +1,9 @@
 import { TUNE } from '../tune';
 import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, bridgeLanding, deckCode, joinedDeck, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { DEPTH, DIRS, HALF, type World } from './world';
+import { spanHasRoad } from './bridgeArch';
+import { pathClearance } from './pathClearance';
+import { timberBridgeArch, type TimberArch } from './timberBridgeArch';
 
 /**
  * Bridge substructure, laid out from the same deck heights the bridge mesh uses. Modelled on braced timber
@@ -8,7 +11,9 @@ import { DEPTH, DIRS, HALF, type World } from './world';
  * lines, a two-layer cap beam under the deck and stringers running from support to support.
  *
  * Rules:
- * - A straight span (between banks, bends or junctions) never goes more than `TUNE.bridges.maxSpan` tiles
+ * - A lower road selects continuous timber arch ribs across the whole straight span, seated at both ends.
+ *   Their shared curve clears the complete walking ribbon, including joined/wide path tiles.
+ * - Without a lower road a straight span never goes more than `TUNE.bridges.maxSpan` tiles
  *   unsupported: it gets ceil(length / maxSpan) - 1 supports, evenly spaced from its own two ends, so an
  *   edit elsewhere never moves them. Each support finds its own footing (sliding up to 0.4 tiles); one that
  *   can't stand is left out without disturbing the others.
@@ -261,8 +266,10 @@ function buildPiles(W: World, f: Frame, pathAt: PathClearance): Built | undefine
 }
 
 /** Decoration derived from the same deck heights used by the bridge mesh. */
-export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfile>, pathAt: PathClearance) {
+export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfile>, pathAt: PathClearance = pathClearance(W)) {
   const towers: Tower[] = [], stringers: Segment[] = [], abutments: Abutment[] = [], visited = new Set<DeckProfile>();
+  const arches: TimberArch[] = [], roadAt = pathClearance(W);
+  let problem: string | null = null;
   const walkingGround = (x: number, z: number) => {
     const [tx, tz] = W.tileAt(x, z);
     return W.hasLand(tx, tz) ? W.groundAt(x, z) : -Infinity;
@@ -292,6 +299,7 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
 
     // A bend or junction stands on a four-post tower under its level centre.
     if (!straightDeck(code)) {
+      if (W.isPath(tx, tz)) { problem ??= 'a lower road cannot pass through a wooden junction support; cross beneath a straight span'; continue; }
       const corner = DECK_HALF - EDGE_INSET;
       const built = buildTower(W, { x: cx, z: cz, ax: 1, az: 0, sx: 0, sz: 1, rows: [-corner, corner], lines: [-corner, corner],
         deckAt: () => deck.center, halfWidth: DECK_HALF, bolsters: true }, pathAt, walkingGround);
@@ -347,6 +355,15 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
       stringers.push([{ ...point(u0, v), y: y(u0) }, { ...point(u1, v), y: y(u1) }]);
     }
 
+    const middle = (L - 1) / 2, centre = point(middle, 0);
+    const frame = { x: centre.x, z: centre.z, direction: along, length: L, width: halfWidth * 2 };
+    if (spanHasRoad(W, frame, roadAt)) {
+      const built = timberBridgeArch(W, frame, lines, u => capTop(heightAt(middle + u)), roadAt);
+      if (built.arch) arches.push(built.arch);
+      else problem ??= built.problem ?? 'the timber arch cannot clear the road';
+      continue;
+    }
+
     // Supports at even spacing between the span's ends, each placed on its own.
     const count = Math.ceil(L / maxSpan - 1e-6) - 1;
     for (let k = 1; k <= count; k++) {
@@ -368,5 +385,5 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
       }
     }
   }
-  return { towers, stringers, abutments };
+  return { towers, stringers, abutments, arches, problem };
 }

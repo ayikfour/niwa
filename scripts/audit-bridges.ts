@@ -15,6 +15,10 @@ const { BridgeKind, DECK, LANDING, bankMouths, bridgeProfiles, joinedDeck, pickD
 const { stoneBridgeLayout, pickStoneDeck, STONE_MAX_GRADE } = await import('../src/world/stoneBridge');
 const { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, stoneParapetGeometry, stoneCopingGeometry, ARCH_STONES } = await import('../src/world/stoneBridgeMesh');
 const { Features } = await import('../src/world/features');
+const { bridgeSupports } = await import('../src/world/bridgeSupports');
+const { timberArchGeometry } = await import('../src/world/timberBridgeArch');
+const { archSoffit } = await import('../src/world/bridgeArch');
+const { TUNE } = await import('../src/tune');
 const { writeSave, readSave } = await import('../src/world/save');
 const { History } = await import('../src/tools/history');
 type Tile = [number, number];
@@ -213,8 +217,8 @@ for (const axis of [0, 1]) for (const stone of [false, true]) for (const pathFir
   if (!pathFirst) path();
   const layout = stoneBridgeLayout(W, bridgeProfiles(W));
   assert(!layout.problem, layout.problem ?? 'adaptive underpass invalid');
-  assert(layout.piers.length >= 2 && layout.piers.length <= 5, 'adaptive bridge has missing or excessive supports');
-  for (const slab of layout.slabs.filter(s => !s.landing)) assert(slab.length < 2 && slab.length > 0.45, 'adaptive slab exceeds its supported reach');
+  assert(layout.piers.length === 0 && layout.arches.length === 1 && layout.arches[0].fullSpan, 'road crossing must use one full-span stone arch');
+  assert(layout.slabs.filter(s => !s.landing).length === 1, 'full-span arch still has intermediate slab bearings');
   for (const arch of layout.arches) {
     const [ax, az] = DIRS[arch.direction];
     for (const end of [-1, 1]) {
@@ -228,6 +232,88 @@ for (const axis of [0, 1]) for (const stone of [false, true]) for (const pathFir
     const after = W.snapshot(); W.restore(old); W.restore(after);
     assert(JSON.stringify(stoneBridgeLayout(W, bridgeProfiles(W))) === JSON.stringify(layout), 'underpass restore changes its bearings');
   }
+}
+// Both materials switch complete structural families for wide roads, regardless of editing order.
+let roadLayouts = 0;
+for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1]) for (const lanes of [1, 2]) for (const roadWidth of [1, 2, 3]) {
+  const { W, O, E, route, tile } = fixture(6, axis, lanes);
+  for (let i = 1; i <= 6; i++) for (let j = -3; j <= lanes + 2; j++) {
+    W.surf[W.idx(...tile(i, j))] = Surface.Grass; W.h[W.idx(...tile(i, j))] = -1;
+  }
+  for (const i of [-1, 0, 7, 8]) for (let j = -3; j <= lanes + 2; j++) W.h[W.idx(...tile(i, j))] = 4;
+  W.solveWater(); W.updatePlateau();
+  const road: Tile[] = [];
+  for (let i = 0; i < roadWidth; i++) for (let j = -3; j <= lanes + 2; j++) road.push(tile(2 + i, j));
+  const pathFirst = (axis + lanes + roadWidth) % 2 === 0, beforeRoad = W.snapshot();
+  const drawRoad = () => {
+    for (const p of road) assert(E.path(...p, roadWidth % 2 === 0), `${kind}/${axis}/${lanes}/${roadWidth}: ${E.pathProblem}`);
+    W.updatePlateau();
+  };
+  if (pathFirst) drawRoad();
+  for (let lane = 0; lane < lanes; lane++) {
+    const points = axis ? route(lane).reverse() : route(lane);
+    const before = W.snapshot(), plan = E.bridgePlan(points, false, undefined, kind);
+    assert(plan, E.bridgeProblem ?? 'wide-road bridge refused');
+    if (!lane && roadWidth === 3 && lanes === 2) {
+      const features = new Features(W, true, false);
+      features.previewBridge(plan!); features.clearBridgePreview();
+    }
+    assert(World.same(before, W.snapshot()), 'arch preview mutates live state');
+    assert(E.bridge(points, false, kind), E.bridgeProblem ?? 'wide-road bridge commit'); W.updatePlateau();
+  }
+  if (!pathFirst) drawRoad();
+  W.resettle(); W.updatePlateau();
+  const active = () => kind === BridgeKind.Stone ? stoneBridgeLayout(W, bridgeProfiles(W)) : bridgeSupports(W, bridgeProfiles(W));
+  const layout = active();
+  assert(!layout.problem && layout.arches.length === 1, `full-span selection failed ${kind}/${axis}/${lanes}/${roadWidth}: ${layout.problem}`);
+  if ('piers' in layout) assert(!layout.piers.length && layout.arches[0].fullSpan, 'wide road still has masonry piers');
+  else {
+    assert(!layout.towers.length && layout.arches[0].ribs.length === lanes + 1, 'wide road still has timber towers or unmatched ribs');
+    const arch = layout.arches[0], [ax, az] = DIRS[arch.direction];
+    assert(arch.seats.length === 2 && arch.seats.every(s => s.top > s.base), 'timber arch missing complete end seats');
+    for (const rib of arch.ribs) {
+      const g = timberArchGeometry(arch, rib, 1), mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial()); mesh.updateMatrixWorld(true);
+      assert(Array.from(g.attributes.position.array).every(Number.isFinite), 'non-finite timber arch');
+      const x = arch.x + az * rib, z = arch.z + ax * rib;
+      const ray = new THREE.Raycaster(new THREE.Vector3(x, archSoffit(arch, 0) - 0.1, z), new THREE.Vector3(0, 1, 0));
+      assert(close(ray.intersectObject(mesh)[0]?.point.y ?? NaN, archSoffit(arch, 0)), 'timber soffit has an open or reversed face');
+      mesh.material.dispose(); g.dispose();
+    }
+  }
+  // A wider rendered ribbon must fit too, even when the number of painted tiles stays unchanged.
+  const oldWidth = TUNE.paths.width;
+  TUNE.paths.width = 0.46;
+  assert(!active().problem && active().arches.length === 1, 'path-width setting breaks the full arch');
+  TUNE.paths.width = oldWidth;
+  if (!axis && lanes === 1 && roadWidth === 3) {
+    let raw = '';
+    Object.assign(globalThis, { localStorage: { getItem: () => raw, setItem: (_key: string, value: string) => { raw = value; } } });
+    assert(writeSave(W, [], { hour: 9, day: 1, speed: 1, playing: false, season: 'spring', letChange: false, weather: 'clear', autoWeather: false }), 'arch save failed');
+    const saved = readSave(); assert(saved, 'arch save cannot be read'); W.restore(saved!.land);
+    assert(JSON.stringify(active()) === JSON.stringify(layout), 'save/load changes the derived arch');
+  }
+  const withRoad = W.snapshot(), bridgeLinks = W.bridge.slice();
+  // Ground picking removes the lower path while preserving the bridge above it.
+  const target = tile(3, 0), [wx, wz] = target.map(c => c - WORLD_HALF + 0.5);
+  if (W.isPath(...target)) assert(E.erase(wx, wz, false, true) === 'path', E.pathProblem ?? 'cannot erase lower road');
+  for (const p of road) if (W.isPath(...p)) assert(E.erasePath(...p), E.pathProblem ?? 'cannot remove road');
+  W.updatePlateau();
+  const withoutRoad = W.snapshot(), baseline = active();
+  assert(!E.erase(wx, wz, false, true) && World.same(withoutRoad, W.snapshot()), 'ground eraser deletes an overhead deck on an empty tile');
+  assert(W.bridge.every((code, i) => code === bridgeLinks[i]), 'lower road erasure removes the bridge');
+  assert(!baseline.problem, baseline.problem ?? 'restored pillars invalid');
+  if ('piers' in baseline) assert(baseline.piers.length === 2 && baseline.arches.every(a => !a.fullSpan), 'stone pillars did not return');
+  else assert(baseline.towers.length > 0 && !baseline.arches.length, 'wood pillars did not return');
+  const history = new History(O, W, () => {});
+  history.record({ add: [], remove: [], world: { before: withRoad, after: withoutRoad } });
+  history.undo(); assert(active().arches.length === 1 && !active().problem, 'undo does not restore the full arch');
+  history.redo(); assert(JSON.stringify(active()) === JSON.stringify(baseline), 'redo does not restore the same pillars');
+  // Compare with a world that never had the road: no hidden structural mode persists.
+  W.restore(beforeRoad);
+  for (let lane = 0; lane < lanes; lane++) { assert(E.bridge(route(lane), false, kind), 'baseline rebuild'); W.updatePlateau(); }
+  W.resettle(); W.updatePlateau();
+  assert(JSON.stringify(active()) === JSON.stringify(baseline), 'road removal changes the no-road support rules');
+  roadLayouts++;
 }
 // A path close to a bank can move the buried seat without moving the landing past the cliff lip.
 for (const axis of [0, 1]) for (const cross of [1, 6]) {
@@ -243,12 +329,12 @@ for (const axis of [0, 1]) for (const cross of [1, 6]) {
   assert(layout.slabs.filter(s => s.landing).every(s => close(s.length, LANDING)), 'receding seat moved the landing edge');
 }
 // Slab clearance alone is insufficient: the actual arch must also clear a lower path.
-{
+for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) {
   const { W, E, route, tile } = fixture(6);
-  assert(E.bridge(route(), false, BridgeKind.Stone), 'low headroom fixture');
+  assert(E.bridge(route(), false, kind), 'low headroom fixture');
   for (let i = 1; i <= 6; i++) W.surf[W.idx(...tile(i))] = Surface.Grass;
   W.solveWater(); W.updatePlateau(); const before = W.snapshot();
-  assert(!E.path(...tile(3), true) && E.pathProblem?.includes('headroom'), 'low masonry entombs a new path');
+  assert(!E.path(...tile(3), true) && E.pathProblem?.includes('headroom'), 'low arch entombs a new path');
   assert(World.same(before, W.snapshot()), 'refused path changes the island');
 }
 // No support may disappear when the entire lower corridor is occupied.
@@ -257,7 +343,7 @@ for (const axis of [0, 1]) for (const cross of [1, 6]) {
   for (let i = 1; i <= 6; i++) W.surf[W.idx(...tile(i))] = Surface.Stone;
   for (const i of [-1, 0, 7, 8]) for (let j = -1; j <= 1; j++) W.h[W.idx(...tile(i, j))] = 2;
   W.solveWater(); W.updatePlateau(); const before = W.snapshot();
-  assert(!E.bridgePlan(route(), false, undefined, BridgeKind.Stone) && E.bridgeProblem?.includes('pier'), 'bridge silently omits blocked piers');
+  assert(!E.bridgePlan(route(), false, undefined, BridgeKind.Stone) && E.bridgeProblem?.includes('headroom'), 'low bank shoulders entomb the road beneath the full arch');
   assert(World.same(before, W.snapshot()), 'blocked support preview mutates island');
 }
 // A bank-side corner platform is still solid beneath its deck; its approach exemption is not an underpass.
@@ -398,4 +484,5 @@ for(const dx of [-1,1])for(const dz of [-1,1]) {
   delete small.land.hill; raw=JSON.stringify(small); assert(readSave()?.land.bridge.length===N*N,'small save migration failed');
 }
 console.log(`${layouts} stone layouts · ${meshes} slab meshes · ${archMeshes} arch meshes · ${landings} landing samples · ${detailChecks} parapet and coping blocks · both axes and directions`);
+console.log(`${roadLayouts} wide-road arch/pillar transitions · both materials, axes, joined decks, previews, ground erasure and undo/redo.`);
 console.log('Wood arches, wide decks, movement, rejection, junctions, picking, previews, undo and save migrations pass.');

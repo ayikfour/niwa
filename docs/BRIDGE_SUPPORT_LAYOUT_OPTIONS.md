@@ -1,8 +1,14 @@
 # Bridge support layout options
 
-Research date: 27 November 2026. Scope: explore coherent support rules for wooden and stone crossings when a path passes underneath. This note proposes game-design choices; it does not implement them or certify structural capacity. The algorithmic rules below are proposals, distinguished from sourced construction precedents.
+Research date: 27 November 2026. Scope: explore coherent support rules for wooden and stone crossings when a path passes underneath. This note records the explored game-design choices and the selected rule below; it does not certify structural capacity. The algorithmic rules below are proposals, distinguished from sourced construction precedents.
 
-## Why the current screenshots happen
+## Selected rule — 27 November 2026
+
+A lower road selects **one full-span arch** for both materials. Without a lower road, keep the existing pillar system. This supersedes the exploration order below.
+
+Implemented per straight span between banks, bends or junctions, including merged lanes. Stone has a full-width masonry barrel and facing stones; wood has matching laminated ribs, vertical struts and cross ties seated at both ends. Road width and location constrain the actual underside rather than shifting individual support stations. Insufficient headroom or obstructed end seats refuse the edit. Central bend/junction supports remain solid. Drawing/removing a lower road, previews, movement, undo/redo and save/load derive the same structural mode from the current world; no saved mode flag is needed.
+
+## Why the earlier screenshots happened
 
 - In [the stone layout](../src/world/stoneBridge.ts), a clear site keeps evenly spaced bearings. Its fallback prioritizes fewer piers and then the sum of squared gaps. It finds physically clear positions, but does not require equal side groups or distinguish one intentional road opening from incidental small gaps.
 - In [the timber layout](../src/world/bridgeSupports.ts), every support station independently tries a bent, tower, or fallback bent. Footing heights and failed probes can select different families at adjacent stations. A station that never fits is omitted. Bracing also clips independently against each face's path clearance. These rules explain how the supports can lose a shared silhouette even when they are part of one crossing.

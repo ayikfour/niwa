@@ -1,7 +1,7 @@
 import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
 import { BridgeKind, bridgeKind, STONE_LIFT, DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
-import { stoneBridgeLayout } from './stoneBridge';
+import { bridgeSupportProblem, nearPath, needsBridgeSupportValidation } from './bridgeSupportRules';
 import { DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
 
 /** Plants that may share a tile with a fence (small enough to grow between the rails). */
@@ -50,13 +50,13 @@ export class Editor {
     }
     // A new ribbon may curve into a neighbouring support too. Test the candidate path
     // before sweeping plants, and use the same adaptive layout as drawing/placement.
-    let nearStone = false;
-    for (let dz = -2; dz <= 2 && !nearStone; dz++) for (let dx = -2; dx <= 2; dx++)
-      if (deckCode(W, x + dx, z + dz) && bridgeKind(W, x + dx, z + dz) === BridgeKind.Stone) { nearStone = true; break; }
-    if (nearStone) {
+    let nearBridge = false;
+    for (let dz = -2; dz <= 2 && !nearBridge; dz++) for (let dx = -2; dx <= 2; dx++)
+      if (deckCode(W, x + dx, z + dz)) { nearBridge = true; break; }
+    if (nearBridge) {
       const draft = this.bridgeDraft ??= new World();
       draft.copyBridgeTerrain(W); draft.surf[i] = surface; draft.updatePlateau();
-      this.pathProblem = stoneBridgeLayout(draft, bridgeProfiles(draft)).problem;
+      this.pathProblem = bridgeSupportProblem(draft);
       if (this.pathProblem) return null;
     }
     W.surf[i] = surface;
@@ -150,8 +150,8 @@ export class Editor {
       if (i < last) next |= linkBit(directionTo(tile, route[i + 1]));
       if (next !== code) links.set(W.idx(...tile), { links: next, kind: code ? bridgeKind(W, ...tile) : kind });
     });
-    if (kind === BridgeKind.Wood && !W.bridgeKind.some((value, i) => value === BridgeKind.Stone && !!W.bridge[i])) return links;
-    // Apply only to a scratch world: reject material conflicts and validate the actual stone layout.
+    if (kind === BridgeKind.Wood && !needsBridgeSupportValidation(W) && !route.slice(1, last).some(tile => nearPath(W, ...tile))) return links;
+    // Apply only to a scratch world: reject material conflicts and validate both support families.
     const draft = this.bridgeDraft ??= new World();
     draft.copyBridgeTerrain(W);
     for (const [index, change] of links) { draft.bridge[index] = change.links; draft.bridgeKind[index] = change.kind; }
@@ -170,15 +170,34 @@ export class Editor {
       });
       if (meetsMixedJunction) return fail('wood and stone can meet end to end; use one material at a bend or junction');
     }
-    if (draft.bridgeKind.some((value, i) => value === BridgeKind.Stone && !!draft.bridge[i])) {
+    if (needsBridgeSupportValidation(draft)) {
       draft.updatePlateau(); draft.resettle(); draft.updatePlateau();
-      const problem = stoneBridgeLayout(draft, bridgeProfiles(draft)).problem;
+      const problem = bridgeSupportProblem(draft);
       if (problem) return fail(problem);
     }
     return links;
   }
 
   private bridgeDraft?: World;
+
+  /** Validate a terrain stroke against its settled candidate before retaining any swept plants. */
+  supportProblem() {
+    if (!needsBridgeSupportValidation(this.world)) return null;
+    const draft = this.bridgeDraft ??= new World();
+    draft.copyBridgeTerrain(this.world); draft.updatePlateau(); draft.resettle(); draft.updatePlateau();
+    return bridgeSupportProblem(draft);
+  }
+
+  erasePath(x: number, z: number) {
+    const W = this.world;
+    this.pathProblem = null;
+    if (!W.isPath(x, z)) return false;
+    const index = W.idx(x, z), before = W.surf[index];
+    W.surf[index] = Surface.Grass;
+    this.pathProblem = this.supportProblem();
+    if (this.pathProblem) { W.surf[index] = before; return false; }
+    return true;
+  }
 
   bridge(route: BridgeTile[], waterOnly = false, kind: BridgeKind = BridgeKind.Wood): Rec[] | null {
     const plan = this.bridgePlan(route, waterOnly, undefined, kind);
@@ -425,10 +444,10 @@ export class Editor {
     this.bridgeProblem = null;
     this.bridgeSections([x, z], direction).forEach(route => this.clearBridgeSection(route));
     // Removing a junction can merge runs and relocate their bearing stations. Validate what remains.
-    if (W.bridgeKind.some((kind, i) => kind === BridgeKind.Stone && !!W.bridge[i])) {
+    if (needsBridgeSupportValidation(W)) {
       const draft = this.bridgeDraft ??= new World();
       draft.copyBridgeTerrain(W); draft.updatePlateau(); draft.resettle(); draft.updatePlateau();
-      this.bridgeProblem = stoneBridgeLayout(draft, bridgeProfiles(draft)).problem;
+      this.bridgeProblem = bridgeSupportProblem(draft);
       if (this.bridgeProblem) { W.bridge.set(before); W.bridgeKind.set(kinds); return false; }
     }
     return before.some((code, i) => code !== W.bridge[i]);
@@ -436,16 +455,20 @@ export class Editor {
 
   // ---------- erase ----------
   /** Remove the land feature on a tile: fence, else bridge, path, gravel, then water. */
-  erase(wx: number, wz: number, onlyPeek = false): string | null {
+  erase(wx: number, wz: number, onlyPeek = false, preferGround = false): string | null {
     const W = this.world, [x, z] = W.tileAt(wx, wz);
     if (!W.inBounds(x, z)) return null;
     const i = W.idx(x, z);
     if (W.fence[i]) { if (!onlyPeek) W.fence[i] = 0; return 'fence'; }
+    if (preferGround && W.bridge[i]) {
+      const deck = bridgeProfiles(W).get(i);
+      return W.isPath(x, z) && deck && bridgeUnderpass(W, deck) && (onlyPeek || this.erasePath(x, z)) ? 'path' : null;
+    }
     if (W.bridge[i]) {
       if (!onlyPeek && !this.eraseBridge(x, z)) return null;
       return 'bridge';
     }
-    if (W.isPath(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'path'; }
+    if (W.isPath(x, z)) return onlyPeek || this.erasePath(x, z) ? 'path' : null;
     if (W.isGravel(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'gravel'; }
     if (W.isPaddy(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'paddy'; }
     if (W.isPainted(x, z)) {

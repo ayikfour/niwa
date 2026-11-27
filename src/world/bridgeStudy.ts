@@ -19,8 +19,8 @@ export function bridgeStudy(W: World, objects: Objects, wide = false, raised = f
     for (const x of [18, 19, 20, 27, 28, 29]) editor.path(x, row, kind === BridgeKind.Stone);
     W.updatePlateau();
   }
-  if (underpass) for (let z = 16; z <= 30; z++) {
-    if (!editor.path(offCenter ? 22 : 23, z, false)) throw new Error(editor.pathProblem ?? 'Underpass study failed');
+  if (underpass) for (let z = 16; z <= 30; z++) for (const x of wide ? [23, 24] : [offCenter ? 22 : 23]) {
+    if (!editor.path(x, z, false)) throw new Error(editor.pathProblem ?? 'Underpass study failed');
     W.updatePlateau();
   }
   W.solveWater(); W.updatePlateau();

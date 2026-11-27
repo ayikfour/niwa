@@ -3,6 +3,7 @@ import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE
 import { stoneBridgeDetails, pickStoneBlock, type StoneDetails } from './stoneBridgeDetails';
 import { DIRS, HALF, type World } from './world';
 import { pathClearance } from './pathClearance';
+import { archDrop, fitSpanArch, spanHasRoad } from './bridgeArch';
 
 /** Bearing spacing and grade limits for garden slabs, in world/tile units. */
 export const STONE_MAX_SPAN = 2, STONE_MAX_GRADE = 0.5;
@@ -17,11 +18,12 @@ export interface StoneArch {
   x: number; z: number; direction: number; length: number; width: number;
   /** Upper masonry plane at the crown, grade along the span, and opening rise. */
   top: number; grade: number; opening: number; seed: number;
+  ring?: number; steps?: number; stones?: number; fullSpan?: boolean;
 }
 export interface StoneLayout extends StoneDetails { slabs: StoneSlab[]; piers: StonePier[]; abutments: StonePier[]; arches: StoneArch[]; problem: string | null }
 type PathAt = (x: number, z: number, radius: number) => boolean;
 
-/** One deterministic layout shared by validation, drawing, previews and picking. Piers are required. */
+/** Shared layout: complete masonry bearings, or one full-span arch above a lower road. */
 export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckProfile>, pathAt: PathAt = pathClearance(W)): StoneLayout {
   const slabs: StoneSlab[] = [], piers: StonePier[] = [], abutments: StonePier[] = [], arches: StoneArch[] = [], visited = new Set<number>();
   let problem: string | null = null;
@@ -124,6 +126,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     const tiles = lanes.flat().map(p => p.tile), width = DECK_HALF * 2 + lanes.length - 1;
     const x = cx + sx * (lanes.length - 1) / 2, z = cz + sz * (lanes.length - 1) / 2;
     const at = (u: number) => [x + dx * u, z + dz * u] as const;
+    const roadSpan = spanHasRoad(W, { x: x + dx * (L - 1) / 2, z: z + dz * (L - 1) / 2, direction: d, length: L, width }, pathAt);
     const height = (u: number) => {
       const i = Math.max(0, Math.min(L - 1, Math.floor(u + 0.5))), t = Math.max(0, Math.min(1, u - i + 0.5)), p = run[i];
       return p.faces[d ^ 1] + (p.faces[d] - p.faces[d ^ 1]) * t;
@@ -154,9 +157,9 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     const minSpan = 0.5, initialCount = Math.ceil((finish - start) / STONE_MAX_SPAN);
     // Preserve the original even layout on a clear site. Otherwise search all nearby
     // ground along this span; a fixed window around nominal stations misses valid gaps.
-    let stations: number[] | undefined, bearingProblem: string | undefined;
+    let stations: number[] | undefined = roadSpan ? [start, finish] : undefined, bearingProblem: string | undefined;
     const even = Array.from({ length: initialCount + 1 }, (_, i) => start + (finish - start) * i / initialCount);
-    if (even.slice(1, -1).every(u => !bearingAt(u).problem)) stations = even;
+    if (!stations && even.slice(1, -1).every(u => !bearingAt(u).problem)) stations = even;
     if (!stations) {
       type Route = { u: number; stations: number[]; cost: number };
       const routes: Route[] = [{ u: start, stations: [start], cost: 0 }];
@@ -195,6 +198,13 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       if (clear > 0.2) {
         const mid = (a + b) / 2, [px, pz] = at(mid), grade = (height(vb) - height(va)) / (vb - va);
         const top = deckBottom(height(va) + grade * (mid - va), BridgeKind.Stone);
+        if (roadSpan) {
+          const arch = fitSpanArch(W, { x: px, z: pz, direction: d, length: clear, width: width - 0.02, top, grade,
+            ring: Math.min(0.3, STONE_ARCH_RING + Math.max(0, clear - 2) * 0.02) }, pathAt);
+          if (!arch) fail('the road needs more headroom beneath the full stone arch; raise the banks or move the crossing');
+          else arches.push({ ...arch, seed: hash3(tx, tz, 0, 1710), stones: Math.min(95, 2 * Math.ceil(clear * 2) + 1), fullSpan: true });
+          continue;
+        }
         let fits = true;
         for (let sample = 0; sample <= 12; sample++) {
           const t = sample / 12, u = (t - 0.5) * clear, drop = 1 - Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 2));
@@ -230,8 +240,8 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     const [ax, az] = DIRS[arch.direction], nu = Math.ceil(arch.length / 0.1), nv = Math.ceil(arch.width / 0.1);
     for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
       const t = i / nu, u = (t - 0.5) * arch.length, v = (j / nv - 0.5) * arch.width;
-      const drop = arch.opening * (1 - Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 2)));
-      headroom(arch.x + ax * u + az * v, arch.z + az * u + ax * v, arch.top + arch.grade * u - STONE_ARCH_RING - drop);
+      const drop = arch.opening * archDrop(t, arch.steps ?? 16);
+      headroom(arch.x + ax * u + az * v, arch.z + az * u + ax * v, arch.top + arch.grade * u - (arch.ring ?? STONE_ARCH_RING) - drop);
     }
   }
   // Check the final underside, including edges, rather than the planner's approximate centreline.
