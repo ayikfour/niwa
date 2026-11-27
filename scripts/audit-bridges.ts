@@ -11,7 +11,7 @@ const { World, Surface, N, HN, K, HALF: WORLD_HALF, DIRS } = await import('../sr
 const { Editor } = await import('../src/world/edit');
 const { Objects } = await import('../src/world/objects');
 const { SEASONS } = await import('../src/world/seasons');
-const { BridgeKind, DECK, LANDING, bankMouths, bridgeProfiles, bridgeArmSections, armHeight, joinedDeck, straightDeck, deckSurface, pickDeck, bridgeUnderpass } = await import('../src/world/bridges');
+const { BridgeKind, DECK, LANDING, bankHeight, bankMouths, bridgeProfiles, bridgeArmSections, armHeight, joinedDeck, straightDeck, deckSurface, pickDeck, bridgeUnderpass } = await import('../src/world/bridges');
 const { stoneBridgeLayout, pickStoneDeck, STONE_MAX_GRADE } = await import('../src/world/stoneBridge');
 const { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, stoneParapetGeometry, stoneCopingGeometry, ARCH_STONES } = await import('../src/world/stoneBridgeMesh');
 const { Features } = await import('../src/world/features');
@@ -36,6 +36,55 @@ function fixture(length: number, axis = 0, lanes = 1) {
   W.solveWater();
   return { W, O, E, tile, route: (j = 0) => Array.from({ length: length + 2 }, (_, i) => tile(i, j)) };
 }
+// Stone entrances follow banks; only low crossings need an interior crown.
+let elevationLayouts=0;
+for(const axis of [0,1])for(const length of [1,2,6])for(const raised of [0,4])for(const lanes of [1,2]) {
+  const {W,E,route,tile}=fixture(length,axis,lanes);
+  if(raised)for(const i of [-1,0,length+1,length+2])for(let lane=-1;lane<=lanes;lane++)W.h[W.idx(...tile(i,lane))]=raised;
+  W.solveWater();
+  for(let lane=0;lane<lanes;lane++){assert(E.bridge(route(lane),false,BridgeKind.Stone),`elevation ${axis}/${length}/${raised}/${lanes}: ${E.bridgeProblem}`);W.updatePlateau();}
+  W.resettle();W.updatePlateau();
+  const profiles=bridgeProfiles(W),layout=stoneBridgeLayout(W,profiles),d=axis?2:0;
+  assert(!layout.problem,`elevation layout ${axis}/${length}/${raised}/${lanes}: ${layout.problem}`);
+  const bank=bankHeight(W,...tile(0));
+  for(let lane=0;lane<lanes;lane++) {
+    const first=profiles.get(W.idx(...tile(1,lane)))!,last=profiles.get(W.idx(...tile(length,lane)))!;
+    assert(first.faces[d^1]-bank<0.15&&last.faces[d]-bank<0.15,'stone entrance still has the blanket masonry lift');
+    if(raised)assert([...profiles.values()].every(p=>close(p.center,bank)),'high-cliff stone crossing gains an unnecessary crown');
+    else assert(Math.max(...[...profiles.values()].map(p=>p.center))>first.faces[d^1]+0.1,`low river crossing has no interior clearance ${axis}/${length}/${lanes}: ${JSON.stringify([...profiles.values()])} water=${W.waterAt(tile(1)[0]-WORLD_HALF+0.5,tile(1)[1]-WORLD_HALF+0.5)}`);
+    for(const p of profiles.values())for(const side of [d,d^1])assert(Math.abs(p.center-p.faces[side])*2<=STONE_MAX_GRADE+1e-5,'clearance crown exceeds stone grade');
+    if(lane)for(let i=1;i<=length;i++)assert(joinedDeck(W,profiles,profiles.get(W.idx(...tile(i,0)))!,axis?0:2),'clearance crown separates wide lanes');
+  }
+  for(const s of layout.slabs) {
+    const [ax,az]=DIRS[s.direction];
+    for(let i=0;i<=20;i++) {
+      const u=(i/20-0.5)*s.length,x=s.x+ax*u,z=s.z+az*u,water=W.waterAt(x,z);
+      if(Number.isFinite(water)&&W.wetAt(x,z)>0.3)assert(s.top+s.rise*u/s.length-0.16>=water+0.025-1e-5,'lowered stone slab touches water');
+    }
+  }
+  elevationLayouts++;
+}
+console.log(`${elevationLayouts} bank-height stone layouts · short/long, low water/high cliffs, both axes and widths.`);
+// A road can request a crown without raising either entrance; erasure restores the flat profile.
+for (const axis of [0,1]) for (const lanes of [1,2]) {
+  const {W,E,route,tile}=fixture(6,axis,lanes);
+  W.surf.fill(Surface.Grass);
+  for(const i of [-1,0,7,8])for(let j=-2;j<=lanes+1;j++)W.h[W.idx(...tile(i,j))]=1;
+  W.solveWater();
+  for(let lane=0;lane<lanes;lane++){assert(E.bridge(route(lane),false,BridgeKind.Stone),E.bridgeProblem??'low road crown fixture');W.updatePlateau();}
+  const before=JSON.stringify([...bridgeProfiles(W)]), bank=bankHeight(W,...tile(0));
+  for(let lane=-2;lane<=lanes+1;lane++)assert(E.path(...tile(3,lane),false),E.pathProblem??'low road crown refused');
+  W.updatePlateau();W.resettle();W.updatePlateau();
+  const profiles=bridgeProfiles(W), layout=stoneBridgeLayout(W,profiles), d=axis?2:0;
+  assert(!layout.problem&&layout.arches.length===1&&layout.arches[0].fullSpan,'road crown has no complete opening');
+  assert([...profiles.values()].some(p=>p.center>bank+0.1),'lower road did not request an interior crown');
+  for(let lane=0;lane<lanes;lane++)for(const [i,side] of [[1,d^1],[6,d]])
+    assert(close(profiles.get(W.idx(...tile(i,lane)))!.faces[side],bank),'road crown raises an entrance');
+  for(let lane=-2;lane<=lanes+1;lane++)assert(E.erasePath(...tile(3,lane)),E.pathProblem??'road crown erasure refused');
+  W.updatePlateau();W.resettle();W.updatePlateau();
+  assert(JSON.stringify([...bridgeProfiles(W)])===before,'removing the lower road leaves a permanent crown');
+}
+if(process.argv.includes('--elevation'))process.exit(0);
 // Paving is identical over pillars and a full-span arch: bearing stations are not surface panels.
 for (const axis of [0,1]) {
   const {W,E,tile,route}=fixture(6,axis);
@@ -272,13 +321,13 @@ for (const axis of [0, 1]) for (const length of [1, 2, 3, 4, 6, 9]) for (const r
   W.updatePlateau(); W.resettle(); W.updatePlateau();
   const profiles = bridgeProfiles(W), layout = stoneBridgeLayout(W, profiles);
   assert(!layout.problem, `committed layout invalid: ${length}/${axis}: ${layout.problem}, water=${W.waterAt(layout.slabs[0].x,layout.slabs[0].z)}, top=${layout.slabs[0].top}`);
-  assert(layout.slabs.length === Math.ceil(length / 2) + 2, 'wrong slab or landing count');
+  assert(layout.slabs.filter(s=>s.landing).length===2 && close(layout.slabs.filter(s=>!s.landing).reduce((sum,s)=>sum+s.length,0),length), 'stone profile has a gap or duplicated deck coverage');
   assert(layout.piers.length === Math.ceil(length / 2) - 1, `structural joint is missing its pier: length=${length}, axis=${axis}, count=${layout.piers.length}`);
-  assert([...profiles.values()].every(p => close(p.center, p.faces[axis === 0 ? 0 : 2])), 'stone arches');
+  assert([...profiles.values()].every(p => p.center >= Math.min(p.faces[axis === 0 ? 0 : 2],p.faces[axis === 0 ? 1 : 3])-1e-5), 'stone profile dips below its banks');
   const slab = layout.slabs.find(s => !s.landing)!;
   const hit = pickStoneDeck(W, layout, slab.x, slab.top + 3, slab.z, 0, -1, 0);
   assert(hit && close(hit.y, slab.top), 'stone top cannot be selected');
-  assert(layout.blocks.filter(b=>b.role==='wall').length===2,'straight crossing needs two continuous parapets');
+  assert(layout.blocks.filter(b=>b.role==='wall').every(b=>Math.abs((axis===0?b.z:b.x)-(axis===0?slab.z:slab.x))>0.39),'straight crossing has an interior parapet');
   assert(layout.paving.length>layout.slabs.length,'deck is missing its individual paving stones');
   assert(layout.paving.every(p => p.length < 0.55 && p.width < 0.42), 'bridge paving still uses large slabs');
   if (length >= 3) assert(new Set(layout.paving.filter(p => !p.landing).map(p => (axis === 0 ? p.z : p.x).toFixed(4))).size >= 2, 'narrow bridge needs staggered paving courses');
@@ -305,17 +354,17 @@ for (const axis of [0, 1]) for (const length of [1, 2, 3, 4, 6, 9]) for (const r
   assert(!pickDeck(W, profiles, slab.x, slab.top + 3, slab.z, 0, -1, 0), 'wood picker sees phantom stone rails');
   for (const s of layout.slabs) checkGeometry(s);
   assert(layout.abutments.length === 2, 'stone ends have no bank abutments');
-  assert(layout.arches.length === Math.ceil(length / 2), `water crossing is missing a visible opening ${length}/${axis}: ${layout.arches.length}`);
+  if(length>=6)assert(layout.arches.length>0, `water crossing is missing visible openings ${length}/${axis}`);
   for (const arch of layout.arches) {
     const body=stoneArchGeometry(arch), mesh=new THREE.Mesh(body,new THREE.MeshBasicMaterial()); mesh.updateMatrixWorld(true);
     assert(Array.from(body.attributes.position.array).every(Number.isFinite),'non-finite arch body');
     const crown=arch.top-0.14, water=W.waterAt(arch.x,arch.z);
-    assert(crown-water>0.3,'arch crown still sits on the water');
+    assert(crown-water>0.025,'arch crown still sits on the water');
     // An upward ray hits a real soffit; a horizontal ray beneath it passes through the opening.
     const up=new THREE.Raycaster(new THREE.Vector3(arch.x,crown-0.1,arch.z),new THREE.Vector3(0,1,0));
     assert(close(up.intersectObject(mesh)[0]?.point.y??NaN,crown),'arch soffit is open or wound backwards');
     const across=axis===0?new THREE.Vector3(0,0,-1):new THREE.Vector3(-1,0,0);
-    const origin=new THREE.Vector3(arch.x,water+0.12,arch.z).addScaledVector(across,-2);
+    const origin=new THREE.Vector3(arch.x,water+Math.min(0.12,(crown-water)/2),arch.z).addScaledVector(across,-2);
     assert(new THREE.Raycaster(origin,across).intersectObject(mesh).length===0,'masonry fills the arch opening');
     mesh.material.dispose();body.dispose();archMeshes++;
     for(let i=0;i<ARCH_STONES;i++) { const g=stoneArchRingGeometry(arch,i); assert(Array.from(g.attributes.position.array).every(Number.isFinite),'non-finite arch ring');g.dispose();archMeshes++; }
@@ -366,10 +415,10 @@ for (const axis of [0, 1]) {
   assert(E.bridge(route(1), false, BridgeKind.Stone), E.bridgeProblem ?? 'second lane'); W.updatePlateau();
   const p = bridgeProfiles(W), layout = stoneBridgeLayout(W, p);
   assert(joinedDeck(W, p, p.get(W.idx(...tile(1)))!, axis === 0 ? 2 : 0), 'stone lanes do not join');
-  assert(layout.slabs.length === 4 && layout.slabs.every(s => close(s.width, 1.88)), 'wide deck duplicated or cracked');
+  assert(layout.slabs.every(s => close(s.width, 1.88)) && close(layout.slabs.filter(s=>!s.landing).reduce((sum,s)=>sum+s.length,0),4), 'wide deck duplicated or cracked');
   const groupCross=(axis===0?tile(2)[1]:tile(2)[0])+1-WORLD_HALF;
   assert(layout.blocks.filter(b=>b.role==='wall').every(b=>Math.abs((axis===0?b.z:b.x)-groupCross)>0.8),'railing divides a merged wide deck');
-  assert(layout.blocks.filter(b=>b.role==='wall').length===2,'wide bridge duplicates walls between lanes');
+  for(const side of [-1,1])assert(close(layout.blocks.filter(b=>b.role==='wall'&&Math.sign((axis===0?b.z:b.x)-groupCross)===side).reduce((sum,b)=>sum+b.length,0),4+2*LANDING), 'wide bridge duplicates or loses an exterior wall');
   assert(layout.paving.some(p=>(axis===0?p.z:p.x)<groupCross-0.1) && layout.paving.some(p=>(axis===0?p.z:p.x)>groupCross+0.1),'wide paving has no staggered courses');
   const before = W.snapshot();
   const move = E.moveBridgePlan(...tile(2), axis === 0 ? 0 : 1, axis === 0 ? 1 : 0);

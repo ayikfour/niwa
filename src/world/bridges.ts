@@ -1,4 +1,5 @@
 import { TUNE } from '../tune';
+import { fitStoneElevations, stoneEntranceHeight } from './stoneBridgeElevation';
 import { DIRS, HALF, N, Surface, dirIndex, type World } from './world';
 
 export type BridgeTile = [x: number, z: number];
@@ -6,8 +7,6 @@ export const DECK = 16;
 export const BridgeKind = { Wood: 0, Stone: 1 } as const;
 export type BridgeKind = typeof BridgeKind[keyof typeof BridgeKind];
 export const STONE_THICKNESS = 0.16;
-/** Space for visible masonry openings; the bank approaches rise to the lifted deck. */
-export const STONE_LIFT = 0.55;
 export const STONE_ARCH_RISE = 0.42, STONE_ARCH_RING = 0.14;
 /** Profiles use a deck reference plane; the walking surface lies just above it. */
 export const deckTop = (height: number) => height + DECK_THICKNESS / 2;
@@ -102,17 +101,20 @@ export function landingApronWidth(width: number, along: number) {
 }
 
 export function landingHeight(world: World, x: number, z: number, d: number) {
-  const bank = offsetTile([x, z], d);
-  let height = bankHeight(world, ...bank);
+  const entrance = (tile: BridgeTile) => {
+    const bank = bankHeight(world, ...offsetTile(tile, d));
+    return bridgeKind(world,...tile) === BridgeKind.Stone ? stoneEntranceHeight(world,...tile,d,bank) : bank;
+  };
+  let height = entrance([x,z]);
   const across = d < 2 ? 2 : 0;
   for (const side of [across, across + 1]) {
     let tile: BridgeTile = [x, z];
     while (parallelDeck(world, tile, side)) {
       tile = offsetTile(tile, side);
-      if (bridgeLanding(world,...tile,d)) height = Math.max(height, bankHeight(world, ...offsetTile(tile, d)));
+      if (bridgeLanding(world,...tile,d)) height = Math.max(height, entrance(tile));
     }
   }
-  return height + (bridgeKind(world, x, z) === BridgeKind.Stone ? STONE_LIFT : 0);
+  return height;
 }
 
 /** Terrain effects of each bank entrance, including changes to neighbouring lanes. */
@@ -511,6 +513,7 @@ export function bridgeProfiles(world: World) {
     };
     for(const s of component)for(const p of s.tiles){const u=along(p);p.center=sample(u+0.5);p.faces[s.direction^1]=sample(u);p.faces[s.direction]=sample(u+1);}
   }
+  fitStoneElevations(world,decks,nodes,[...groups.values()].map(g=>g.decks));
   return decks;
 }
 

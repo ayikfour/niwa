@@ -19,7 +19,7 @@ export interface StoneArch {
   /** Upper masonry plane at the crown, grade along the span, and opening rise. */
   top: number; grade: number; opening: number; seed: number;
   ring?: number; steps?: number; stones?: number; fullSpan?: boolean;
-  /** Optional graded roof above a single underpass arch, relative to its centre. */
+  /** Optional graded roof above the arch, relative to its centre. */
   roof?: [number, number][];
 }
 export interface StoneLayout extends StoneDetails { slabs: StoneSlab[]; piers: StonePier[]; abutments: StonePier[]; arches: StoneArch[]; problem: string | null }
@@ -79,7 +79,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       const problem = sample((i / nu - 0.5) * (length + footing), (j / nv - 0.5) * (width + footing));
       if (problem) return { problem };
     }
-    return top <= low + 0.025 ? {} : { pier: { x, z, direction, length, width, base: low - 0.08, top, wet, footing, water: wet ? waterLevel : undefined } };
+    return top <= low + 0.025 && !bankFoot ? {} : { pier: { x, z, direction, length, width, base: Math.min(low - 0.08,top - 0.12), top, wet, footing, water: wet ? waterLevel : undefined } };
   };
   const pier = (x: number, z: number, direction: number, width: number, height: number, length = PIER_HALF * 2, bank = false, bankFoot = bank) => {
     const bearing = probe(x, z, direction, width, height, length, bankFoot);
@@ -198,17 +198,6 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       }
     }
     if (!stations) { fail(bearingProblem ?? 'stone piers need a clear footing within reach of each span'); continue; }
-    if (!roadSpan) {
-      // A staggered bank creates a genuine grade break. Give it a bearing rather than
-      // letting a straight arch chord protrude through the two adjacent slab planes.
-      const breaks = profileKnots.filter(u =>
-        Math.abs((height(u) - height(u - 0.01)) - (height(u + 0.01) - height(u))) > 1e-6);
-      for (const u of breaks) if (!stations.some(v => Math.abs(v - u) < 1e-5)) {
-        const bearing = bearingAt(u);
-        if (bearing.problem) fail(bearing.problem); else stations.push(u);
-      }
-      stations.sort((a, b) => a - b);
-    }
     for (const u of stations.slice(1, -1)) { const bearing = bearingAt(u); if (bearing.pier) piers.push(bearing.pier); }
     for (let k = 1; k < stations.length; k++) {
       const a = stations[k - 1], b = stations[k];
@@ -225,19 +214,24 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       let opening = Math.min(STONE_ARCH_RISE, clear * 0.42);
       if (clear > 0.2) {
         const mid = (a + b) / 2, [px, pz] = at(mid), grade = (height(vb) - height(va)) / (vb - va);
-        let top = deckBottom(height(va) + grade * (mid - va), BridgeKind.Stone);
-        if (roadSpan) {
-          const roof: [number, number][] = [-clear/2, ...profileKnots.map(u => u - mid)
+        const top = deckBottom(height(mid), BridgeKind.Stone);
+        const roof: [number, number][] = [-clear/2, ...profileKnots.map(u => u - mid)
             .filter(u => u > -clear/2 && u < clear/2), clear/2].map(u => [u, deckBottom(height(mid + u), BridgeKind.Stone)]);
-          // Keep the curved ring below every slab plane; the spandrel roof follows actual bank anchors.
-          top += Math.min(0, ...roof.map(([u, y]) => y - top - grade * u));
-          const arch = fitSpanArch(W, { x: px, z: pz, direction: d, length: clear, width: width - 0.02, top, grade,
+        if (roadSpan) {
+          const arch = fitSpanArch(W, { x: px, z: pz, direction: d, length: clear, width: width - 0.02, top, grade, roof,
             ring: Math.min(0.3, STONE_ARCH_RING + Math.max(0, clear - 2) * 0.02) }, pathAt);
           if (!arch) fail('the road needs more headroom beneath the full stone arch; raise the banks or move the crossing');
           else arches.push({ ...arch, roof, seed: hash3(tx, tz, 0, 1710), stones: Math.min(95, 2 * Math.ceil(clear * 2) + 1), fullSpan: true });
           continue;
         }
-        let fits = true;
+        // Curved spandrels follow the walking profile without demanding an extra pier at every grade knot.
+        let required = 0;
+        for (const [u,y] of roof) {
+          const drop = 1-Math.sqrt(Math.max(0,1-(2*u/clear)**2));
+          if(drop>1e-6) required=Math.max(required,(top+grade*u-y)/drop);
+        }
+        opening=Math.max(opening,required);
+        let fits = opening <= STONE_ARCH_RISE + 1e-5;
         for (let sample = 0; sample <= 12; sample++) {
           const t = sample / 12, u = (t - 0.5) * clear, drop = 1 - Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 2));
           for (const v of [-width / 2, 0, width / 2]) {
@@ -248,7 +242,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
             else if (room < 0) fits = false;
           }
         }
-        if (fits && opening >= 0.12) arches.push({ x: px, z: pz, direction: d, length: clear, width: width - 0.02, top, grade, opening, seed: hash3(tx, tz, k, 1710) });
+        if (fits && opening >= Math.max(0.12,required)) arches.push({ x: px, z: pz, direction: d, length: clear, width: width - 0.02, top, grade, opening, roof, seed: hash3(tx, tz, k, 1710) });
       }
     }
     ends.forEach(([u, , side], i) => {
@@ -320,7 +314,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       if (!slab.landing) headroom(x, z, bottom);
       if (!slab.landing && !W.hasLand(tx, tz)) fail('stone slabs need a grounded crossing; use wood across empty sky');
       if (Number.isFinite(water) && W.wetAt(x, z) > 0.3 && bottom < water + 0.025) fail('stone slabs need more clearance above the water; raise the banks');
-      if (!slab.landing && W.hasLand(tx, tz) && !W.isWater(tx, tz) && W.groundAt(x, z) > bottom + 0.04 && !onBankSeat(x, z, bottom))
+      if (!slab.landing && W.hasLand(tx, tz) && !W.isWater(tx, tz) && W.groundAt(x, z) > slab.top + slab.rise * (t - 0.5) - 0.04 && !onBankSeat(x, z, bottom))
         fail('the ground meets the stone slab; lower the ground beneath the crossing');
     }
   }

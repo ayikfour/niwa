@@ -1,6 +1,6 @@
 import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
-import { BridgeKind, bridgeKind, STONE_LIFT, DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, bridgeKind, DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import { bridgeSupportProblem, nearPath, needsBridgeSupportValidation } from './bridgeSupportRules';
 import { DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
 
@@ -114,11 +114,11 @@ export class Editor {
 
     // Every deck met along the route is a junction. Validate each new leg against its
     // own anchors so a crossing can meet the existing bridge at the right elevation.
-    const height = (tile: BridgeTile, lifted = true) => {
-      if (!deckCode(W, ...tile)) return bankHeight(W, ...tile) + (lifted && kind === BridgeKind.Stone ? STONE_LIFT : 0);
+    const height = (tile: BridgeTile) => {
+      if (!deckCode(W, ...tile)) return bankHeight(W, ...tile);
       profiles ??= bridgeProfiles(W);
       const deck = profiles.get(W.idx(...tile))?.center ?? bankHeight(W, ...tile);
-      return deck - (!lifted && bridgeKind(W, ...tile) === BridgeKind.Stone ? STONE_LIFT : 0);
+      return deck;
     };
     for (let leg = 1; leg < anchors.length; leg++) {
       const from = anchors[leg - 1], to = anchors[leg];
@@ -130,9 +130,8 @@ export class Editor {
         continue;
       }
       const a = height(route[from]), b = height(route[to]);
-      // The stone lift makes room for masonry above water; it must not let a route
-      // continue across the bank top after reaching the cliff lip.
-      const groundLimit = Math.min(height(route[from], false), height(route[to], false)) - 0.15;
+      // Bank lips constrain routes independently of the clearance-driven interior crown.
+      const groundLimit = Math.min(height(route[from]), height(route[to])) - 0.15;
       for (let i = from + 1; i < to; i++) {
         const [x, z] = route[i], wet = W.isWater(x, z);
         if (waterOnly && !wet) return fail('a path only bridges water');
