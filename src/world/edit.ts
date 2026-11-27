@@ -36,15 +36,28 @@ export class Editor {
   }
 
   // ---------- paths & bridges ----------
+  pathProblem: string | null = null;
   /** Paint a dry tile. Tools pass water crossings to the shared bridge planner. */
   path(x: number, z: number, stone: boolean, profiles?: ReadonlyMap<number, DeckProfile>): Rec[] | null {
     const W = this.world;
+    this.pathProblem = null;
     if (!W.hasLand(x, z) || W.isWater(x, z) || this.building(x, z)) return null;
     const i = W.idx(x, z), surface = stone ? Surface.Stone : Surface.Dirt;
     if (W.surf[i] === surface) return null;
     if (deckCode(W, x, z)) {
       const deck = (profiles ?? bridgeProfiles(W)).get(i);
-      if (!deck || !bridgeUnderpass(W, deck)) return null;
+      if (!deck || !bridgeUnderpass(W, deck)) { this.pathProblem = 'the path needs more headroom below the bridge'; return null; }
+    }
+    // A new ribbon may curve into a neighbouring support too. Test the candidate path
+    // before sweeping plants, and use the same adaptive layout as drawing/placement.
+    let nearStone = false;
+    for (let dz = -2; dz <= 2 && !nearStone; dz++) for (let dx = -2; dx <= 2; dx++)
+      if (deckCode(W, x + dx, z + dz) && bridgeKind(W, x + dx, z + dz) === BridgeKind.Stone) { nearStone = true; break; }
+    if (nearStone) {
+      const draft = this.bridgeDraft ??= new World();
+      draft.copyBridgeTerrain(W); draft.surf[i] = surface; draft.updatePlateau();
+      this.pathProblem = stoneBridgeLayout(draft, bridgeProfiles(draft)).problem;
+      if (this.pathProblem) return null;
     }
     W.surf[i] = surface;
     return this.sweep(x, z, W.fence[i] ? UNDER_FENCE : []);

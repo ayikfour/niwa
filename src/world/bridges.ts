@@ -228,16 +228,16 @@ export function pickDeck(world: World, decks: ReadonlyMap<number, DeckProfile>,
   return null;
 }
 
-/** Dry ground with enough separation to paint a path independently of the deck. */
+/** Dry ground with enough slab clearance to consider a separate path.
+ * The stone layout also checks its actual arches and foundations before a path is committed.
+ */
 export function bridgeUnderpass(world: World, deck: DeckProfile) {
   const [x, z] = deck.tile;
   if (!world.hasLand(x, z) || world.isWater(x, z)) return false;
   const code = deckCode(world, x, z);
   const low = deck.faces.reduce((y, face, d) => code & linkBit(d) ? Math.min(y, face) : y, deck.center);
   const kind = bridgeKind(world, x, z);
-  // The masonry soffit hangs below the slabs, so clearance must include the whole substructure.
-  const structure = kind === BridgeKind.Stone ? STONE_ARCH_RING + STONE_ARCH_RISE : 0;
-  return deckBottom(low, kind) - structure + DECK_THICKNESS / 2 - world.visibleSurface(x, z, x - HALF + 0.5, z - HALF + 0.5) >= 0.45;
+  return deckBottom(low, kind) + DECK_THICKNESS / 2 - world.visibleSurface(x, z, x - HALF + 0.5, z - HALF + 0.5) >= 0.45;
 }
 
 /** Height an arched water crossing gains at its middle: more for a longer span, scaled by Bridges › arch. */

@@ -363,6 +363,7 @@ export class Tools {
         }
         else if (t === 'dirtPath' || t === 'stonePath') {
           sweep(E.path(x, z, t === 'stonePath', this.features.bridgeElevations));
+          if (E.pathProblem) this.showTip(`Can't build here: ${E.pathProblem}`);
           sweep(this.pathBridgeStep([x, z]));
           // steps climb one level at a time: across a taller drop the path doesn't join (say so, or it looks broken)
           const W = this.world, p = w.prev;

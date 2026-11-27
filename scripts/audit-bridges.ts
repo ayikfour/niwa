@@ -193,6 +193,66 @@ for(const axis of [0,1])for(const reverse of [false,true])for(const [a,b] of [[2
   W.solveWater();assert(E.bridge(E.bridgeRoute([[12,20],[19,20]]),false,BridgeKind.Stone),E.bridgeProblem??'stepped valley refused');W.updatePlateau();
   const layout=stoneBridgeLayout(W,bridgeProfiles(W));assert(!layout.problem&&layout.piers.length===2,'stepped valley lost a pier');
 }
+// A ground ribbon can be drawn before or after the bridge; supports and arches adapt together.
+for (const axis of [0, 1]) for (const stone of [false, true]) for (const pathFirst of [false, true]) for (const lanes of [1, 2]) {
+  const { W, E, route, tile } = fixture(6, axis, lanes);
+  for (let i = 1; i <= 6; i++) for (let j = -3; j <= lanes + 2; j++) W.surf[W.idx(...tile(i, j))] = Surface.Grass;
+  for (const i of [-1, 0, 7, 8]) for (let j = -3; j <= lanes + 2; j++) W.h[W.idx(...tile(i, j))] = 2;
+  W.solveWater(); W.updatePlateau();
+  const path = () => {
+    for (let j = -3; j <= lanes + 2; j++) assert(E.path(...tile(3, j), stone), E.pathProblem ?? 'underpass path refused');
+    W.updatePlateau();
+  };
+  if (pathFirst) path();
+  for (let lane = 0; lane < lanes; lane++) { assert(E.bridge(route(lane), false, BridgeKind.Stone), E.bridgeProblem ?? 'bridge above path refused'); W.updatePlateau(); }
+  const old = W.snapshot();
+  if (!pathFirst) path();
+  const layout = stoneBridgeLayout(W, bridgeProfiles(W));
+  assert(!layout.problem, layout.problem ?? 'adaptive underpass invalid');
+  assert(layout.piers.length >= 2 && layout.piers.length <= 4, 'adaptive bridge has missing or excessive supports');
+  for (const slab of layout.slabs.filter(s => !s.landing)) assert(slab.length < 2 && slab.length > 0.5, 'adaptive slab exceeds its supported reach');
+  for (const arch of layout.arches) {
+    const [ax, az] = DIRS[arch.direction];
+    for (const end of [-1, 1]) {
+      const x = arch.x + ax * end * arch.length / 2, z = arch.z + az * end * arch.length / 2;
+      assert([...layout.piers, ...layout.abutments].some(p => Math.hypot(p.x - ax * end * p.length / 2 - x, p.z - az * end * p.length / 2 - z) < 0.025), 'adaptive arch no longer meets its bearing');
+    }
+  }
+  const again = stoneBridgeLayout(W, bridgeProfiles(W));
+  assert(JSON.stringify(layout) === JSON.stringify(again), 'adaptive supports are not deterministic');
+  if (!pathFirst) {
+    const after = W.snapshot(); W.restore(old); W.restore(after);
+    assert(JSON.stringify(stoneBridgeLayout(W, bridgeProfiles(W))) === JSON.stringify(layout), 'underpass restore changes its bearings');
+  }
+}
+// Slab clearance alone is insufficient: the actual arch must also clear a lower path.
+{
+  const { W, E, route, tile } = fixture(6);
+  assert(E.bridge(route(), false, BridgeKind.Stone), 'low headroom fixture');
+  for (let i = 1; i <= 6; i++) W.surf[W.idx(...tile(i))] = Surface.Grass;
+  W.solveWater(); W.updatePlateau(); const before = W.snapshot();
+  assert(!E.path(...tile(3), true) && E.pathProblem?.includes('headroom'), 'low masonry entombs a new path');
+  assert(World.same(before, W.snapshot()), 'refused path changes the island');
+}
+// No support may disappear when the entire lower corridor is occupied.
+{
+  const { W, E, route, tile } = fixture(6);
+  for (let i = 1; i <= 6; i++) W.surf[W.idx(...tile(i))] = Surface.Stone;
+  for (const i of [-1, 0, 7, 8]) for (let j = -1; j <= 1; j++) W.h[W.idx(...tile(i, j))] = 2;
+  W.solveWater(); W.updatePlateau(); const before = W.snapshot();
+  assert(!E.bridgePlan(route(), false, undefined, BridgeKind.Stone) && E.bridgeProblem?.includes('pier'), 'bridge silently omits blocked piers');
+  assert(World.same(before, W.snapshot()), 'blocked support preview mutates island');
+}
+// A bank-side corner platform is still solid beneath its deck; its approach exemption is not an underpass.
+{
+  const W = new World(), O = new Objects(W, SEASONS.spring), E = new Editor(W, O);
+  for (const [x, z] of [[17, 20], [18, 20], [19, 24], [19, 25]]) W.h[W.idx(x, z)] = 2;
+  W.solveWater(); W.updatePlateau();
+  assert(E.bridge(E.bridgeRoute([[18, 20], [19, 20], [19, 24]]), false, BridgeKind.Stone), E.bridgeProblem ?? 'bank-side corner fixture');
+  W.updatePlateau(); const before = W.snapshot();
+  assert(!E.path(19, 20, false) && E.pathProblem?.includes('pier'), 'path goes through a bank-side platform');
+  assert(World.same(before, W.snapshot()), 'blocked corner path changes terrain');
+}
 // Failures are atomic and explain the missing bearing, grade or clearance.
 {
   const { W, E, route, tile } = fixture(4);
@@ -269,7 +329,7 @@ for(const dx of [-1,1])for(const dz of [-1,1]) {
   const pier=layout.piers[0], [px,pz]=W.tileAt(pier.x,pier.z);W.land[W.idx(px,pz)]=0;W.updatePlateau();
   assert(stoneBridgeLayout(W,bridgeProfiles(W)).problem,'terrain edit leaves unsupported stone');
 }
-// Deleting a branch can relocate a surviving span's piers; refuse the change if a new bearing is blocked.
+// Deleting a branch can relocate the surviving piers; find a clear bearing around an existing fence.
 {
   const W=new World(), O=new Objects(W,SEASONS.spring), E=new Editor(W,O);
   for(let x=13;x<=22;x++)for(let z=20;z<=22;z++)W.h[W.idx(x,z)]=-1;
@@ -279,8 +339,9 @@ for(const dx of [-1,1])for(const dz of [-1,1]) {
   W.fence[W.idx(20,20)]=1;
   assert(!stoneBridgeLayout(W,bridgeProfiles(W)).problem,'branch fixture already invalid');
   const before=W.snapshot();
-  assert(!E.eraseBridge(17,21) && E.bridgeProblem?.includes('pier'),'branch deletion strands surviving slabs');
-  assert(World.same(before,W.snapshot()),'refused deletion mutates bridge');
+  assert(E.eraseBridge(17,21),'adaptive branch deletion refused');
+  assert(!stoneBridgeLayout(W,bridgeProfiles(W)).problem,'branch deletion strands surviving slabs');
+  W.restore(before);
   W.fence[W.idx(20,20)]=0;
   assert(E.eraseBridge(17,21),'valid branch deletion refused');W.updatePlateau();
   assert(!stoneBridgeLayout(W,bridgeProfiles(W)).problem,'remaining span unsupported after deletion');

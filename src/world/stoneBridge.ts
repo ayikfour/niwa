@@ -1,7 +1,8 @@
 import { hash3 } from '../render/shared';
-import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE_ARCH_RING, bridgeKind, bridgeLanding, bridgeUnderpass, deckBottom, deckCode, deckTop, joinedDeck, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE_ARCH_RING, bridgeKind, bridgeLanding, deckBottom, deckCode, deckTop, joinedDeck, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import { stoneBridgeDetails, pickStoneBlock, type StoneDetails } from './stoneBridgeDetails';
 import { DIRS, HALF, type World } from './world';
+import { pathClearance } from './pathClearance';
 
 /** Bearing spacing and grade limits for garden slabs, in world/tile units. */
 export const STONE_MAX_SPAN = 2, STONE_MAX_GRADE = 0.5;
@@ -21,9 +22,7 @@ export interface StoneLayout extends StoneDetails { slabs: StoneSlab[]; piers: S
 type PathAt = (x: number, z: number, radius: number) => boolean;
 
 /** One deterministic layout shared by validation, drawing, previews and picking. Piers are required. */
-export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckProfile>, pathAt: PathAt = (x, z) => {
-  const [tx, tz] = W.tileAt(x, z); return W.isPath(tx, tz);
-}): StoneLayout {
+export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckProfile>, pathAt: PathAt = pathClearance(W)): StoneLayout {
   const slabs: StoneSlab[] = [], piers: StonePier[] = [], abutments: StonePier[] = [], arches: StoneArch[] = [], visited = new Set<number>();
   let problem: string | null = null;
   const fail = (why: string) => { problem ??= why; };
@@ -36,40 +35,45 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     slabs.push({ x, z, direction, length: length - gap, width, top: deckTop((a + b) / 2), rise: (b - a) * (length - gap) / length, seed, tiles, landing });
     if (Math.abs(b - a) / length > STONE_MAX_GRADE + 1e-5) fail('stone slabs need gentler banks; lower the high bank or lengthen the crossing');
   };
-  const pier = (x: number, z: number, direction: number, width: number, height: number, length = PIER_HALF * 2, bank = false, bankFoot = bank) => {
+  // A probe has no side effects: failed candidates never poison a later valid support layout.
+  type Bearing = { pier?: StonePier; problem?: string };
+  const probe = (x: number, z: number, direction: number, width: number, height: number, length = PIER_HALF * 2, bankFoot = false): Bearing => {
     let low = Infinity, high = -Infinity, wet = false;
-    const [ax, az] = DIRS[direction];
-    for (const u of [-length / 2, 0, length / 2]) for (const v of [-width / 2, 0, width / 2]) {
+    const [ax, az] = DIRS[direction], top = deckBottom(height, BridgeKind.Stone);
+    const sample = (u: number, v: number): string | undefined => {
       const px = x + ax * u + az * v, pz = z + az * u + ax * v, [tx, tz] = W.tileAt(px, pz);
-      if (!W.hasLand(tx, tz) || !W.onDrawnLand(px, pz)) { fail('stone piers need solid ground or a riverbed; use wood across empty sky'); return; }
-      if (W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz) || (!bankFoot && pathAt(px, pz, 0.08))) { fail('a required stone pier would block a path, fence or building'); return; }
+      if (!W.hasLand(tx, tz) || !W.onDrawnLand(px, pz)) return 'stone piers need solid ground or a riverbed; use wood across empty sky';
       const water = W.waterAt(px, pz), inWater = Number.isFinite(water) && W.wetAt(px, pz) > 0.3;
+      const ground = inWater ? W.heightAt(px, pz) : W.groundAt(px, pz);
+      // A bank approach shares its buried seat. A lower path beneath a bank-side
+      // platform still needs an opening, so it cannot share a solid masonry pier.
+      const lowerPath = deckCode(W, tx, tz) && top - ground >= 0.45;
+      if (W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz) || ((!bankFoot || lowerPath) && pathAt(px, pz, 0.08)))
+        return 'a required stone pier would block a path, fence or building';
       if (inWater && !bankFoot) {
-        // Missing water across the shore is dry land, not an infinite waterfall gradient.
         const surfaceAt = (x: number, z: number) => { const y = W.waterAt(x, z); return Number.isFinite(y) ? y : water; };
         const fall = Math.abs(surfaceAt(px + 0.2, pz) - surfaceAt(px - 0.2, pz)) + Math.abs(surfaceAt(px, pz + 0.2) - surfaceAt(px, pz - 0.2));
-        if (!(fall < 0.25)) { fail('a required stone pier sits on a waterfall; move the crossing'); return; }
+        if (!(fall < 0.25)) return 'a required stone pier sits on a waterfall; move the crossing';
       }
       wet ||= inWater;
-      const ground = inWater ? W.heightAt(px, pz) : W.groundAt(px, pz);
       low = Math.min(low, ground); high = Math.max(high, ground);
+    };
+    for (const u of [-length / 2, 0, length / 2]) for (const v of [-width / 2, 0, width / 2]) {
+      const problem = sample(u, v); if (problem) return { problem };
     }
-    const top = deckBottom(height, BridgeKind.Stone);
-    // A masonry foundation seats into the hillside down to its lowest sampled bearing.
-    // Height and a stepped bank are not placement failures: tall piers get a broader buried foot.
     const footing = 0.08 + Math.min(0.28, Math.max(0, top - high - 1) * 0.07);
-    // Probe the expanded footing too: every exposed bottom corner reaches the bed, including
-    // stepped valley floors. A tall pier must not silently grow into a path or off the island.
-    for (const u of [-(length + footing)/2,0,(length + footing)/2]) for (const v of [-(width + footing)/2,0,(width + footing)/2]) {
-      const px=x+ax*u+az*v,pz=z+az*u+ax*v,[tx,tz]=W.tileAt(px,pz);
-      if (!W.hasLand(tx,tz)||!W.onDrawnLand(px,pz)) { fail('a stone foundation needs ground or a riverbed beneath its full width');return; }
-      if (W.pinned[W.idx(tx,tz)]||W.hasFence(tx,tz)||(!bankFoot&&pathAt(px,pz,0.08))) { fail('a stone foundation would block a path, fence or building');return; }
-      const surface=W.waterAt(px,pz),inWater=Number.isFinite(surface)&&W.wetAt(px,pz)>0.3;
-      low=Math.min(low,inWater?W.heightAt(px,pz):W.groundAt(px,pz));wet ||= inWater;
+    // Cover the whole expanded foot, including a path or missing ground between its corners.
+    const nu = Math.ceil((length + footing) / 0.12), nv = Math.ceil((width + footing) / 0.12);
+    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
+      const problem = sample((i / nu - 0.5) * (length + footing), (j / nv - 0.5) * (width + footing));
+      if (problem) return { problem };
     }
-    // A bank already touching the underside is a bearing itself.
-    if (top <= low + 0.025) return;
-    (bank ? abutments : piers).push({ x, z, direction, length, width, base: low - 0.08, top, wet, footing });
+    return top <= low + 0.025 ? {} : { pier: { x, z, direction, length, width, base: low - 0.08, top, wet, footing } };
+  };
+  const pier = (x: number, z: number, direction: number, width: number, height: number, length = PIER_HALF * 2, bank = false, bankFoot = bank) => {
+    const bearing = probe(x, z, direction, width, height, length, bankFoot);
+    if (bearing.problem) fail(bearing.problem);
+    else if (bearing.pier) (bank ? abutments : piers).push(bearing.pier);
   };
 
   const addLanding = (x: number, z: number, direction: number, width: number, height: number, tiles: BridgeTile[]) => {
@@ -82,7 +86,6 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
 
   for (const [index, deck] of profiles) {
     if (!isStone(deck.tile)) continue;
-    if (W.isPath(...deck.tile) && !bridgeUnderpass(W, deck)) fail('the existing path needs more headroom below the stone masonry; raise the banks or move the crossing');
     const { tile, center, faces } = deck, [tx, tz] = tile, code = deckCode(W, tx, tz);
     const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5;
     if (!straightDeck(code)) {
@@ -124,12 +127,39 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       const i = Math.max(0, Math.min(L - 1, Math.floor(u + 0.5))), t = Math.max(0, Math.min(1, u - i + 0.5)), p = run[i];
       return p.faces[d ^ 1] + (p.faces[d] - p.faces[d ^ 1]) * t;
     };
-    const count = Math.ceil(L / STONE_MAX_SPAN);
-    for (let k = 0; k < count; k++) {
-      const a = -0.5 + L * k / count, b = -0.5 + L * (k + 1) / count;
+    // Keep the original even layout whenever it fits. Try nearby stations first; if a
+    // two-tile span has no spare reach, add a bearing rather than stretching an arch.
+    const initialCount = Math.ceil(L / STONE_MAX_SPAN), cache = new Map<number, Bearing>();
+    const bearingAt = (u: number) => {
+      const key = Math.round(u * 1e6);
+      if (!cache.has(key)) { const [px, pz] = at(u); cache.set(key, probe(px, pz, d, width + 0.12, height(u))); }
+      return cache.get(key)!;
+    };
+    let stations: number[] | undefined, bearingProblem: string | undefined;
+    for (let count = initialCount; count <= initialCount + 2 && !stations; count++) {
+      let paths = [{ u: -0.5, stations: [-0.5], cost: 0 }];
+      for (let k = 1; k < count && paths.length; k++) {
+        const nominal = -0.5 + L * k / count, next: typeof paths = [];
+        for (const shift of [0, -0.1, 0.1, -0.2, 0.2, -0.3, 0.3, -0.4, 0.4]) {
+          const u = nominal + shift;
+          if (u <= -0.5 + 0.6 || u >= L - 0.5 - 0.6) continue;
+          const bearing = bearingAt(u);
+          if (bearing.problem) { bearingProblem ??= bearing.problem; continue; }
+          const previous = paths.filter(p => u - p.u >= 0.6 - 1e-5 && u - p.u <= STONE_MAX_SPAN + 1e-5)
+            .sort((a, b) => a.cost - b.cost)[0];
+          if (previous) next.push({ u, stations: [...previous.stations, u], cost: previous.cost + Math.abs(shift) });
+        }
+        paths = next;
+      }
+      const last = paths.filter(p => L - 0.5 - p.u <= STONE_MAX_SPAN + 1e-5).sort((a, b) => a.cost - b.cost)[0];
+      if (last) stations = [...last.stations, L - 0.5];
+    }
+    if (!stations) { fail(bearingProblem ?? 'stone piers need a clear footing within reach of each span'); continue; }
+    for (const u of stations.slice(1, -1)) { const bearing = bearingAt(u); if (bearing.pier) piers.push(bearing.pier); }
+    for (let k = 1; k < stations.length; k++) {
+      const a = stations[k - 1], b = stations[k];
       const [px, pz] = at((a + b) / 2);
       add(px, pz, d, b - a, width, height(a), height(b), tiles);
-      if (k) { const [px, pz] = at(a); pier(px, pz, d, width + 0.12, height(a)); }
       // Each opening springs from the inner faces of its two masonry bearings. Full-width
       // spandrels and soffits fill the space up to the deck instead of hanging a curved trim below it.
       const clear = b - a - PIER_HALF * 2;
@@ -160,13 +190,32 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     }
   }
 
+  // Test the actual arch profile over the walking ribbon, including curved path edges.
+  const headroom = (x: number, z: number, underside: number) => {
+    if (!pathAt(x, z, 0)) return;
+    const [tx, tz] = W.tileAt(x, z);
+    // Bank approach paint can fray under the first stones; only an explicit lower
+    // path needs walking clearance. Landing shelves themselves are at deck height.
+    if (W.isPath(tx, tz) && W.hasLand(tx, tz) && !W.isWater(tx, tz) && underside - W.visibleSurface(tx, tz, x, z) < 0.45 - 1e-5)
+      fail('the path needs more headroom below the stone masonry; raise the banks or move the crossing');
+  };
+  for (const arch of arches) {
+    const [ax, az] = DIRS[arch.direction], nu = Math.ceil(arch.length / 0.1), nv = Math.ceil(arch.width / 0.1);
+    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
+      const t = i / nu, u = (t - 0.5) * arch.length, v = (j / nv - 0.5) * arch.width;
+      const drop = arch.opening * (1 - Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 2)));
+      headroom(arch.x + ax * u + az * v, arch.z + az * u + ax * v, arch.top + arch.grade * u - STONE_ARCH_RING - drop);
+    }
+  }
   // Check the final underside, including edges, rather than the planner's approximate centreline.
   for (const slab of slabs) {
     const [dx, dz] = DIRS[slab.direction];
-    for (let k = 0; k <= Math.ceil(slab.length * 8); k++) for (const side of [-0.45, 0, 0.45]) {
-      const t = k / Math.ceil(slab.length * 8), u = (t - 0.5) * slab.length, v = side * slab.width;
+    const nu = Math.ceil(slab.length * 10), nv = Math.ceil(slab.width * 10);
+    for (let k = 0; k <= nu; k++) for (let j = 0; j <= nv; j++) {
+      const t = k / nu, u = (t - 0.5) * slab.length, v = (j / nv - 0.5) * 0.9 * slab.width;
       const x = slab.x + dx * u + dz * v, z = slab.z + dz * u + dx * v, bottom = slab.top + slab.rise * (t - 0.5) - STONE_THICKNESS;
       const [tx, tz] = W.tileAt(x, z), water = W.waterAt(x, z);
+      if (!slab.landing) headroom(x, z, bottom);
       if (!slab.landing && !W.hasLand(tx, tz)) fail('stone slabs need a grounded crossing; use wood across empty sky');
       if (Number.isFinite(water) && W.wetAt(x, z) > 0.3 && bottom < water + 0.025) fail('stone slabs need more clearance above the water; raise the banks');
       if (!slab.landing && W.hasLand(tx, tz) && !W.isWater(tx, tz) && W.groundAt(x, z) > bottom + 0.04)
