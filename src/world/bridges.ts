@@ -158,6 +158,21 @@ export function joinedArm(world: World, profiles: ReadonlyMap<number, DeckProfil
     Math.abs(deck.faces[arm] - (other & linkBit(arm) ? neighbour.faces[arm] : neighbour.faces[side ^ 1])) < 0.035;
 }
 
+/** A staggered mouth shares the bank corner with the longer, parallel lane. */
+export function sharedLandingSide(W: World, tile: BridgeTile, arm: number, side: number) {
+  if (!bridgeLanding(W, ...tile, arm) || !parallelDeck(W, tile, side)) return false;
+  const other = offsetTile(offsetTile(tile, arm), side), axis = arm & ~1, mask = linkBit(axis) | linkBit(axis ^ 1);
+  return (deckCode(W, ...other) & mask) === mask && bridgeKind(W, ...other) === bridgeKind(W, ...tile);
+}
+
+/** Continue the shared bank corner beside the longer lane and its landing, easing into the bank ramp. */
+export function landingApproachReach(W: World, tile: BridgeTile, arm: number, across: number) {
+  const side = (arm < 2 ? 2 : 0) + (across < 0 ? 1 : 0);
+  if (!sharedLandingSide(W, tile, arm, side)) return LANDING;
+  const t = Math.max(0, Math.min(1, (Math.abs(across) - 0.2) / 0.3));
+  return LANDING + t * t * (3 - 2 * t);
+}
+
 export const armHeight = (deck: DeckProfile, arm: number, u: number) => {
   return deck.center+(deck.faces[arm]-deck.center)*Math.min(1,Math.max(0,u*2));
 };
@@ -178,9 +193,16 @@ export function bridgeArmSections(W: World, profiles: ReadonlyMap<number,DeckPro
       const tile:BridgeTile=[base[0]+DIRS[axis][0]*shift,base[1]+DIRS[axis][1]*shift], p=profiles.get(W.idx(...tile));
       if(!p || bridgeKind(W,...tile)!==bridgeKind(W,...deck.tile) || (deckCode(W,...tile)&mask)!==mask)continue;
       const a=(x-tile[0]+HALF-0.5)*DIRS[axis][0]+(z-tile[1]+HALF-0.5)*DIRS[axis][1], d=a>=0?axis:axis^1;
-      if(Math.abs(a)>0.5+1e-5 && (!bridgeLanding(W,...tile,d)||Math.abs(a)>0.5+LANDING+1e-5))continue;
+      const sharedApproach = sharedLandingSide(W, tile, d, side ^ 1);
+      const reach = sharedApproach ? 1.5 + LANDING : 0.5 + LANDING;
+      if(Math.abs(a)>0.5+1e-5 && (!bridgeLanding(W,...tile,d)||Math.abs(a)>reach+1e-5))continue;
       const y=Math.abs(a)>0.5?p.faces[d]:armHeight(p,d,Math.abs(a));
       if(Math.abs(y-own(u))<0.025)return true;
+      if (sharedApproach && Math.abs(a) > 0.5 + LANDING) {
+        const [sx,sz] = DIRS[side], bx = x - sx * 0.48, bz = z - sz * 0.48;
+        const bank = W.tileAt(bx,bz), lip = bridgeKind(W,...tile) === BridgeKind.Stone ? 0.042 : 0.006;
+        if (W.hasLand(...bank) && !W.isWater(...bank) && W.onDrawnLand(bx,bz) && Math.abs(W.groundAt(bx,bz)-deckTop(own(u))+lip) < 0.06) return true;
+      }
     }
     return false;
   };

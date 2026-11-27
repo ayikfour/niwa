@@ -20,6 +20,27 @@ const PAVER_LENGTH = 0.48, PAVER_COURSE = 0.42, PAVER_JOINT = 0.012;
 const key = (x: number, z: number) => `${Math.round(x * 1024)},${Math.round(z * 1024)}`;
 const uniqueTiles = (tiles: BridgeTile[]) => [...new Map(tiles.map(t => [key(...t), t])).values()];
 
+/** Paving follows a continuous plane; pier stations must not reset its border or stone courses. */
+function continuousPavingBeds(slabs: readonly StoneSlab[]) {
+  const along = (s: StoneSlab) => s.direction === 0 ? s.x : s.z;
+  const across = (s: StoneSlab) => s.direction === 0 ? s.z : s.x;
+  const beds = slabs.map(s => ({...s, tiles: s.tiles.slice()})).sort((a,b) =>
+    a.direction-b.direction || across(a)-across(b) || a.width-b.width || along(a)-along(b));
+  const out: StoneSlab[] = [];
+  for (const bed of beds) {
+    const last = out.at(-1), grade = bed.rise / bed.length;
+    if (last && last.direction === bed.direction && Math.abs(across(last)-across(bed)) < EPS && Math.abs(last.width-bed.width) < EPS &&
+        Math.abs(along(last)+last.length/2-along(bed)+bed.length/2) < EPS && Math.abs(last.rise/last.length-grade) < EPS &&
+        Math.abs(last.top+last.rise/2-bed.top+bed.rise/2) < EPS) {
+      const start = along(last)-last.length/2, finish = along(bed)+bed.length/2, low = last.top-last.rise/2;
+      last.length = finish-start; last.rise = grade*last.length; last.top = low+last.rise/2;
+      if (last.direction === 0) last.x = (start+finish)/2; else last.z = (start+finish)/2;
+      last.tiles = uniqueTiles([...last.tiles,...bed.tiles]);
+    } else out.push(bed);
+  }
+  return out;
+}
+
 /** Exposed edges own the solid parapet. Complete joined lanes share one outer boundary. */
 export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckProfile>, slabs: StoneSlab[]): StoneDetails {
   const edges: Edge[] = [], blocks: StoneBlock[] = [], paving: StoneSlab[] = [];
@@ -104,7 +125,7 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
 
   // Small cut stones cover the dark structural bed. Courses share a world-space lattice,
   // with a half-course stagger; border coping frames the exposed sides.
-  for (const slab of slabs) {
+  for (const slab of continuousPavingBeds(slabs)) {
     if (slab.length < 0.2) continue;
     const [dx, dz] = DIRS[slab.direction], along = dx ? slab.x : slab.z;
     const usable = slab.width - 0.28, courses = Math.max(1, Math.ceil(usable / PAVER_COURSE)), courseWidth = usable / courses;

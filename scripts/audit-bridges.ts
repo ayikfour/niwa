@@ -36,6 +36,20 @@ function fixture(length: number, axis = 0, lanes = 1) {
   W.solveWater();
   return { W, O, E, tile, route: (j = 0) => Array.from({ length: length + 2 }, (_, i) => tile(i, j)) };
 }
+// Paving is identical over pillars and a full-span arch: bearing stations are not surface panels.
+for (const axis of [0,1]) {
+  const {W,E,tile,route}=fixture(6,axis);
+  W.surf.fill(Surface.Grass);
+  for(const i of [-1,0,7,8])for(let lane=-1;lane<=1;lane++)W.h[W.idx(...tile(i,lane))]=3;
+  W.solveWater();assert(E.bridge(route(),false,BridgeKind.Stone),E.bridgeProblem??'paving fixture');W.updatePlateau();
+  const before=stoneBridgeLayout(W,bridgeProfiles(W));assert(before.piers.length>0&&!before.problem,'paving fixture has no piers');
+  const paving=(layout:typeof before)=>JSON.stringify(layout.paving.map(p=>[p.x,p.z,p.top,p.length,p.width,p.rise,p.seed].map(n=>Math.round(n*1e5)/1e5)));
+  for(let lane=-2;lane<=2;lane++){assert(E.path(...tile(3,lane),false),E.pathProblem??'paving underpass');W.updatePlateau();}
+  const after=stoneBridgeLayout(W,bridgeProfiles(W));
+  assert(!after.problem&&after.arches.some(a=>a.fullSpan),'paving underpass missing');
+  assert(paving(before)===paving(after),'support stations introduce panel borders or reset the paving pattern');
+}
+if(process.argv.includes('--paving')){console.log('Continuous paving matches across pillar and full-span-arch layouts on both axes.');process.exit(0);}
 // Both masonry axes must face outwards, and contact effects must work in still and flowing water.
 for (const direction of [0, 2]) {
   const pier = {x: 0, z: 0, direction, length: 0.36, width: 1, base: -0.8, top: 2, wet: true, footing: 0.12, water: 0};
@@ -187,14 +201,18 @@ for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1
   const short=profiles.get(W.idx(...tile(end?6:2,end?0:1)))!;
   const sections=bridgeArmSections(W,profiles,short,d).filter(s=>s.from>=0.5);
   assert(sections.every(s=>end?s.hi:s.lo),`staggered pad has an interior railing ${kind}/${axis}/${end}: ${JSON.stringify(sections)}`);
-  for (const u of [0.55,0.7,0.84]) for (const acrossOffset of [0.44,0.56]) {
+  const long=profiles.get(W.idx(...tile(end?7:1,end?1:0)))!;
+  const approach=bridgeArmSections(W,profiles,long,d);
+  assert(approach.every(s=>end?s.lo:s.hi),`staggered bank approach retains a divider ${kind}/${axis}/${end}: ${JSON.stringify(approach)}`);
+
+  for (const u of [0.55,0.7,0.84,0.94,0.99]) for (const acrossOffset of [0.44,0.56]) {
     const local = (end?6:2) + (end?u:-u), p = tile(local,acrossOffset), x=p[0]-WORLD_HALF+0.5,z=p[1]-WORLD_HALF+0.5;
     if (kind===BridgeKind.Stone) {
       const hit=pickStoneDeck(W,layout,x,short.faces[d]+2,z,0,-1,0);
-      assert(hit&&Math.abs(hit.y-short.faces[d]-0.035)<0.025,'staggered entrance is not one continuous stone surface');
+      assert(hit&&Math.abs(hit.y-short.faces[d]-0.035)<0.025,`staggered stone entrance ${axis}/${end}/${u}/${acrossOffset}: ${hit?.y} expected ${short.faces[d]+0.035}`);
     } else {
       const candidates=[...profiles.values()].map(p=>deckSurface(W,profiles,p,x,z)).filter(p=>p?.plank);
-      assert(candidates.length>0&&candidates.every(p=>!p!.rail&&close(p!.y,short.faces[d])),`staggered entrance retains a timber divider or step ${axis}/${end}/${u}/${acrossOffset}: ${JSON.stringify(candidates)} expected ${short.faces[d]}`);
+      assert((candidates.length>0 || u>0.875 && Math.abs(W.groundAt(x,z)-short.faces[d]-0.029)<0.05)&&candidates.every(p=>!p!.rail&&close(p!.y,short.faces[d])),`staggered entrance retains a timber divider or step ${axis}/${end}/${u}/${acrossOffset}: ${JSON.stringify(candidates)} expected ${short.faces[d]}`);
     }
   }
   assert(!layout.problem,layout.problem??'single stagger support');

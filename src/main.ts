@@ -458,7 +458,8 @@ function catchUp() {
 }
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
-if (BRIDGE_STUDY && ['raised', 'underpass', 'underpass-edge', 'underpass-wide', 'junction', 'junction-wood', 'staggered-raised'].includes(studyArgs.get('bridges') ?? '')) rig.target.y = 1.5;
+if (BRIDGE_STUDY && ['raised', 'underpass', 'underpass-edge', 'underpass-wide', 'junction', 'junction-wood', 'staggered-raised', 'staggered-ends'].includes(studyArgs.get('bridges') ?? '')) rig.target.y = 1.5;
+if (BRIDGE_STUDY && studyArgs.get('bridges') === 'staggered-ends') rig.setZoom(3);
 const history = new History(objects, world, () => { worldDirty = true; });
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
 tools.onWorld = () => { worldDirty = true; };

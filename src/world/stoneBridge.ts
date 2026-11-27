@@ -1,5 +1,5 @@
 import { hash3 } from '../render/shared';
-import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE_ARCH_RING, bridgeKind, bridgeJunctions, bridgeLanding, deckBottom, deckCode, deckTop, bankMouths, landingCoords, armHeight, bridgeArmSections, joinedArm, joinedDeck, junctionBounds, linkBit, offsetTile, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE_ARCH_RING, bridgeKind, bridgeJunctions, bridgeLanding, deckBottom, deckCode, deckTop, bankMouths, landingCoords, landingApproachReach, armHeight, bridgeArmSections, joinedArm, joinedDeck, junctionBounds, linkBit, offsetTile, type BridgeTile, type DeckProfile } from './bridges';
 import { stoneBridgeDetails, pickStoneBlock, type StoneDetails } from './stoneBridgeDetails';
 import { DIRS, HALF, type World } from './world';
 import { pathClearance } from './pathClearance';
@@ -7,7 +7,7 @@ import { archDrop, fitSpanArch, spanHasRoad } from './bridgeArch';
 
 /** Bearing spacing and grade limits for garden slabs, in world/tile units. */
 export const STONE_MAX_SPAN = 2, STONE_MAX_GRADE = 0.5;
-const JOINT = 0.024, PIER_HALF = 0.18;
+const PIER_HALF = 0.18;
 export interface StoneSlab {
   x: number; z: number; direction: number; length: number; width: number;
   /** Walking height at the centre and change from the negative to positive local end. */
@@ -36,9 +36,8 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
   const add = (x: number, z: number, direction: number, length: number, width: number, a: number, b: number, tiles: BridgeTile[], landing = false, continuous = false) => {
     if (length <= 0) return;
     const seed = hash3(tiles[0][0], tiles[0][1], Math.round((x + z) * 32), 1701);
-    // Bank ends and short junction connectors stay continuous. Only structural joints get a gap.
-    const gap = landing || continuous || length < 0.2 ? 0 : JOINT;
-    slabs.push({ x, z, direction, length: length - gap, width, top: deckTop((a + b) / 2), rise: (b - a) * (length - gap) / length, seed, tiles, landing, square: continuous || length < 0.2 });
+    // Bearing stations split the substructure, not the walking surface.
+    slabs.push({ x, z, direction, length, width, top: deckTop((a + b) / 2), rise: b - a, seed, tiles, landing, square: continuous || length < 0.2 });
     if (Math.abs(b - a) / length > STONE_MAX_GRADE + 1e-5) fail('stone slabs need gentler banks; lower the high bank or lengthen the crossing');
   };
   // A probe has no side effects: failed candidates never poison a later valid support layout.
@@ -273,7 +272,9 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
       if (!(side === across ? section.hi : section.lo)) continue;
       const [sx, sz] = DIRS[side], mid = (section.from + section.to) / 2;
       const x = deck.tile[0] - HALF + 0.5 + ax * mid + sx * 0.5, z = deck.tile[1] - HALF + 0.5 + az * mid + sz * 0.5;
-      if ([-0.035, 0.035].every(v => covers(x + sx * v, z + sz * v))) continue;
+      const steps = Math.ceil((section.to-section.from)/0.04);
+      if (Array.from({length:steps+1},(_,i)=>section.from+1e-5+(section.to-section.from-2e-5)*i/steps).every(u => [-0.035, 0.035].every(v =>
+        covers(x + ax * (u - mid) + sx * v, z + az * (u - mid) + sz * v)))) continue;
       const height = (u: number) => u >= 0.5 ? deck.faces[arm] : armHeight(deck, arm, u);
       const sign = ax + az, a = height(section.from), b = height(section.to);
       // A strip beside a neighbouring bank pad shares that pad's buried seat.
@@ -288,7 +289,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     return bankMouths(W, tx, tz).some(mouth => {
       const [u, v] = landingCoords(mouth, x, z), tile: BridgeTile = [tx - mouth.dx, tz - mouth.dz];
       const profile = profiles.get(W.idx(...tile)), d = DIRS.findIndex(([dx, dz]) => dx === mouth.dx && dz === mouth.dz);
-      return !!profile && u >= -0.01 && u <= LANDING + 0.01 && v >= -mouth.widths[0] - 0.14 && v <= mouth.widths[1] + 0.14 &&
+      return !!profile && u >= -0.01 && u <= landingApproachReach(W, tile, d, v) + 0.01 && v >= -mouth.widths[0] - 0.14 && v <= mouth.widths[1] + 0.14 &&
         Math.abs(underside - deckBottom(profile.faces[d], BridgeKind.Stone)) < 0.03;
     });
   };
@@ -344,7 +345,8 @@ export function pickStoneDeck(W: World, layout: StoneLayout, ox: number, oy: num
     const t = (slab.top + grade * ((ox - slab.x) * ax + (oz - slab.z) * az) - oy) / denom;
     if (t < 0 || hit && t >= hit.t) continue;
     const x = ox + dx * t, z = oz + dz * t, u = (x - slab.x) * ax + (z - slab.z) * az, v = (x - slab.x) * az + (z - slab.z) * ax;
-    const ring = slabRing(slab, Math.min(0.018, slab.length * 0.15));
+    // Include the bevel footprint: joined beds must not leave an unpickable crack at a grade change.
+    const ring = slabRing(slab);
     if (ring.some(([a, b], i) => { const [c, d] = ring[(i + 1) % ring.length]; return (c - a) * (v - b) - (d - b) * (u - a) < -1e-6; })) continue;
     const tile = W.tileAt(x, z), owner = slab.tiles.find(p => p[0] === tile[0] && p[1] === tile[1]) ?? slab.tiles.reduce((a, b) =>
       Math.hypot(a[0] - tile[0], a[1] - tile[1]) < Math.hypot(b[0] - tile[0], b[1] - tile[1]) ? a : b);

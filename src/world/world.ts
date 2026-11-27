@@ -2,7 +2,7 @@ import { TUNE } from '../tune';
 import { hash3 } from '../render/shared';
 import { CARVE, settle } from './hydro';
 import { markTiles } from './regions';
-import { BridgeKind, DECK_THICKNESS, deckBottom, bridgeKind, LANDING, LANDING_BLEND, bridgeLanding, deckCode, landingCoords, landingHeight, landingMouth, offsetTile } from './bridges';
+import { BridgeKind, armHeight, bridgeProfiles, DECK_THICKNESS, deckBottom, bridgeKind, LANDING, LANDING_BLEND, bridgeLanding, deckCode, landingCoords, landingApproachReach, landingHeight, landingMouth, offsetTile } from './bridges';
 
 /** Island size in tiles. Tile (x, z) covers world [x - HALF, x - HALF + 1] × [z - HALF, z - HALF + 1]. */
 export const N = 48;
@@ -412,7 +412,8 @@ export class World {
     const smooth = (t: number) => { const v = Math.max(0, Math.min(1, t)); return v * v * (3 - 2 * v); };
     const owner = (sample: number, bank: number) =>
       sample >= bank * K2 && sample <= (bank + 1) * K2 ? bank : Math.floor(sample / K2);
-    const pads = new Map<number, { ground: number; weight: number; distance: number }>();
+    let profiles: ReturnType<typeof bridgeProfiles> | undefined;
+    const pads = new Map<number, { ground: number; weight: number; distance: number; shared: boolean }>();
     const pad = (tx: number, tz: number, d: number) => {
       if (!bridgeLanding(this, tx, tz, d)) return;
       const [bx, bz] = offsetTile([tx, tz], d);
@@ -424,7 +425,8 @@ export class World {
           const x = gx / K2 - HALF, z = gz / K2 - HALF;
           const [along, across] = landingCoords(mouth, x, z);
           if (along < 0) continue;
-          const weight = (1 - smooth((along - LANDING) / LANDING_BLEND)) *
+          const reach = landingApproachReach(this, [tx, tz], d, across);
+          const weight = (1 - smooth((along - reach) / LANDING_BLEND)) *
             (1 - smooth((Math.abs(across) - mouth.widths[across < 0 ? 0 : 1] - 1 / K2) / 0.32));
           if (!weight) continue;
           // Keep the shelf continuous at tile seams and only ease into
@@ -440,11 +442,28 @@ export class World {
           // A stone threshold has a bevel and used to shrink short of this shelf. Keep the
           // turf below that bevel, then meet the approach after the exact end of the stone.
           const lip = stone ? 0.042 : 0.006;
-          const target = shelf + threshold * (deck + DECK_THICKNESS / 2 - lip - shelf);
+          let target = shelf + threshold * (deck + DECK_THICKNESS / 2 - lip - shelf);
+          if (reach > LANDING + 1e-5 && along > LANDING) {
+            profiles ??= bridgeProfiles(this);
+            const side = (d < 2 ? 2 : 0) + (across < 0 ? 1 : 0), [sx,sz] = DIRS[side];
+            const px = x + sx * 0.5, pz = z + sz * 0.5, bank = this.tileAt(px,pz), axis = d & ~1;
+            for (const shift of [0,-1,1]) {
+              const tile: [number,number] = [bank[0]+DIRS[axis][0]*shift,bank[1]+DIRS[axis][1]*shift], p = profiles.get(this.idx(...tile));
+              if (!p || bridgeKind(this,...tile) !== mouth.kind) continue;
+              const u = (px-tile[0]+HALF-0.5)*DIRS[axis][0]+(pz-tile[1]+HALF-0.5)*DIRS[axis][1], arm = u < 0 ? axis ^ 1 : axis;
+              if (Math.abs(u) > 0.5 && (!bridgeLanding(this,...tile,arm) || Math.abs(u) > 0.5+LANDING)) continue;
+              const height = armHeight(p,arm,Math.abs(u)) + DECK_THICKNESS/2 - lip;
+              const blend = Math.max(0,Math.min(1,reach-LANDING));
+              target += (height-target)*blend;
+              break;
+            }
+          }
           const ground = target - this.hillAt(x, z) + this.rimDrop(ax, az, x, z) + this.carve[index];
-          const old = pads.get(index), distance = Math.abs(along - LANDING);
-          if (!old || weight > old.weight || (weight === old.weight && distance < old.distance)) {
-            pads.set(index, { ground, weight, distance });
+          const old = pads.get(index), distance = Math.abs(along - LANDING), shared = reach > LANDING + 1e-5 && along > LANDING;
+          // A buried seat from the other lane must not pull this shared walking corner down.
+          const sharedCorner = old && (shared || old.shared) && Math.abs(weight-old.weight) < 0.05;
+          if (!old || (sharedCorner ? ground > old.ground : weight > old.weight || weight === old.weight && distance < old.distance)) {
+            pads.set(index, { ground, weight, distance, shared });
           }
         }
     };
