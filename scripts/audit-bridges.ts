@@ -7,7 +7,7 @@ Object.assign(globalThis, {
     getContext() { return { createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} }; }
   },
 });
-const { World, Surface, N, HALF: WORLD_HALF, DIRS } = await import('../src/world/world');
+const { World, Surface, N, HN, K, HALF: WORLD_HALF, DIRS } = await import('../src/world/world');
 const { Editor } = await import('../src/world/edit');
 const { Objects } = await import('../src/world/objects');
 const { SEASONS } = await import('../src/world/seasons');
@@ -16,7 +16,6 @@ const { stoneBridgeLayout, pickStoneDeck, STONE_MAX_GRADE } = await import('../s
 const { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, stoneParapetGeometry, stoneCopingGeometry, ARCH_STONES } = await import('../src/world/stoneBridgeMesh');
 const { Features } = await import('../src/world/features');
 const { stonePierGeometry, stonePierOutline } = await import('../src/world/stonePierMesh');
-const { junctionPlatforms } = await import('../src/world/bridgeJunctions');
 const { bridgeSupports } = await import('../src/world/bridgeSupports');
 const { timberArchGeometry } = await import('../src/world/timberBridgeArch');
 const { archSoffit } = await import('../src/world/bridgeArch');
@@ -63,7 +62,7 @@ for (const direction of [0, 2]) {
 if (process.argv.includes('--piers')) { console.log('Pier winding, still-water contact and flowing wakes pass on both axes.'); process.exit(0); }
 // Joining a wide branch must preserve the original wide deck and remove all interior rail/cap pieces.
 let junctionLayouts = 0;
-for (const shape of process.argv.includes('--staggered') ? [] : ['T', 'L']) for (const uneven of [false, true]) for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (let rotation = 0; rotation < 4; rotation++) for (const branchWidth of [1, 2]) {
+for (const shape of (process.argv.includes('--staggered') || process.argv.includes('--mouths')) ? [] : ['T', 'L']) for (const uneven of [false, true]) for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (let rotation = 0; rotation < 4; rotation++) for (const branchWidth of [1, 2]) {
   const W = new World(), O = new Objects(W, SEASONS.spring), E = new Editor(W, O);
   const tile = (u: number, v: number): Tile => {
     for (let turn = 0; turn < rotation; turn++) [u, v] = [-v, u];
@@ -86,15 +85,6 @@ for (const shape of process.argv.includes('--staggered') ? [] : ['T', 'L']) for 
   W.resettle(); W.updatePlateau();
   const profiles = bridgeProfiles(W), layout = stoneBridgeLayout(W, profiles);
   assert(!layout.problem, layout.problem ?? 'wide junction support invalid');
-  const groups = junctionPlatforms(W, profiles), supports = bridgeSupports(W, profiles);
-  const expected = groups.reduce((n, g) => n + Math.ceil(Math.max(g.width, g.depth) / 2.5), 0);
-  if (kind === BridgeKind.Stone) {
-    assert(layout.piers.filter(p => p.junction).length === expected, 'junction duplicates its masonry foundations');
-    assert(layout.corbels.length > 0, 'shared stone core lacks load-spreading shoulders');
-  } else {
-    assert(!supports.problem && supports.towers.filter(p => p.junction).length === expected, 'junction duplicates its timber frames');
-    assert(supports.towers.filter(p => p.junction).every(p => p.legs.length === 4), 'shared timber frame must remain open');
-  }
   if (shape === 'T' || branchWidth === 2) for (let u = 1; u <= (shape === 'T' ? 8 : 3); u++) {
     const a = profiles.get(W.idx(...tile(u, 0)))!, side = DIRS.findIndex(([dx, dz]) => tile(u, 0)[0] + dx === tile(u, 1)[0] && tile(u, 0)[1] + dz === tile(u, 1)[1]);
     assert(joinedDeck(W, profiles, a, side), `main lane separates at ${shape} junction ${kind}/${rotation}/${branchWidth}/${u}/${uneven}`);
@@ -126,7 +116,7 @@ console.log(`${junctionLayouts} L/T junctions · both materials, all rotations, 
 if (process.argv.includes('--junctions')) process.exit(0);
 // Staggered mouths share the overlap but retain their own original bank faces and raised seats.
 let staggeredLayouts = 0;
-for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1]) for (const raised of [false, true]) for (const unequal of [false, true]) for (const offset of [1, 2]) {
+for (const kind of process.argv.includes('--mouths') ? [] : [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1]) for (const raised of [false, true]) for (const unequal of [false, true]) for (const offset of [1, 2]) {
   const { W, E, tile } = fixture(8, axis, 2);
   W.surf.fill(Surface.Grass);
   for (let lane = 0; lane < 2; lane++) {
@@ -177,6 +167,40 @@ for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1
 console.log(`${staggeredLayouts} staggered layouts · both axes/materials, level/raised/unequal banks and one/two-tile offsets.`);
 if (process.argv.includes('--staggered')) process.exit(0);
 
+// A single staggered mouth on natural uneven banks must not leave a divider beside its pad.
+for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1]) for (const end of [false, true]) {
+  const {W,E,tile} = fixture(8,axis,2);
+  W.surf.fill(Surface.Grass);
+  for (let lane=0;lane<2;lane++) {
+    const start=end?0:lane, finish=end?7+lane:7;
+    for(let i=start-2;i<=finish+2;i++) if(i<=start||i>=finish) W.h[W.idx(...tile(i,lane))]=4;
+    // Slight natural bank variation is independent of the integer raised-ground level.
+    const [hx,hz]=tile(end?finish:start,lane);
+    for(let z=hz*K;z<=(hz+1)*K;z++)for(let x=hx*K;x<=(hx+1)*K;x++) W.hill[z*HN+x]=lane?0.12:0;
+  }
+  W.solveWater();
+  for(let lane=0;lane<2;lane++) {
+    const start=end?0:lane, finish=end?7+lane:7;
+    assert(E.bridge(Array.from({length:finish-start+1},(_,i)=>tile(start+i,lane)),false,kind),E.bridgeProblem??'single stagger fixture');W.updatePlateau();
+  }
+  const profiles=bridgeProfiles(W), layout=stoneBridgeLayout(W,profiles), d=axis===0?(end?0:1):(end?2:3), across=axis===0?2:0;
+  const short=profiles.get(W.idx(...tile(end?6:2,end?0:1)))!;
+  const sections=bridgeArmSections(W,profiles,short,d).filter(s=>s.from>=0.5);
+  assert(sections.every(s=>end?s.hi:s.lo),`staggered pad has an interior railing ${kind}/${axis}/${end}: ${JSON.stringify(sections)}`);
+  for (const u of [0.55,0.7,0.84]) for (const acrossOffset of [0.44,0.56]) {
+    const local = (end?6:2) + (end?u:-u), p = tile(local,acrossOffset), x=p[0]-WORLD_HALF+0.5,z=p[1]-WORLD_HALF+0.5;
+    if (kind===BridgeKind.Stone) {
+      const hit=pickStoneDeck(W,layout,x,short.faces[d]+2,z,0,-1,0);
+      assert(hit&&Math.abs(hit.y-short.faces[d]-0.035)<0.025,'staggered entrance is not one continuous stone surface');
+    } else {
+      const candidates=[...profiles.values()].map(p=>deckSurface(W,profiles,p,x,z)).filter(p=>p?.plank);
+      assert(candidates.length>0&&candidates.every(p=>!p!.rail&&close(p!.y,short.faces[d])),`staggered entrance retains a timber divider or step ${axis}/${end}/${u}/${acrossOffset}: ${JSON.stringify(candidates)} expected ${short.faces[d]}`);
+    }
+  }
+  assert(!layout.problem,layout.problem??'single stagger support');
+}
+console.log('Single-end staggered mouths on uneven banks leave no interior landing divider.');
+if (process.argv.includes('--mouths')) process.exit(0);
 // Water can be erased on every underlying tile, including the pillar tiles, without deleting decks.
 for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1]) for (const raised of [false, true]) {
   const { W, O, E, route, tile } = fixture(6, axis);

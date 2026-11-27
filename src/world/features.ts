@@ -504,7 +504,7 @@ export class Features {
   readonly bridgeGroup = new THREE.Group();
   readonly supportGroup = new THREE.Group();
   readonly stoneBridgeGroup = new THREE.Group();
-  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], corbels: [], blocks: [], paving: [], problem: null };
+  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], blocks: [], paving: [], problem: null };
   private readonly bridgePreviewGroup = new THREE.Group();
   private bridgeDraft?: World;
 
@@ -980,11 +980,11 @@ export class Features {
       batch.box(rail, 0.095, 0.76, 0.095, x, y + 0.38, z);
       batch.box(cap, 0.14, 0.08, 0.14, x, y + 0.78, z);
     };
-    const railing = (x: number, z: number, alongX: boolean, length: number, y: number, rise = 0) => {
+    const railing = (x: number, z: number, alongX: boolean, length: number, y: number, rise = 0, postInset = 0) => {
       for (const railY of [0.37, 0.67]) strip(rail, alongX, x, z, y + railY, length, 0.065, 0.065, rise);
       // A post at the start of each rail segment keeps the corners free of duplicate posts.
-      const postX = x - (alongX ? length / 2 : 0), postZ = z - (alongX ? 0 : length / 2);
-      post(postX, postZ, y - rise / 2);
+      const postX = x - (alongX ? length / 2 - postInset : 0), postZ = z - (alongX ? 0 : length / 2 - postInset);
+      post(postX, postZ, y - rise / 2 + rise * postInset / length);
     };
     const planks = (x: number, z: number, alongX: boolean, length: number, width: number, y: number, rise: number) => {
       const count = Math.ceil(length * 6);
@@ -1033,8 +1033,10 @@ export class Features {
               strip(preview?.has(index) ? draftSill : sill, alongX, px + dx * sillOffset, pz + dz * sillOffset,
                 y, band, width, DECK_THICKNESS, 0);
             } else planks(px, pz, alongX, length, width, y, rise);
-            if (!joinedLo) railing(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), alongX, length, y, rise);
-            if (!joinedHi) railing(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), alongX, length, y, rise);
+            const begin = sign > 0 ? from : to;
+            const before = sections.find(s => s !== section && Math.abs((sign > 0 ? s.to : s.from) - begin) < 1e-5);
+            if (!joinedLo) railing(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), alongX, length, y, rise, before?.lo ? 0.07 : 0);
+            if (!joinedHi) railing(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), alongX, length, y, rise, before?.hi ? 0.07 : 0);
           };
           piece(section.from,section.to,height(section.from),height(section.to),section.from>=0.5);
           // The rail helper owns its negative-world end. Cap a newly exposed positive end
@@ -1042,9 +1044,9 @@ export class Features {
           const end = sign > 0 ? section.to : section.from;
           const mate = sections.find(s => s !== section && Math.abs((sign > 0 ? s.from : s.to) - end) < 1e-5);
           if (mate) {
-            const x = cx + dx * end, z = cz + dz * end;
-            if (!joinedLo && mate.lo) post(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), height(end));
-            if (!joinedHi && mate.hi) post(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), height(end));
+            const insetEnd = end - sign * 0.07, x = cx + dx * insetEnd, z = cz + dz * insetEnd;
+            if (!joinedLo && mate.lo) post(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), height(insetEnd));
+            if (!joinedHi && mate.hi) post(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), height(insetEnd));
           }
           if (bridgeLanding(W, tx, tz, d) && Math.abs(section.to-0.5-LANDING)<1e-5) {
             const x = cx + dx * (0.5+LANDING), z = cz + dz * (0.5+LANDING);
@@ -1107,7 +1109,6 @@ export class Features {
       }
     }
     const masonry = texMat('stone', '#c7c6b6');
-    for (const c of layout.corbels) batch.box(preview ? draft : masonry,c.length,c.top-c.base,c.width,c.x,(c.top+c.base)/2,c.z);
     const ring = ['#b9b7a4', '#aaa997', '#c5c0ad'].map(c => texMat('slab', c));
     for (const arch of layout.arches) {
       batch.add(preview ? draft : masonry, stoneArchGeometry(arch));
@@ -1124,8 +1125,7 @@ export class Features {
         if (wetBottom > p.base) batch.add(mat, stonePierGeometry(p, p.base, wetBottom));
         if (wetTop > wetBottom) batch.add(preview ? draft : moss, stonePierGeometry(p, wetBottom, wetTop));
         if (p.top > wetTop) batch.add(preview ? draft : masonry, stonePierGeometry(p, wetTop, p.top));
-      } else if (p.junction) batch.add(preview ? draft : masonry, stonePierGeometry(p));
-      else batch.box(preview ? draft : masonry, alongX ? p.length : p.width, h, alongX ? p.width : p.length, p.x, (p.top + p.base) / 2, p.z);
+      } else batch.box(preview ? draft : masonry, alongX ? p.length : p.width, h, alongX ? p.width : p.length, p.x, (p.top + p.base) / 2, p.z);
       batch.box(preview ? draft : ring[1], alongX ? p.length + 0.06 : p.width + 0.06, cap, alongX ? p.width + 0.06 : p.length + 0.06, p.x, p.top - cap / 2, p.z);
       if (!preview && p.wet && p.water !== undefined && p.top > p.water) this.wetPosts.push({ x: p.x, z: p.z, outline: stonePierOutline(p, p.water) });
     }

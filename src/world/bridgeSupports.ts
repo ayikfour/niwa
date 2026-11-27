@@ -4,7 +4,6 @@ import { DEPTH, DIRS, HALF, type World } from './world';
 import { spanHasRoad } from './bridgeArch';
 import { pathClearance } from './pathClearance';
 import { timberBridgeArch, type TimberArch } from './timberBridgeArch';
-import { junctionPlatforms } from './bridgeJunctions';
 
 /**
  * Bridge substructure, laid out from the same deck heights the bridge mesh uses. Modelled on braced timber
@@ -36,7 +35,7 @@ export interface Leg { foot: Point; top: Point; plinthBase?: number; bands: numb
 export interface Pier { x: number; z: number; ax: number; az: number; length: number; width: number; base: number; top: number }
 /** Caps are given at the top of the cap stack; `halfWidth` past the deck's edges. Sills are single beams under
  * the planks of a low crossing on piles, given at their centre. */
-export interface Tower { legs: Leg[]; caps: Segment[]; sills: Segment[]; bolsters: Segment[]; braces: Segment[]; ties: Segment[]; pier?: Pier; junction?: boolean }
+export interface Tower { legs: Leg[]; caps: Segment[]; sills: Segment[]; bolsters: Segment[]; braces: Segment[]; ties: Segment[]; pier?: Pier }
 interface Abutment { x: number; z: number; deck: number; center: number; slopeLength: number; direction: number; width: number }
 
 /** The layers under the planks, top to bottom: stringers, then a two-layer cap beam on the posts. */
@@ -278,41 +277,6 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
   };
   const maxSpan = Math.max(1, TUNE.bridges.maxSpan);
 
-  for (const group of junctionPlatforms(W, profiles)) {
-    if (bridgeKind(W,...group.tiles[0].tile)!==BridgeKind.Wood) continue;
-    if (group.tiles.some(p=>W.isPath(...p.tile))) { problem ??= 'a lower road cannot pass through a wooden junction support; cross beneath a straight span'; continue; }
-    const count=Math.max(1,Math.ceil(Math.max(group.width,group.depth)/2.5)), majorX=group.width>=group.depth;
-    for(let i=0;i<count;i++) {
-      let x=group.x+(majorX?(i-(count-1)/2)*group.width/count:0), z=group.z+(!majorX?(i-(count-1)/2)*group.depth/count:0);
-      let width=majorX?group.width/count:group.width, depth=majorX?group.depth:group.depth/count;
-      if(!group.rectangular) {
-        const nearest=group.tiles.reduce((a,b)=>Math.hypot(a.tile[0]-HALF+0.5-x,a.tile[1]-HALF+0.5-z)<Math.hypot(b.tile[0]-HALF+0.5-x,b.tile[1]-HALF+0.5-z)?a:b);
-        x=nearest.tile[0]-HALF+0.5;z=nearest.tile[1]-HALF+0.5;width=depth=DECK_HALF*2;
-      }
-      const row=Math.max(0.25,depth/2-EDGE_INSET), line=Math.max(0.25,width/2-EDGE_INSET);
-      const built=buildTower(W,{x,z,ax:0,az:1,sx:1,sz:0,rows:[-row,row],lines:[-line,line],deckAt:()=>group.height,halfWidth:width/2,bolsters:true},pathAt,walkingGround);
-      if(!built) { problem ??= 'the junction needs clear ground beneath its shared timber frame'; continue; }
-      const tower=built.tower; tower.junction=true;
-      if(built.clear<2.8) tower.braces=[];
-      for(const leg of tower.legs) {
-        const drop=Math.min(0.4,(leg.top.y-leg.foot.y)*0.35), reach=Math.min(0.3,width/4,depth/4);
-        if(drop<0.10)continue;
-        for(const axis of ['x','z'] as const) {
-          const end={...leg.top,y:capTop(group.height)-0.04}; end[axis]+=Math.sign((axis==='x'?x:z)-leg.top[axis])*reach;
-          tower.braces.push([{...leg.top,y:leg.top.y-drop},end]);
-        }
-      }
-      if (i === 0) for(const p of group.tiles) DIRS.forEach(([dx,dz],d)=>{
-        if(!(deckCode(W,...p.tile)&linkBit(d)))return;
-        const other=offsetTile(p.tile,d), joined=group.ids.has(W.idx(...other));
-        if(joined && d%2) return;
-        const a={x:p.tile[0]-HALF+0.5,y:capTop(group.height)+STRINGER.height/2,z:p.tile[1]-HALF+0.5};
-        tower.bolsters.push([a,{x:a.x+dx*(joined?1:0.68),y:a.y,z:a.z+dz*(joined?1:0.68)}]);
-      });
-      towers.push(tower);
-    }
-  }
-
   for (const deck of profiles.values()) {
     if (bridgeKind(W, ...deck.tile) === BridgeKind.Stone) continue;
     const { tile: [tx, tz] } = deck, code = deckCode(W, tx, tz);
@@ -334,8 +298,15 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
         direction: d, width: lanes - 0.18 });
     });
 
-    // Shared junction frames above already carry these tiles.
-    if (nodes.has(W.idx(tx, tz))) continue;
+    // A bend or junction stands on a four-post tower under its level centre.
+    if (nodes.has(W.idx(tx, tz))) {
+      if (W.isPath(tx, tz)) { problem ??= 'a lower road cannot pass through a wooden junction support; cross beneath a straight span'; continue; }
+      const corner = DECK_HALF - EDGE_INSET;
+      const built = buildTower(W, { x: cx, z: cz, ax: 1, az: 0, sx: 0, sz: 1, rows: [-corner, corner], lines: [-corner, corner],
+        deckAt: () => deck.center, halfWidth: DECK_HALF, bolsters: true }, pathAt, walkingGround);
+      if (built) towers.push(built.tower);
+      continue;
+    }
 
     if (visited.has(deck)) continue;
     const along = code & linkBit(0) ? 0 : 2, across = along === 0 ? 2 : 0;

@@ -1,21 +1,30 @@
 import { BridgeKind } from './bridges';
 import { Editor } from './edit';
 import type { Objects } from './objects';
-import { HALF, Surface, type World } from './world';
+import { HALF, HN, K, Surface, type World } from './world';
 
 /** Development-only comparison (`?bridges`): real editing rules and a pond shared by wood and stone. */
 export function bridgeStudy(W: World, objects: Objects, wide = false, raised = false, underpass = false, offCenter = false, junction = false, mode = '') {
   objects.clear(); W.h.fill(0); W.hill.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass);
   W.bridge.fill(0); W.bridgeKind.fill(0); W.fence.fill(0); W.hint.fill(-1);
-  if (mode === 'staggered') {
+  if (mode === 'staggered' || mode === 'staggered-raised') {
+    const raisedMouth = mode === 'staggered-raised';
     const editor = new Editor(W, objects);
     for (const [row, kind] of [[21, BridgeKind.Stone], [26, BridgeKind.Wood]] as const) {
-      for (let lane = 0; lane < 2; lane++) for (let x = 21 + lane; x <= 26 + lane; x++) W.surf[W.idx(x, row + lane)] = Surface.Water;
+      for (let lane = 0; lane < 2; lane++) {
+        const finish = raisedMouth ? 27 : 27 + lane;
+        if (!raisedMouth) for (let x = 21 + lane; x < finish; x++) W.surf[W.idx(x, row + lane)] = Surface.Water;
+        else {
+          for (const x of [18+lane,19+lane,20+lane,27,28,29]) W.h[W.idx(x,row+lane)] = 4;
+          if(lane) for(let z=(row+lane)*K;z<=(row+lane+1)*K;z++)for(let x=(20+lane)*K;x<=(21+lane)*K;x++)W.hill[z*HN+x]=0.12;
+        }
+      }
       W.solveWater();
       for (let lane = 0; lane < 2; lane++) {
-        const route = Array.from({length: 8}, (_, i): [number, number] => [20 + lane + i, row + lane]);
+        const finish = raisedMouth ? 27 : 27 + lane;
+        const route = Array.from({length: finish - 20 - lane + 1}, (_, i): [number, number] => [20 + lane + i, row + lane]);
         if (!editor.bridge(route, false, kind)) throw new Error(editor.bridgeProblem ?? 'Staggered study failed');
-        for (const x of [18 + lane,19 + lane,20 + lane,27 + lane,28 + lane,29 + lane]) editor.path(x,row + lane,kind === BridgeKind.Stone);
+        for (const x of [18 + lane,19 + lane,20 + lane,finish,finish+1,finish+2]) editor.path(x,row + lane,kind === BridgeKind.Stone);
         W.updatePlateau();
       }
     }

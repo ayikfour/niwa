@@ -150,7 +150,7 @@ export class Editor {
       if (i < last) next |= linkBit(directionTo(tile, route[i + 1]));
       if (next !== code) links.set(W.idx(...tile), { links: next, kind: code ? bridgeKind(W, ...tile) : kind });
     });
-    if (kind === BridgeKind.Wood && !needsBridgeSupportValidation(W) && ![...links.values()].some(c=>!straightDeck(c.links)) && !route.slice(1, last).some(tile => nearPath(W, ...tile))) return links;
+    if (kind === BridgeKind.Wood && !needsBridgeSupportValidation(W) && !route.slice(1, last).some(tile => nearPath(W, ...tile))) return links;
     // Apply only to a scratch world: reject material conflicts and validate both support families.
     const draft = this.bridgeDraft ??= new World();
     draft.copyBridgeTerrain(W);

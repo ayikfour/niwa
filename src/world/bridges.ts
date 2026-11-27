@@ -250,7 +250,7 @@ export function deckSurface(world: World, decks: ReadonlyMap<number, DeckProfile
     const closed = (s: BridgeArmSection) => !(lateral === (d < 2 ? 3 : 1) ? s.lo : s.hi);
     const railed = closed(section);
     const post = sections.some(s => closed(s) && (Math.abs(along - s.from) <= POST_HALF || Math.abs(along - s.to) <= POST_HALF));
-    const rail = (railed || post) && Math.abs(Math.abs(across) - DECK_HALF) <= RAIL_BAND;
+    const rail = railed && Math.abs(Math.abs(across) - DECK_HALF) <= RAIL_BAND;
     const reach = bridgeLanding(world, tx, tz, d) ? 0.5 + LANDING : 0.5;
     const plank = along <= reach && Math.abs(across) <= (railed ? DECK_HALF : 0.5);
     const start = straight ? 0 : DECK_HALF;
@@ -470,6 +470,14 @@ export function bridgeProfiles(world: World) {
     for(const s of component) for(const k of [0,1]) {
       const u=k?along(s.tiles.at(-1)!)+1:along(s.tiles[0]), y=height(s.ends[k]);
       anchors.set(u,Math.max(anchors.get(u)??-Infinity,y));
+    }
+    // Carry each staggered landing into the neighbouring lane as a half-tile plateau.
+    // The approach grade belongs outside this shared entrance, not across its walking seam.
+    const bankFaces = new Map(anchors);
+    for (const s of component) for (const k of [0, 1]) {
+      const u = k ? along(s.tiles.at(-1)!) + 1 : along(s.tiles[0]), pad = u + (k ? 0.5 : -0.5);
+      if (bankFaces.has(pad) || !component.some(other => other !== s && along(other.tiles[0]) <= Math.min(u, pad) && along(other.tiles.at(-1)!) + 1 >= Math.max(u, pad))) continue;
+      anchors.set(pad, Math.max(anchors.get(pad) ?? -Infinity, bankFaces.get(u)!));
     }
     const points=[...anchors].sort((a,b)=>a[0]-b[0]);
     const sample=(u:number)=>{
