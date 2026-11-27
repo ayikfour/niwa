@@ -4,18 +4,22 @@
     <div>
       <label class="form-label" for="bridge-layout-mode">Layout</label>
       <select class="form-select" id="bridge-layout-mode">
-        <option value="regular">Equal bays</option>
-        <option value="portal" selected>One road portal</option>
+        <option value="regular" selected>Equal bays</option>
+        <option value="portal">One road portal</option>
         <option value="arch">Full-span arches</option>
         <option value="truss">Timber clear span</option>
       </select>
     </div>
     <div>
-      <label class="form-label" for="bridge-road-position">Path position <span id="bridge-road-value" class="tabular-nums">50%</span></label>
-      <input class="form-range" id="bridge-road-position" type="range" min="30" max="70" step="1" value="50">
+      <label class="form-label" for="bridge-road-position">Path position <span id="bridge-road-value" class="tabular-nums">63%</span></label>
+      <input class="form-range" id="bridge-road-position" type="range" min="30" max="70" step="1" value="63">
+    </div>
+    <div>
+      <label class="form-label" for="bridge-path-width">Path width <span id="bridge-width-value" class="tabular-nums">0.75 tiles</span></label>
+      <input class="form-range" id="bridge-path-width" type="range" min="0.5" max="3" step="0.25" value="0.75">
     </div>
   </div>
-  <p class="text-small text-muted">Fixed banks · schematic elevations · not to scale</p>
+  <p class="text-small text-muted">6-tile example · equal bays: stone ≤2 tiles, timber ≤3 · 0.2-tile side margins</p>
   <section id="bridge-stone-section">
     <h3>Stone</h3>
     <svg id="bridge-stone-view" role="img" aria-label="Stone support layout around a path"></svg>
@@ -37,6 +41,7 @@
   #bridge-layout-study .brace { stroke: color-mix(in srgb, var(--foreground) 60%, var(--background)); stroke-width: 1.5; fill: none; }
   #bridge-layout-study .ground { stroke: var(--border); stroke-width: 1; }
   #bridge-layout-study .road { fill: color-mix(in srgb, var(--viz-series-1) 13%, transparent); }
+  #bridge-layout-study .clearance { fill: color-mix(in srgb, var(--viz-series-1) 5%, transparent); }
   #bridge-layout-study .road-line { stroke: var(--viz-series-1); stroke-width: 1; stroke-dasharray: 4 4; }
   #bridge-layout-study text { fill: var(--foreground); font-family: inherit; font-size: inherit; }
   #bridge-layout-study .conflict { fill: color-mix(in srgb, var(--destructive) 45%, var(--background)); }
@@ -47,32 +52,45 @@
   const mode = root.querySelector('#bridge-layout-mode');
   const road = root.querySelector('#bridge-road-position');
   const value = root.querySelector('#bridge-road-value');
+  const pathWidth = root.querySelector('#bridge-path-width');
+  const widthValue = root.querySelector('#bridge-width-value');
   const detail = root.querySelector('#bridge-layout-detail');
   const stone = root.querySelector('#bridge-stone-view');
   const wood = root.querySelector('#bridge-wood-view');
   const stoneSection = root.querySelector('#bridge-stone-section');
   const equally = (a, b, count) => Array.from({length: count + 1}, (_, i) => a + (b - a) * i / count);
-  const layouts = (kind, p) => {
+  const crossing = 6, margin = .2;
+  const corridorHalf = () => (Number(pathWidth.value) / 2 + margin) / crossing;
+  const clear = (stations, p) => stations.every(x => Math.abs(x - p) + 1e-8 >= corridorHalf());
+  const layouts = (kind, p, timber) => {
     if (kind === 'arch' || kind === 'truss') return {stations: [0, 1], valid: true};
     if (kind === 'regular') {
-      for (let count = 3; count <= 6; count++) {
+      const first = Math.ceil(crossing / (timber ? 3 : 2));
+      const last = Math.floor(crossing / (Number(pathWidth.value) + 2 * margin) + 1e-8);
+      for (let count = first; count <= last; count++) {
         const stations = equally(0, 1, count);
-        if (stations.slice(1, -1).every(x => Math.abs(x - p) > .107)) return {stations, valid: true};
+        if (clear(stations, p)) return {stations, valid: true, bays: count};
       }
-      return {stations: equally(0, 1, 3), valid: false};
+      return {stations: equally(0, 1, first), valid: false};
     }
-    const a = p - .19, b = p + .19;
-    return {stations: [...equally(0, a, Math.max(1, Math.round(a / .25))), ...equally(b, 1, Math.max(1, Math.round((1 - b) / .25)))], valid: true, portal: [a, b]};
+    const half = Math.max(.19, corridorHalf());
+    let a = Math.max(0, p - half), b = Math.min(1, p + half);
+    if (a < .17) a = 0;
+    if (1 - b < .17) b = 1;
+    return {stations: [...(a ? equally(0, a, Math.max(1, Math.round(a / .25))) : [0]), ...(b < 1 ? equally(b, 1, Math.max(1, Math.round((1 - b) / .25))) : [1])], valid: true, portal: [a, b]};
   };
   function draw(svg, timber, layout) {
     const width = Math.max(280, root.clientWidth), left = 24, length = width - 48, p = Number(road.value) / 100;
     const x = u => left + u * length;
+    const shaftHalf = length * .1 / crossing, footHalf = length * .15 / crossing;
+    const postOffset = length * .09 / crossing, postWidth = length * .06 / crossing;
     svg.setAttribute('viewBox', `0 0 ${width} 166`);
     const rect = (a, y, w, h, cls) => `<rect x="${a}" y="${y}" width="${w}" height="${h}" class="${cls}"/>`;
     const line = (a, b, c, d, cls) => `<line x1="${a}" y1="${b}" x2="${c}" y2="${d}" class="${cls}"/>`;
     const path = (d, cls) => `<path d="${d}" class="${cls}"/>`;
-    let out = `<title>${timber ? 'Timber' : 'Stone'}: ${mode.options[mode.selectedIndex].text}</title><desc>Conceptual support placement with the path at ${road.value} percent of the distance between fixed banks. ${layout.valid ? 'Supports leave the indicated path corridor open.' : 'This equal-bay candidate conflicts with the path.'}</desc>`;
-    out += rect(x(p - .06), 38, length * .12, 96, 'road');
+    let out = `<title>${timber ? 'Timber' : 'Stone'}: ${mode.options[mode.selectedIndex].text}</title><desc>Conceptual support placement with a ${pathWidth.value}-tile path at ${road.value} percent of the six-tile crossing. ${layout.valid ? 'Supports leave the indicated path corridor open.' : 'No equal-bay candidate clears the full path width and its side margins.'}</desc>`;
+    out += rect(x(p - corridorHalf()), 38, length * corridorHalf() * 2, 96, 'clearance');
+    out += rect(x(p - Number(pathWidth.value) / crossing / 2), 38, length * Number(pathWidth.value) / crossing, 96, 'road');
     out += line(x(p), 40, x(p), 134, 'road-line');
     out += line(0, 134, width, 134, 'ground');
     out += rect(left - 14, 36, 22, 98, 'mass edge') + rect(x(1) - 8, 36, 22, 98, 'mass edge');
@@ -94,7 +112,7 @@
     } else {
       const stations = layout.stations;
       for (let i = 1; i < stations.length; i++) {
-        const a = stations[i - 1], b = stations[i], l = x(a) + 6, r = x(b) - 6, m = (l + r) / 2;
+        const a = stations[i - 1], b = stations[i], l = x(a) + shaftHalf, r = x(b) - shaftHalf, m = (l + r) / 2;
         if (!timber) {
           // A very short bank remainder reads as an abutment, not a pinched extra arch.
           out += b - a < .17 ? rect(l, 36, r - l, 98, 'mass edge') : path(`M${l} 36 H${r} V94 Q${m} 16 ${l} 94 Z`, 'mass edge');
@@ -105,15 +123,15 @@
         }
       }
       for (const u of stations.slice(1, -1)) {
-        const at = x(u), conflict = !layout.valid && Math.abs(u - p) <= .107;
-        if (!timber) out += rect(at - 6, 36, 12, 98, `${conflict ? 'conflict' : 'mass'} edge`) + rect(at - 9, 128, 18, 6, 'mass edge');
+        const at = x(u), conflict = !layout.valid && Math.abs(u - p) < corridorHalf();
+        if (!timber) out += rect(at - shaftHalf, 36, shaftHalf * 2, 98, `${conflict ? 'conflict' : 'mass'} edge`) + rect(at - footHalf, 128, footHalf * 2, 6, 'mass edge');
         else {
-          out += rect(at - 6, 36, 4, 98, `${conflict ? 'conflict' : 'member'} edge`);
-          out += rect(at + 2, 36, 4, 98, `${conflict ? 'conflict' : 'member'} edge`);
+          out += rect(at - postOffset - postWidth / 2, 36, postWidth, 98, `${conflict ? 'conflict' : 'member'} edge`);
+          out += rect(at + postOffset - postWidth / 2, 36, postWidth, 98, `${conflict ? 'conflict' : 'member'} edge`);
           for (const y of [43, 84]) {
-            out += line(at - 4, y, at + 4, y + 39, 'brace') + line(at + 4, y, at - 4, y + 39, 'brace');
+            out += line(at - postOffset, y, at + postOffset, y + 39, 'brace') + line(at + postOffset, y, at - postOffset, y + 39, 'brace');
           }
-          out += rect(at - 11, 34, 22, 5, 'member edge');
+          out += rect(at - footHalf, 34, footHalf * 2, 5, 'member edge');
         }
       }
     }
@@ -123,23 +141,28 @@
   }
   function render() {
     value.textContent = `${road.value}%`;
+    widthValue.textContent = `${Number(pathWidth.value)} ${Number(pathWidth.value) === 1 ? 'tile' : 'tiles'}`;
     stoneSection.hidden = mode.value === 'truss';
-    const layout = layouts(mode.value, Number(road.value) / 100);
-    draw(stone, false, layout); draw(wood, true, layout);
-    detail.textContent = mode.value === 'regular' ? (layout.valid ? 'One repeated rhythm across the full crossing.' : 'No equal-bay candidate clears this path position.') : mode.value === 'portal' ? 'One deliberate opening; each side keeps its own regular rhythm.' : mode.value === 'arch' ? 'Different arch construction for each material; bank restraint and headroom still matter.' : 'A separate timber form: a deeper beam or truss carries the clear opening.';
+    const p = Number(road.value) / 100, stoneLayout = layouts(mode.value, p, false), woodLayout = layouts(mode.value, p, true);
+    draw(stone, false, stoneLayout); draw(wood, true, woodLayout);
+    const result = (name, layout) => layout.valid ? `${name}: ${layout.bays} equal bays` : `${name}: no equal-bay fit`;
+    detail.textContent = mode.value === 'regular' ? `${result('Stone', stoneLayout)} · ${result('Timber', woodLayout)}` : mode.value === 'portal' ? 'The road opening grows with the path; short bank remainders join the abutments.' : mode.value === 'arch' ? 'Different arch construction for each material; bank restraint and headroom still matter.' : 'A separate timber form: a deeper beam or truss carries the clear opening.';
   }
   function save() {
-    window.openai?.setWidgetState?.({modelContent: {layout: mode.value, pathPosition: Number(road.value)}, privateContent: null})?.catch(() => {});
+    window.openai?.setWidgetState?.({modelContent: {layout: mode.value, pathPosition: Number(road.value), pathWidth: Number(pathWidth.value)}, privateContent: null})?.catch(() => {});
   }
   function restore(state) {
     const saved = state?.modelContent;
     if (saved && ['regular', 'portal', 'arch', 'truss'].includes(saved.layout)) mode.value = saved.layout;
     if (saved && Number.isFinite(saved.pathPosition)) road.value = Math.max(30, Math.min(70, saved.pathPosition));
+    if (saved && Number.isFinite(saved.pathWidth)) pathWidth.value = Math.max(.5, Math.min(3, Math.round(saved.pathWidth * 4) / 4));
     render();
   }
   mode.addEventListener('change', () => { render(); save(); });
   road.addEventListener('input', render);
   road.addEventListener('change', save);
+  pathWidth.addEventListener('input', render);
+  pathWidth.addEventListener('change', save);
   window.addEventListener('openai:set_globals', event => restore(event.detail?.globals?.widgetState));
   new ResizeObserver(render).observe(root);
   restore(window.openai?.widgetState);
