@@ -39,13 +39,31 @@ export function bankHeight(world: World, x: number, z: number) {
   return world.topY(x, z) + world.hillAt(x - HALF + 0.5, z - HALF + 0.5) + 0.06;
 }
 
-/** Parallel straight decks can share their inside edges and the full width of each landing. */
+/** Through lanes retain their shared side when one tile gains an extra branch. */
 export function parallelDeck(world: World, tile: BridgeTile, d: number) {
-  const code = deckCode(world, ...tile);
-  if (!straightDeck(code) || code & linkBit(d)) return false;
-  const other = offsetTile(tile, d);
-  if (code !== deckCode(world, ...other) || bridgeKind(world, ...tile) !== bridgeKind(world, ...other)) return false;
-  return DIRS.every((_, side) => bridgeLanding(world, ...tile, side) === bridgeLanding(world, ...other, side));
+  const code = deckCode(world, ...tile), other = offsetTile(tile, d), axis = d < 2 ? 2 : 0;
+  const through = linkBit(axis) | linkBit(axis ^ 1);
+  if ((code & through) !== through || (deckCode(world, ...other) & through) !== through || bridgeKind(world, ...tile) !== bridgeKind(world, ...other)) return false;
+  return [axis, axis ^ 1].every(side => bridgeLanding(world, ...tile, side) === bridgeLanding(world, ...other, side));
+}
+
+/** A junction occupies the full width of its through lanes, even on lanes without a branch bit. */
+export function bridgeJunctions(world: World) {
+  const nodes = new Set<number>();
+  world.bridge.forEach((code, i) => { if (code && !straightDeck(code)) nodes.add(i); });
+  if (!nodes.size) return nodes;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    world.bridge.forEach((code, i) => {
+      if (!code || nodes.has(i)) return;
+      const tile: BridgeTile = [i % N, Math.floor(i / N)], across = code & 3 ? 2 : 0;
+      if ([across, across ^ 1].some(d => parallelDeck(world, tile, d) && nodes.has(world.idx(...offsetTile(tile, d))))) {
+        nodes.add(i); changed = true;
+      }
+    });
+  }
+  return nodes;
 }
 
 /** Left and right extents of a deck at its bank, including joined lanes. */
@@ -124,9 +142,25 @@ export interface DeckProfile {
 export function joinedDeck(world: World, profiles: ReadonlyMap<number, DeckProfile>, deck: DeckProfile, d: number) {
   if (!parallelDeck(world, deck.tile, d)) return false;
   const neighbour = profiles.get(world.idx(...offsetTile(deck.tile, d)));
-  const code = deckCode(world, ...deck.tile);
+  const axis = d < 2 ? 2 : 0;
   return !!neighbour && Math.abs(deck.center - neighbour.center) < 0.035 &&
-    deck.faces.every((y, i) => !(code & linkBit(i)) || Math.abs(y - neighbour.faces[i]) < 0.035);
+    [axis, axis ^ 1].every(i => Math.abs(deck.faces[i] - neighbour.faces[i]) < 0.035);
+}
+
+/** Short junction arms can also share a side through their explicit cross-connection. */
+export function joinedArm(world: World, profiles: ReadonlyMap<number, DeckProfile>, deck: DeckProfile, arm: number, side: number) {
+  if (joinedDeck(world, profiles, deck, side)) return true;
+  const code = deckCode(world, ...deck.tile), tile = offsetTile(deck.tile, side), other = deckCode(world, ...tile), neighbour = profiles.get(world.idx(...tile));
+  return !!neighbour && bridgeKind(world, ...deck.tile) === bridgeKind(world, ...tile) &&
+    !!(code & linkBit(arm)) && (!!(other & linkBit(arm)) || joinedDeck(world, profiles, neighbour, arm)) &&
+    !!(code & linkBit(side)) && !!(other & linkBit(side ^ 1)) &&
+    Math.abs(deck.faces[side] - neighbour.faces[side ^ 1]) < 0.035 &&
+    Math.abs(deck.faces[arm] - (other & linkBit(arm) ? neighbour.faces[arm] : neighbour.faces[side ^ 1])) < 0.035;
+}
+
+/** The level junction platform extends to the edge of a joined through lane. */
+export function junctionBounds(world: World, profiles: ReadonlyMap<number, DeckProfile>, deck: DeckProfile) {
+  return DIRS.map((_, d) => joinedDeck(world, profiles, deck, d) ? 0.5 : DECK_HALF);
 }
 
 // The railing as `Features.buildBridges` draws it, above the planks: two bars, and posts with caps.
@@ -160,11 +194,12 @@ export function deckSurface(world: World, decks: ReadonlyMap<number, DeckProfile
     // Railings close the unlinked sides of the level centre. Only they stand past the planks.
     let rail = false, post = false;
     DIRS.forEach(([dx, dz], d) => {
-      if (code & linkBit(d) || Math.abs(a * dx + b * dz - DECK_HALF) > RAIL_BAND) return;
+      if (code & linkBit(d) || joinedDeck(world, decks, deck, d) || Math.abs(a * dx + b * dz - DECK_HALF) > RAIL_BAND) return;
       rail = true;
       post ||= nearPost(a * dz + b * dx, CORNER_POSTS);
     });
-    const plank = Math.abs(a) <= DECK_HALF && Math.abs(b) <= DECK_HALF;
+    const bounds = junctionBounds(world, decks, deck);
+    const plank = a >= -bounds[1] && a <= bounds[0] && b >= -bounds[3] && b <= bounds[2];
     if (rail || plank) return { y: deck.center, plank, rail, post };
   }
   for (let d = 0; d < DIRS.length; d++) {
@@ -172,12 +207,12 @@ export function deckSurface(world: World, decks: ReadonlyMap<number, DeckProfile
     const [dx, dz] = DIRS[d], along = a * dx + b * dz;
     // The world axis across this arm, and the neighbouring lane on the side the point is on.
     const across = d < 2 ? b : a, lateral = d < 2 ? (b > 0 ? 2 : 3) : (a > 0 ? 0 : 1);
-    const railed = !(straight && joinedDeck(world, decks, deck, lateral));
+    const railed = !joinedArm(world, decks, deck, d, lateral);
     const rail = railed && Math.abs(Math.abs(across) - DECK_HALF) <= RAIL_BAND;
     const reach = bridgeLanding(world, tx, tz, d) ? 0.5 + LANDING : 0.5;
     const plank = along <= reach && Math.abs(across) <= (railed ? DECK_HALF : 0.5);
-    if (along < 0 || !(plank || (rail && along <= reach + POST_HALF && Math.abs(across) <= edge))) continue;
     const start = straight ? 0 : DECK_HALF;
+    if (along < start || !(plank || (rail && along <= reach + POST_HALF && Math.abs(across) <= edge))) continue;
     const t = Math.max(0, Math.min(1, (along - start) / (0.5 - start)));
     return { y: deck.center + (deck.faces[d] - deck.center) * t, plank, rail, post: rail && nearPost(along, straight ? STRAIGHT_POSTS : CORNER_POSTS) };
   }
@@ -246,6 +281,7 @@ export const archRise = (length: number) => Math.max(0, TUNE.bridges.arch) * Mat
 /** Compute one shared elevation for each deck seam, with bank faces held at their landing heights. */
 export function bridgeProfiles(world: World) {
   const decks = new Map<number, DeckProfile>();
+  const nodes = bridgeJunctions(world);
   const fixedFaces = new Map<number, (number | undefined)[]>();
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     if (!deckCode(world, x, z)) continue;
@@ -286,14 +322,14 @@ export function bridgeProfiles(world: World) {
   };
   for (const [index, deck] of decks) {
     const code = world.bridge[index];
-    if (straightDeck(code)) {
+    if (!nodes.has(index)) {
       const d = code & 3 ? 0 : 2;
       const before = neighbour(deck, d ^ 1);
-      if (before && straightDeck(deckCode(world, ...before.tile))) continue;
+      if (before && !nodes.has(world.idx(...before.tile))) continue;
       const tiles = [deck];
       for (;;) {
         const after = neighbour(tiles.at(-1)!, d);
-        if (!after || !straightDeck(deckCode(world, ...after.tile))) break;
+        if (!after || nodes.has(world.idx(...after.tile))) break;
         tiles.push(after);
       }
       addSpan({ tiles, direction: d, ends: [anchor(deck, d ^ 1), anchor(tiles.at(-1)!, d)] });
@@ -302,21 +338,56 @@ export function bridgeProfiles(world: World) {
         if (!(code & linkBit(d))) return;
         const other = neighbour(deck, d), bank = fixedFaces.get(index)![d];
         if (bank !== undefined) addSpan({ tiles: [], direction: d, ends: [{ deck }, { bank }] });
-        if (other && !(d & 1) && !straightDeck(deckCode(world, ...other.tile))) {
+        if (other && !(d & 1) && nodes.has(world.idx(...other.tile))) {
           addSpan({ tiles: [], direction: d, ends: [{ deck }, { deck: other }] });
         }
       });
     }
   }
 
+  // Matched lanes share the same end platform. A branch must not pull just one lane
+  // up while its parallel neighbour keeps the old grade and grows an interior rail.
+  const parent = new Map([...nodes].map(i => [i, i]));
+  const root = (i: number): number => { const p = parent.get(i)!; if (p === i) return i; const r = root(p); parent.set(i, r); return r; };
+  const unite = (a: DeckProfile, b: DeckProfile) => {
+    if (bridgeKind(world, ...a.tile) === bridgeKind(world, ...b.tile)) parent.set(root(world.idx(...b.tile)), root(world.idx(...a.tile)));
+  };
+  for (const id of nodes) {
+    const deck = decks.get(id)!;
+    for (const d of [0, 2]) {
+      const tile = offsetTile(deck.tile, d), other = world.idx(...tile);
+      if (nodes.has(other) && parallelDeck(world, deck.tile, d)) unite(deck, decks.get(other)!);
+    }
+  }
+  const spanAt = new Map<number, Span>();
+  for (const span of spans) for (const deck of span.tiles) spanAt.set(world.idx(...deck.tile), span);
+  for (const span of spans) {
+    if (!span.tiles.length) continue;
+    const across = span.direction === 0 ? 2 : 0, other = spanAt.get(world.idx(...offsetTile(span.tiles[0].tile, across)));
+    if (!other || other === span || other.direction !== span.direction || other.tiles.length !== span.tiles.length ||
+        !span.tiles.every((p, i) => { const q = offsetTile(p.tile, across); return q[0] === other.tiles[i].tile[0] && q[1] === other.tiles[i].tile[1] && bridgeKind(world, ...p.tile) === bridgeKind(world, ...q); }) ||
+        !span.ends.every((e, i) => !!e.deck === !!other.ends[i].deck && !!e.landing === !!other.ends[i].landing)) continue;
+    span.ends.forEach((e, i) => { if (e.deck && other.ends[i].deck) unite(e.deck, other.ends[i].deck!); });
+  }
+  const groups = new Map<number, { decks: DeckProfile[]; links: { other: End; length: number }[] }>();
+  for (const [id, node] of junctions) {
+    const r = root(id), group = groups.get(r) ?? { decks: [], links: [] };
+    group.decks.push(node.deck);
+    group.links.push(...node.links.filter(l => !l.other.deck || root(world.idx(...l.other.deck.tile)) !== r));
+    groups.set(r, group);
+  }
+  for (const group of groups.values()) {
+    const average = group.decks.reduce((n, d) => n + d.center, 0) / group.decks.length;
+    for (const deck of group.decks) deck.center = average;
+  }
   const height = (end: End) => end.deck?.center ?? end.bank!;
   for (let pass = 0; pass < N * 2; pass++) {
     let change = 0;
-    for (const { deck, links } of junctions.values()) {
+    for (const { decks, links } of groups.values()) {
       const weight = links.reduce((sum, link) => sum + 1 / link.length, 0);
+      if (!weight) continue;
       const next = links.reduce((sum, link) => sum + height(link.other) / link.length, 0) / weight;
-      change = Math.max(change, Math.abs(deck.center - next));
-      deck.center = next;
+      for (const deck of decks) { change = Math.max(change, Math.abs(deck.center - next)); deck.center = next; }
     }
     if (change < 0.0001) break;
   }

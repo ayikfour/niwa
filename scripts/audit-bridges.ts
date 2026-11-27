@@ -11,7 +11,7 @@ const { World, Surface, N, HALF: WORLD_HALF, DIRS } = await import('../src/world
 const { Editor } = await import('../src/world/edit');
 const { Objects } = await import('../src/world/objects');
 const { SEASONS } = await import('../src/world/seasons');
-const { BridgeKind, DECK, LANDING, bankMouths, bridgeProfiles, joinedDeck, pickDeck, bridgeUnderpass } = await import('../src/world/bridges');
+const { BridgeKind, DECK, LANDING, bankMouths, bridgeProfiles, joinedDeck, straightDeck, deckSurface, pickDeck, bridgeUnderpass } = await import('../src/world/bridges');
 const { stoneBridgeLayout, pickStoneDeck, STONE_MAX_GRADE } = await import('../src/world/stoneBridge');
 const { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, stoneParapetGeometry, stoneCopingGeometry, ARCH_STONES } = await import('../src/world/stoneBridgeMesh');
 const { Features } = await import('../src/world/features');
@@ -34,6 +34,60 @@ function fixture(length: number, axis = 0, lanes = 1) {
   W.solveWater();
   return { W, O, E, tile, route: (j = 0) => Array.from({ length: length + 2 }, (_, i) => tile(i, j)) };
 }
+// Joining a wide branch must preserve the original wide deck and remove all interior rail/cap pieces.
+let junctionLayouts = 0;
+for (const shape of ['T', 'L']) for (const uneven of [false, true]) for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (let rotation = 0; rotation < 4; rotation++) for (const branchWidth of [1, 2]) {
+  const W = new World(), O = new Objects(W, SEASONS.spring), E = new Editor(W, O);
+  const tile = (u: number, v: number): Tile => {
+    for (let turn = 0; turn < rotation; turn++) [u, v] = [-v, u];
+    return [18 + u, 18 + v];
+  };
+  for (const u of [-1, 0, 9, 10]) for (let v = -2; v <= 9; v++) W.h[W.idx(...tile(u, v))] = 4;
+  for (const v of [8, 9]) for (let u = 3; u <= 6; u++) W.h[W.idx(...tile(u, v))] = 4;
+  if (uneven) for (const u of shape === 'T' ? [9, 10] : [-1, 0]) for (let v = -2; v <= 9; v++) W.h[W.idx(...tile(u, v))] = 3;
+  W.solveWater();
+  if (shape === 'T') for (const lane of rotation % 2 ? [1, 0] : [0, 1]) {
+    assert(E.bridge(E.bridgeRoute([tile(0, lane), tile(9, lane)]), false, kind), E.bridgeProblem ?? 'wide main fixture'); W.updatePlateau();
+  }
+  const before = W.snapshot();
+  for (let lane = 0; lane < branchWidth; lane++) {
+    const route = E.bridgeRoute(shape === 'T' ? [tile(4 + lane, 1), tile(4 + lane, 8)] : [tile(0, lane), tile(4 + lane, lane), tile(4 + lane, 8)]);
+    const original = W.snapshot(), plan = E.bridgePlan(route, false, undefined, kind);
+    assert(plan && World.same(original, W.snapshot()), 'junction preview changes terrain or refuses the branch');
+    assert(E.bridge(rotation % 2 ? route.reverse() : route, false, kind), E.bridgeProblem ?? 'junction refused'); W.updatePlateau();
+  }
+  W.resettle(); W.updatePlateau();
+  const profiles = bridgeProfiles(W), layout = stoneBridgeLayout(W, profiles);
+  assert(!layout.problem, layout.problem ?? 'wide junction support invalid');
+  if (shape === 'T' || branchWidth === 2) for (let u = 1; u <= (shape === 'T' ? 8 : 3); u++) {
+    const a = profiles.get(W.idx(...tile(u, 0)))!, side = DIRS.findIndex(([dx, dz]) => tile(u, 0)[0] + dx === tile(u, 1)[0] && tile(u, 0)[1] + dz === tile(u, 1)[1]);
+    assert(joinedDeck(W, profiles, a, side), `main lane separates at ${shape} junction ${kind}/${rotation}/${branchWidth}/${u}/${uneven}`);
+  }
+  // The core of the expected tile union must be walkable, including four-tile meeting points.
+  // Stay off the deliberately bevelled structural joints when ray-testing the top plane.
+  for (let u = 3.045; u < 6; u += 0.125) for (let v = 0.045; v < 3; v += 0.125) {
+    const p = tile(u, v), x = p[0] - WORLD_HALF + 0.5, z = p[1] - WORLD_HALF + 0.5;
+    if (![[-1,-1],[-1,1],[1,-1],[1,1],[0,0]].every(([a,b]) => W.bridge[W.idx(...W.tileAt(x+a*0.24,z+b*0.24))])) continue;
+    const deck = profiles.get(W.idx(...W.tileAt(x,z)))!;
+    if (kind === BridgeKind.Stone) {
+      const hit = pickStoneDeck(W, layout, x, deck.center + 2, z, 0, -1, 0);
+      const code = W.bridge[W.idx(...deck.tile)], axis = code & 3 ? 0 : 2, [ax, az] = DIRS[axis];
+      const along = (x - deck.tile[0] + WORLD_HALF - 0.5) * ax + (z - deck.tile[1] + WORLD_HALF - 0.5) * az;
+      const expected = straightDeck(code) ? deck.center + 2 * along * (along >= 0 ? deck.faces[axis] - deck.center : deck.center - deck.faces[axis ^ 1]) : deck.center;
+      assert(hit && Math.abs(hit.y - expected - 0.035) < 0.025, `${shape} junction has an interior wall, cap or deck gap ${rotation}/${branchWidth}/${u.toFixed(3)}/${v.toFixed(3)}: ${hit?.y}, deck ${expected}`);
+    } else {
+      const surface = deckSurface(W, profiles, deck, x, z);
+      assert(surface?.plank && !surface.rail, `wood ${shape} junction has an interior rail or deck gap ${rotation}/${branchWidth}/${u}/${v}/${uneven}`);
+    }
+  }
+  const after = W.snapshot(), h = new History(O, W, () => {});
+  h.record({ add: [], remove: [], world: { before, after } }); h.undo();
+  assert(World.same(before, W.snapshot()), 'wide junction undo loses original lanes'); h.redo();
+  assert(World.same(after, W.snapshot()), 'wide junction redo changes links');
+  junctionLayouts++;
+}
+console.log(`${junctionLayouts} L/T junctions · both materials, all rotations, one/two-tile branches, unequal banks and interior walkability.`);
+if (process.argv.includes('--junctions')) process.exit(0);
 // Water can be erased on every underlying tile, including the pillar tiles, without deleting decks.
 for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1]) for (const raised of [false, true]) {
   const { W, O, E, route, tile } = fixture(6, axis);

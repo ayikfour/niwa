@@ -11,13 +11,12 @@ Implemented per straight span between banks, bends or junctions, including merge
 
 ## Remaining improvements — 28 November 2026
 
-Proposed priorities after full-span underpasses, water erasure beneath support tiles, and smaller stone paving:
+Proposed priorities after full-span underpasses, water erasure beneath support tiles, smaller stone paving, and repaired L/T deck joins:
 
 1. **Explain blocked placement visually.** Highlight the exact arch section or footing that fails, and show the missing headroom on the preview. Current feedback gives a reason but highlights the route as a whole.
-2. **Keep timber pillars coherent on uneven ground.** Without a lower road, the existing planner still chooses and adjusts each bent/tower independently. Choose a common frame family per straight span while allowing individual footing depths.
-3. **Support lower paths at bends and junctions.** These currently retain solid central supports. A new complete support arrangement is needed before allowing a path through them.
+2. **Support lower paths at bends and junctions.** These currently retain solid central supports. A new complete support arrangement is needed before allowing a path through them.
 
-These are backlog proposals, not changes to the selected road/no-road rule.
+These are backlog proposals, not changes to the selected road/no-road rule. The existing timber pillars on uneven ground were accepted on 28 November; changing their form is no longer on the backlog. Deck/railing joins at existing bends and junctions now preserve the full width, share a common junction height across matched lanes, and remove interior railing/coping fragments. Adding lower-road clearance beneath their solid supports remains separate future work.
 
 ## Why the earlier screenshots happened
 

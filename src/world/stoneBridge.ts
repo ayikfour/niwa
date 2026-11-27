@@ -1,5 +1,5 @@
 import { hash3 } from '../render/shared';
-import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE_ARCH_RING, bridgeKind, bridgeLanding, deckBottom, deckCode, deckTop, joinedDeck, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE_ARCH_RING, bridgeKind, bridgeJunctions, bridgeLanding, deckBottom, deckCode, deckTop, joinedArm, joinedDeck, junctionBounds, linkBit, offsetTile, type BridgeTile, type DeckProfile } from './bridges';
 import { stoneBridgeDetails, pickStoneBlock, type StoneDetails } from './stoneBridgeDetails';
 import { DIRS, HALF, type World } from './world';
 import { pathClearance } from './pathClearance';
@@ -11,7 +11,7 @@ const JOINT = 0.024, PIER_HALF = 0.18;
 export interface StoneSlab {
   x: number; z: number; direction: number; length: number; width: number;
   /** Walking height at the centre and change from the negative to positive local end. */
-  top: number; rise: number; seed: number; tiles: BridgeTile[]; landing: boolean;
+  top: number; rise: number; seed: number; tiles: BridgeTile[]; landing: boolean; square?: boolean;
 }
 export interface StonePier { x: number; z: number; direction: number; length: number; width: number; base: number; top: number; wet: boolean; footing: number }
 export interface StoneArch {
@@ -26,15 +26,17 @@ type PathAt = (x: number, z: number, radius: number) => boolean;
 /** Shared layout: complete masonry bearings, or one full-span arch above a lower road. */
 export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckProfile>, pathAt: PathAt = pathClearance(W)): StoneLayout {
   const slabs: StoneSlab[] = [], piers: StonePier[] = [], abutments: StonePier[] = [], arches: StoneArch[] = [], visited = new Set<number>();
+  const nodes = bridgeJunctions(W);
   let problem: string | null = null;
   const fail = (why: string) => { problem ??= why; };
   const isStone = (tile: BridgeTile) => !!deckCode(W, ...tile) && bridgeKind(W, ...tile) === BridgeKind.Stone;
-  const add = (x: number, z: number, direction: number, length: number, width: number, a: number, b: number, tiles: BridgeTile[], landing = false) => {
+  const inRun = (tile: BridgeTile, code: number) => isStone(tile) && !nodes.has(W.idx(...tile)) && deckCode(W, ...tile) === code;
+  const add = (x: number, z: number, direction: number, length: number, width: number, a: number, b: number, tiles: BridgeTile[], landing = false, continuous = false) => {
     if (length <= 0) return;
     const seed = hash3(tiles[0][0], tiles[0][1], Math.round((x + z) * 32), 1701);
-    // Ends on a bank stay on the exact ground sample. Only structural joints get a gap.
-    const gap = landing ? 0 : JOINT;
-    slabs.push({ x, z, direction, length: length - gap, width, top: deckTop((a + b) / 2), rise: (b - a) * (length - gap) / length, seed, tiles, landing });
+    // Bank ends and short junction connectors stay continuous. Only structural joints get a gap.
+    const gap = landing || continuous || length < 0.2 ? 0 : JOINT;
+    slabs.push({ x, z, direction, length: length - gap, width, top: deckTop((a + b) / 2), rise: (b - a) * (length - gap) / length, seed, tiles, landing, square: continuous || length < 0.2 });
     if (Math.abs(b - a) / length > STONE_MAX_GRADE + 1e-5) fail('stone slabs need gentler banks; lower the high bank or lengthen the crossing');
   };
   // A probe has no side effects: failed candidates never poison a later valid support layout.
@@ -91,14 +93,16 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     if (!isStone(deck.tile)) continue;
     const { tile, center, faces } = deck, [tx, tz] = tile, code = deckCode(W, tx, tz);
     const cx = tx - HALF + 0.5, cz = tz - HALF + 0.5;
-    if (!straightDeck(code)) {
-      add(cx, cz, 0, DECK_HALF * 2, DECK_HALF * 2, center, center, [tile]);
+    if (nodes.has(index)) {
+      const bounds = junctionBounds(W, profiles, deck), px = cx + (bounds[0] - bounds[1]) / 2, pz = cz + (bounds[2] - bounds[3]) / 2;
+      if (!visited.has(index)) add(px, pz, 0, bounds[0] + bounds[1], bounds[2] + bounds[3], center, center, [tile], false, true);
       const meetsBank = DIRS.some((_, d) => bridgeLanding(W, tx, tz, d));
       pier(cx, cz, 0, DECK_HALF * 2 + 0.12, center, DECK_HALF * 2, false, meetsBank);
       DIRS.forEach(([dx, dz], d) => {
         if (!(code & linkBit(d))) return;
-        const length = 0.5 - DECK_HALF, sign = dx + dz;
-        add(cx + dx * (0.5 + DECK_HALF) / 2, cz + dz * (0.5 + DECK_HALF) / 2, d & ~1, length, DECK_HALF * 2,
+        const length = 0.5 - DECK_HALF, sign = dx + dz, across = d < 2 ? 2 : 0;
+        const lo = joinedArm(W, profiles, deck, d, across ^ 1) ? 0.5 : DECK_HALF, hi = joinedArm(W, profiles, deck, d, across) ? 0.5 : DECK_HALF;
+        add(cx + dx * (0.5 + DECK_HALF) / 2 + dz * sign * (hi - lo) / 2, cz + dz * (0.5 + DECK_HALF) / 2 + dx * sign * (hi - lo) / 2, d & ~1, length, hi + lo,
           sign > 0 ? center : faces[d], sign > 0 ? faces[d] : center, [tile]);
         if (bridgeLanding(W, tx, tz, d)) addLanding(cx + dx * 0.5, cz + dz * 0.5, d, DECK_HALF * 2, faces[d], [tile]);
       });
@@ -107,10 +111,10 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     if (visited.has(index)) continue;
     const d = code & 3 ? 0 : 2, across = d === 0 ? 2 : 0;
     const before = offsetTile(tile, d ^ 1);
-    if (isStone(before) && deckCode(W, ...before) === code) continue;
+    if (inRun(before, code)) continue;
     const run: DeckProfile[] = [];
     let next: DeckProfile | undefined = deck;
-    while (next && isStone(next.tile) && deckCode(W, ...next.tile) === code) {
+    while (next && inRun(next.tile, code)) {
       run.push(next); visited.add(W.idx(...next.tile));
       next = profiles.get(W.idx(...offsetTile(next.tile, d)));
     }
@@ -118,8 +122,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     const lanes: DeckProfile[][] = [run];
     while (lanes.at(-1)!.every(p => joinedDeck(W, profiles, p, across))) {
       const lane = lanes.at(-1)!.map(p => profiles.get(W.idx(...offsetTile(p.tile, across)))!);
-      if (isStone(offsetTile(lane[0].tile, d ^ 1)) && deckCode(W, ...offsetTile(lane[0].tile, d ^ 1)) === code ||
-          isStone(offsetTile(lane.at(-1)!.tile, d)) && deckCode(W, ...offsetTile(lane.at(-1)!.tile, d)) === code) break;
+      if (inRun(offsetTile(lane[0].tile, d ^ 1), code) || inRun(offsetTile(lane.at(-1)!.tile, d), code)) break;
       lanes.push(lane); lane.forEach(p => visited.add(W.idx(...p.tile)));
     }
     const [dx, dz] = DIRS[d], [sx, sz] = DIRS[across], L = run.length;
@@ -227,6 +230,22 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
     });
   }
 
+  // Partial parallel runs need the same continuous walking surface as complete merged spans.
+  // Their structural slabs remain separate, so fill only the uncovered strip at their shared edge.
+  const covers = (x: number, z: number) => slabs.some(s => {
+    const [ax, az] = DIRS[s.direction], u = (x - s.x) * ax + (z - s.z) * az, v = (x - s.x) * az + (z - s.z) * ax;
+    return Math.abs(u) <= s.length / 2 + 1e-5 && Math.abs(v) <= s.width / 2 + 1e-5;
+  });
+  for (const deck of profiles.values()) if (isStone(deck.tile)) for (const side of [0, 2]) {
+    if (!joinedDeck(W, profiles, deck, side)) continue;
+    const other = profiles.get(W.idx(...offsetTile(deck.tile, side)))!, [sx, sz] = DIRS[side], axis = side < 2 ? 2 : 0, [ax, az] = DIRS[axis];
+    const x = deck.tile[0] - HALF + 0.5 + sx * 0.5, z = deck.tile[1] - HALF + 0.5 + sz * 0.5;
+    if ([-0.47, 0, 0.47].every(u => [-0.035, 0.035].every(v => covers(x + ax * u + sx * v, z + az * u + sz * v)))) continue;
+    const center = (deck.center + other.center) / 2, rise = ((deck.faces[axis] - deck.faces[axis ^ 1]) + (other.faces[axis] - other.faces[axis ^ 1])) / 2;
+    // Overlap the bevelled slab corners as well as the 0.12-tile lane gap.
+    add(x, z, axis, 1, 0.28, center - rise / 2, center + rise / 2, [deck.tile, other.tile], false, true);
+  }
+
   // Test the actual arch profile over the walking ribbon, including curved path edges.
   const headroom = (x: number, z: number, underside: number) => {
     if (!pathAt(x, z, 0)) return;
@@ -265,7 +284,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
 /** The eight-sided footprint keeps shared ends square and chips only the outside corners. */
 export function slabRing(slab: StoneSlab, inset = 0): [number, number][] {
   const l = slab.length / 2 - inset, w = slab.width / 2 - inset;
-  if (slab.landing) return [[-l, -w], [l, -w], [l, w], [-l, w]];
+  if (slab.landing || slab.square) return [[-l, -w], [l, -w], [l, w], [-l, w]];
   const c = Math.min(l * 0.3, 0.035 + slab.seed * 0.02);
   return [[-l + c, -w], [l - c, -w], [l, -w + c], [l, w - c], [l - c, w], [-l + c, w], [-l, w - c], [-l, -w + c]];
 }

@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { hash3, PPU, toonMat } from '../render/shared';
 import { boxGeo, colMat, texMat } from '../render/textures';
 import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APRON, bankMouths, bridgeLanding, bridgeLandingState, bridgeProfiles,
-  deckCode, joinedDeck, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
+  deckCode, joinedArm, joinedDeck, junctionBounds, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { CAP, STRINGER, bridgeSupports, type Pier, type Point } from './bridgeSupports';
 import { timberArchGeometry } from './timberBridgeArch';
 import { stoneBridgeLayout, type StoneLayout } from './stoneBridge';
@@ -1002,16 +1002,18 @@ export class Features {
       const joined = (d: number) => joinedDeck(W, profiles, profile, d);
       if (!straight) {
         // The middle of every bend or junction is a single level deck.
-        planks(cx, cz, true, DECK_HALF * 2, DECK_HALF * 2, center, 0);
+        const bounds = junctionBounds(W, profiles, profile);
+        planks(cx + (bounds[0] - bounds[1]) / 2, cz + (bounds[2] - bounds[3]) / 2, true, bounds[0] + bounds[1], bounds[2] + bounds[3], center, 0);
         DIRS.forEach(([dx, dz], d) => {
-          if (code & linkBit(d)) return;
-          railing(cx + dx * DECK_HALF, cz + dz * DECK_HALF, dz !== 0, DECK_HALF * 2, center);
+          if (code & linkBit(d) || joined(d)) return;
+          const across = d < 2 ? 2 : 0, lo = bounds[across ^ 1], hi = bounds[across], mid = (hi - lo) / 2;
+          railing(cx + dx * DECK_HALF + Math.abs(dz) * mid, cz + dz * DECK_HALF + Math.abs(dx) * mid, dz !== 0, lo + hi, center);
         });
       }
       DIRS.forEach(([dx, dz], d) => {
         if (!(code & linkBit(d))) return;
         const alongX = dx !== 0, sign = dx + dz, crossDir = alongX ? 2 : 0;
-        const joinedLo = straight && joined(crossDir + 1), joinedHi = straight && joined(crossDir);
+        const joinedLo = joinedArm(W, profiles, profile, d, crossDir + 1), joinedHi = joinedArm(W, profiles, profile, d, crossDir);
         const lo = joinedLo ? -0.5 : -DECK_HALF, hi = joinedHi ? 0.5 : DECK_HALF;
         const across = (lo + hi) / 2, width = hi - lo;
         const start = straight ? 0 : DECK_HALF, end = 0.5, face = faces[d];

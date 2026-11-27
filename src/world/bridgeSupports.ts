@@ -1,5 +1,5 @@
 import { TUNE } from '../tune';
-import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, bridgeLanding, deckCode, joinedDeck, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
+import { BridgeKind, bridgeKind, bridgeJunctions, DECK_HALF, DECK_THICKNESS, LANDING, bridgeLanding, deckCode, joinedDeck, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { DEPTH, DIRS, HALF, type World } from './world';
 import { spanHasRoad } from './bridgeArch';
 import { pathClearance } from './pathClearance';
@@ -268,6 +268,7 @@ function buildPiles(W: World, f: Frame, pathAt: PathClearance): Built | undefine
 /** Decoration derived from the same deck heights used by the bridge mesh. */
 export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfile>, pathAt: PathClearance = pathClearance(W)) {
   const towers: Tower[] = [], stringers: Segment[] = [], abutments: Abutment[] = [], visited = new Set<DeckProfile>();
+  const nodes = bridgeJunctions(W), inRun = (tile: [number, number], code: number) => bridgeKind(W, ...tile) === BridgeKind.Wood && !nodes.has(W.idx(...tile)) && deckCode(W, ...tile) === code;
   const arches: TimberArch[] = [], roadAt = pathClearance(W);
   let problem: string | null = null;
   const walkingGround = (x: number, z: number) => {
@@ -298,7 +299,7 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
     });
 
     // A bend or junction stands on a four-post tower under its level centre.
-    if (!straightDeck(code)) {
+    if (nodes.has(W.idx(tx, tz))) {
       if (W.isPath(tx, tz)) { problem ??= 'a lower road cannot pass through a wooden junction support; cross beneath a straight span'; continue; }
       const corner = DECK_HALF - EDGE_INSET;
       const built = buildTower(W, { x: cx, z: cz, ax: 1, az: 0, sx: 0, sz: 1, rows: [-corner, corner], lines: [-corner, corner],
@@ -309,10 +310,10 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
 
     if (visited.has(deck)) continue;
     const along = code & linkBit(0) ? 0 : 2, across = along === 0 ? 2 : 0;
-    if (bridgeKind(W, ...offsetTile(deck.tile, along ^ 1)) === BridgeKind.Wood && deckCode(W, ...offsetTile(deck.tile, along ^ 1)) === code) continue;
+    if (inRun(offsetTile(deck.tile, along ^ 1), code)) continue;
     const run: DeckProfile[] = [];
     let next: DeckProfile | undefined = deck;
-    while (next && bridgeKind(W, ...next.tile) === BridgeKind.Wood && deckCode(W, ...next.tile) === code) {
+    while (next && inRun(next.tile, code)) {
       run.push(next);
       const tile = offsetTile(next.tile, along);
       next = W.inBounds(...tile) ? profiles.get(W.idx(...tile)) : undefined;
@@ -322,8 +323,7 @@ export function bridgeSupports(W: World, profiles: ReadonlyMap<number, DeckProfi
     let lanes = 1, lastLane = run;
     while (lastLane.every(profile => joinedDeck(W, profiles, profile, across))) {
       const adjacent = lastLane.map(profile => profiles.get(W.idx(...offsetTile(profile.tile, across)))!);
-      if (deckCode(W, ...offsetTile(adjacent[0].tile, along ^ 1)) === code ||
-          deckCode(W, ...offsetTile(adjacent.at(-1)!.tile, along)) === code) break;
+      if (inRun(offsetTile(adjacent[0].tile, along ^ 1), code) || inRun(offsetTile(adjacent.at(-1)!.tile, along), code)) break;
       adjacent.forEach(profile => visited.add(profile));
       lastLane = adjacent;
       lanes++;

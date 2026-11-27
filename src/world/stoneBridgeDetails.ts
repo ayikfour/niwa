@@ -1,5 +1,5 @@
 import { hash3 } from '../render/shared';
-import { BridgeKind, DECK_HALF, LANDING, bridgeKind, bridgeLanding, deckCode, deckTop, joinedDeck, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, DECK_HALF, LANDING, bridgeKind, bridgeLanding, deckCode, deckTop, joinedArm, joinedDeck, junctionBounds, linkBit, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import type { StoneSlab } from './stoneBridge';
 import { DIRS, HALF, type World } from './world';
 
@@ -23,15 +23,7 @@ const uniqueTiles = (tiles: BridgeTile[]) => [...new Map(tiles.map(t => [key(...
 /** Exposed edges own the solid parapet. Complete joined lanes share one outer boundary. */
 export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckProfile>, slabs: StoneSlab[]): StoneDetails {
   const edges: Edge[] = [], blocks: StoneBlock[] = [], paving: StoneSlab[] = [];
-  const groups = new Map<number, string>();
-  for (const slab of slabs) if (slab.width > 1) {
-    const group = key(...slab.tiles[0]);
-    for (const tile of slab.tiles) groups.set(W.idx(...tile), group);
-  }
-  const internal = (deck: DeckProfile, d: number) => {
-    const group = groups.get(W.idx(...deck.tile));
-    return group !== undefined && group === groups.get(W.idx(...offsetTile(deck.tile, d))) && joinedDeck(W, profiles, deck, d);
-  };
+  const internal = (deck: DeckProfile, d: number) => joinedDeck(W, profiles, deck, d);
   const edge = (x: number, z: number, axis: number, a: number, b: number, normal: number, ya: number, yb: number, tile: BridgeTile, ea = false, eb = false) => {
     edges.push({ axis, line: axis === 0 ? z : x, normal, a: (axis === 0 ? x : z) + a, b: (axis === 0 ? x : z) + b,
       ya: deckTop(ya), yb: deckTop(yb), entranceA: ea, entranceB: eb, tiles: [tile] });
@@ -51,14 +43,18 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
         if (bankB) edge(px, pz, axis, 0.5, 0.5 + LANDING, sign, deck.faces[axis], deck.faces[axis], deck.tile, false, true);
       }
     } else {
+      const bounds = junctionBounds(W, profiles, deck);
       DIRS.forEach(([dx, dz], d) => {
         if (!(code & linkBit(d))) {
+          if (internal(deck, d)) return;
           const axis = d < 2 ? 2 : 0;
-          edge(x + dx * DECK_HALF, z + dz * DECK_HALF, axis, -DECK_HALF, DECK_HALF, dx + dz, deck.center, deck.center, deck.tile);
+          const across = d < 2 ? 2 : 0;
+          edge(x + dx * DECK_HALF, z + dz * DECK_HALF, axis, -bounds[across ^ 1], bounds[across], dx + dz, deck.center, deck.center, deck.tile);
           return;
         }
         const axis = d & ~1, sign = dx + dz, bank = bridgeLanding(W, tx, tz, d);
         for (const side of [-1, 1]) {
+          if (joinedArm(W, profiles, deck, d, (axis === 0 ? 2 : 0) + (side < 0 ? 1 : 0))) continue;
           const px = x + (axis === 2 ? side * DECK_HALF : 0), pz = z + (axis === 0 ? side * DECK_HALF : 0);
           const a = sign > 0 ? DECK_HALF : -0.5, b = sign > 0 ? 0.5 : -DECK_HALF;
           edge(px, pz, axis, a, b, side, sign > 0 ? deck.center : deck.faces[d], sign > 0 ? deck.faces[d] : deck.center, deck.tile);
