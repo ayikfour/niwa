@@ -93,7 +93,7 @@ loadStarter(objects);
 /** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
 const studyArgs = new URLSearchParams(location.search);
 const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street'));
-if (BRIDGE_STUDY) bridgeStudy(world, objects, ['wide', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'raised', ['underpass', 'underpass-edge', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'underpass-edge', studyArgs.get('bridges') === 'junction');
+if (BRIDGE_STUDY) bridgeStudy(world, objects, ['wide', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'raised', ['underpass', 'underpass-edge', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'underpass-edge', ['junction', 'junction-wood'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') ?? '');
 else if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
 else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
 else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
@@ -458,7 +458,7 @@ function catchUp() {
 }
 
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
-if (BRIDGE_STUDY && ['raised', 'underpass', 'underpass-edge', 'underpass-wide', 'junction'].includes(studyArgs.get('bridges') ?? '')) rig.target.y = 1.5;
+if (BRIDGE_STUDY && ['raised', 'underpass', 'underpass-edge', 'underpass-wide', 'junction', 'junction-wood'].includes(studyArgs.get('bridges') ?? '')) rig.target.y = 1.5;
 const history = new History(objects, world, () => { worldDirty = true; });
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
 tools.onWorld = () => { worldDirty = true; };

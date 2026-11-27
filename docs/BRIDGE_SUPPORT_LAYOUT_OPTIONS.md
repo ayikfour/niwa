@@ -6,8 +6,16 @@ Research date: 27 November 2026. Scope: explore coherent support rules for woode
 
 A lower road selects **one full-span arch** for both materials. Without a lower road, keep the existing pillar system. This supersedes the exploration order below.
 
-Implemented per straight span between banks, bends or junctions, including merged lanes. Stone has a full-width masonry barrel and facing stones; wood has matching laminated ribs, vertical struts and cross ties seated at both ends. Road width and location constrain the actual underside rather than shifting individual support stations. Insufficient headroom or obstructed end seats refuse the edit. Central bend/junction supports remain solid. Drawing/removing a lower road, previews, movement, undo/redo and save/load derive the same structural mode from the current world; no saved mode flag is needed.
+Implemented per straight span between banks, bends or junctions, including merged lanes. Stone has a full-width masonry barrel and facing stones; wood has matching laminated ribs, vertical struts and cross ties seated at both ends. Road width and location constrain the actual underside rather than shifting individual support stations. Insufficient headroom or obstructed end seats refuse the edit. Central bend/junction supports remain grounded; lower roads cannot pass through their foundations. Drawing/removing a lower road, previews, movement, undo/redo and save/load derive the same structural mode from the current world; no saved mode flag is needed.
 
+
+## Implemented finishing rules — 28 November 2026
+
+- **Staggered ends:** neighbouring bank-to-bank lanes share longitudinal heights throughout their overlap, while each original bank face remains an anchor. Wood shares its arch in the overlap and grades the exposed tails to their own landings. Stone keeps the 0.55-unit deck lift, an individual supported 3/8-tile landing at each mouth, and the existing dry-ground ramp. Shared side openings are computed per arm section, including landing pads; a side beside a lower ramp retains its railing. Masonry beds follow grade breaks, with bearings at those breaks. A full-span underpass instead retains one opening and shapes its spandrel roof to the deck.
+- **Shared junction supports:** connected level junction tiles form one platform. Stone uses a compact battered masonry core and four stepped shoulders spreading into the actual tile union. Wood uses an open four-post frame, cap beams, bolsters and short knee braces; tall frames retain exterior bracing. Large platforms divide into coordinated foundations at a maximum 2.5-tile planning interval. Incoming stone arms bear on the shared shoulders instead of duplicating endpoint piers. Ordinary straight wooden supports keep their existing rules.
+- **Stone in water:** buried foundations rise into a gently battered shaft with pointed cutwaters across the bridge. A narrow damp band follows the sampled water surface. Water contacts use the actual masonry perimeter, with quiet contact ripples in still water and footprint-sized downstream wakes in flowing water. Expanded-footing validation remains the boundary for all rendered rings; dry foundations and raised bank seats keep their existing obstruction checks. Buried seats can share their own paved approach without treating that approach as a lower road.
+
+Development comparisons: `?bridges=staggered`, `?bridges=junction`, and `?bridges=junction-wood`. These use the real editor and do not overwrite the saved island.
 
 ## Remaining improvements — 28 November 2026
 

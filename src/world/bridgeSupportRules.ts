@@ -1,4 +1,4 @@
-import { BridgeKind, bridgeProfiles, type DeckProfile } from './bridges';
+import { BridgeKind, bridgeProfiles, straightDeck, type DeckProfile } from './bridges';
 import { bridgeSupports } from './bridgeSupports';
 import { stoneBridgeLayout } from './stoneBridge';
 import { N, type World } from './world';
@@ -9,12 +9,12 @@ export function nearPath(W: World, x: number, z: number) {
   return false;
 }
 
-/** Stone always needs validation; timber needs it when a lower road selects an arch. */
+/** Stone always needs validation; timber also validates shared junction frames and lower-road arches. */
 export function needsBridgeSupportValidation(W: World) {
   return W.bridge.some((code, i) => {
     if (!code) return false;
     const x = i % N, z = Math.floor(i / N);
-    return W.bridgeKind[i] === BridgeKind.Stone || nearPath(W, x, z);
+    return W.bridgeKind[i] === BridgeKind.Stone || !straightDeck(code) || nearPath(W, x, z);
   });
 }
 export function bridgeSupportProblem(W: World, profiles: ReadonlyMap<number, DeckProfile> = bridgeProfiles(W)) {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MAX_RINGS, NOISE, U, hash3, toonMat } from '../render/shared';
 import { TUNE } from '../tune';
+import type { WaterContact } from './stonePierMesh';
 import type { Mirrored } from './reflectMap';
 import type { Season } from './seasons';
 import { DIRS, GN, HALF, K2, N, type World } from './world';
@@ -68,14 +69,19 @@ const koiMat = new THREE.ShaderMaterial({
 /** The wake around a post standing in running water: a pillow of foam upstream, a dashed V trailing downstream. */
 const wakeMat = new THREE.ShaderMaterial({
   uniforms: { uTime: U.uTime, uPPU: U.uPPU, uTint: U.uTint, uFoam: U.uFoamColor, uLight: U.uWaterShallow, uIce: U.uIce },
-  vertexShader: `attribute vec2 aLoc; attribute float aSpeed; varying vec2 vLoc; varying float vSpeed;
-    void main(){ vLoc = aLoc; vSpeed = aSpeed; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  vertexShader: `attribute vec2 aLoc; attribute float aSpeed; attribute float aRadius; varying vec2 vLoc; varying float vSpeed; varying float vRadius;
+    void main(){ vLoc = aLoc; vSpeed = aSpeed; vRadius = aRadius; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `${NOISE} uniform float uTime; uniform float uPPU; uniform vec3 uTint; uniform vec3 uFoam; uniform vec3 uLight;
-    varying vec2 vLoc; varying float vSpeed;
+    varying vec2 vLoc; varying float vSpeed; varying float vRadius;
     void main(){
       vec2 l = (floor(vLoc * uPPU) + 0.5) / uPPU;
-      float a = l.x, c = abs(l.y), r = 0.085, d = length(l), px = 1.0 / uPPU;
+      float a = l.x, c = abs(l.y), r = vRadius, d = length(l), px = 1.0 / uPPU;
       vec3 col = vec3(-1.0);
+      if (vSpeed < 0.0) {
+        float wave = 0.025 + fract(uTime * 0.15 + hash2(vec2(floor(a * 3.0), 8.0))) * 0.09;
+        if (l.y < 0.008 || abs(l.y - wave) > px * 0.65 || hash2(floor(vec2(a * 9.0, uTime * 0.35))) < 0.45) discard;
+        gl_FragColor = vec4((uLight * 1.05 + 0.015) * uTint, 1.0); return;
+      }
       if (a < 0.03 && d > r - px && d < r + 0.035) col = uFoam;                       // the pillow upstream
       float edge = r * 0.85 + a * 0.3;
       if (a > 0.0 && abs(c - edge) < px * (0.8 + a * 1.5) &&
@@ -179,21 +185,48 @@ export class WaterLife {
   }
 
   /** Bridge posts standing in the water, for the wakes. */
-  setPosts(posts: readonly { x: number; z: number }[]) {
+  setPosts(posts: readonly WaterContact[]) {
     const W = this.world;
     if (this.wakes) { this.group.remove(this.wakes); this.wakes.geometry.dispose(); this.wakes = null; }
-    const pos: number[] = [], loc: number[] = [], speed: number[] = [], idx: number[] = [];
+    const pos: number[] = [], loc: number[] = [], speed: number[] = [], radius: number[] = [], idx: number[] = [];
     const seen = new Set<string>();
     for (const p of posts) {
-      const key = `${p.x.toFixed(2)},${p.z.toFixed(2)}`, y = W.waterAt(p.x, p.z);
-      if (seen.has(key) || !Number.isFinite(y)) continue;
+      const key = `${p.x.toFixed(2)},${p.z.toFixed(2)}`;
+      if (seen.has(key)) continue;
       seen.add(key);
-      const [fx, fz] = this.flowAt(p.x, p.z), fl = Math.hypot(fx, fz);
+      const wet = (x: number, z: number) => Number.isFinite(W.waterAt(x, z)) && W.wetAt(x, z) > 0.3;
+      const sample = p.outline?.find(q => wet(q.x, q.z)) ?? p, y = W.waterAt(sample.x, sample.z);
+      if (!wet(sample.x, sample.z)) continue;
+      const [fx, fz] = this.flowAt(sample.x, sample.z), fl = Math.hypot(fx, fz);
+      if (p.outline) {
+        // Short contact arcs hug the actual cutwater perimeter, including partially wet bank seats.
+        // In still water these are restrained ripples; in a current the ordinary wake follows below.
+        for (let i = 0; i < p.outline.length; i++) {
+          const a = p.outline[i], c = p.outline[(i + 1) % p.outline.length];
+          const ex = c.x - a.x, ez = c.z - a.z, length = Math.hypot(ex, ez), nx = ez / length, nz = -ex / length;
+          const cx = (a.x + c.x) / 2, cz = (a.z + c.z) / 2;
+          const outward = (cx - p.x) * nx + (cz - p.z) * nz > 0 ? 1 : -1;
+          const count = Math.max(1, Math.ceil(length / 0.12));
+          for (let k = 0; k < count; k++) {
+            const from = length * k / count, to = length * (k + 1) / count, uMid = (from + to) / 2;
+            if (!wet(a.x + ex * uMid / length + nx * outward * 0.06, a.z + ez * uMid / length + nz * outward * 0.06)) continue;
+            const b = pos.length / 3;
+            for (const [u, v] of [[from, 0.005], [to, 0.005], [from, 0.14], [to, 0.14]]) {
+              pos.push(a.x + ex * u / length + nx * outward * v, y + 0.004, a.z + ez * u / length + nz * outward * v);
+              loc.push(u, v); speed.push(-1); radius.push(0);
+            }
+            idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
+          }
+        }
+      }
       if (fl < 0.2) continue;
-      const ax = fx / fl, az = fz / fl, b = pos.length / 3;
-      for (const [a, c] of [[-0.2, -0.45], [0.95, -0.45], [-0.2, 0.45], [0.95, 0.45]]) {
-        pos.push(p.x + ax * a - az * c, y + 0.004, p.z + az * a + ax * c);
-        loc.push(a, c); speed.push(0.25 + fl * 0.5);
+      const ax = fx / fl, az = fz / fl;
+      const outline = p.outline, r = outline ? Math.max(...outline.map(q => Math.abs(-(q.x - p.x) * az + (q.z - p.z) * ax))) + 0.025 : 0.085;
+      const downstream = outline ? Math.max(...outline.map(q => (q.x - p.x) * ax + (q.z - p.z) * az)) : 0;
+      const b = pos.length / 3, width = r + 0.37;
+      for (const [a, c] of [[-0.2, -width], [0.95, -width], [-0.2, width], [0.95, width]]) {
+        pos.push(p.x + ax * (a + downstream) - az * c, y + 0.004, p.z + az * (a + downstream) + ax * c);
+        loc.push(a, c); speed.push(0.25 + fl * 0.5); radius.push(r);
       }
       idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
     }
@@ -202,6 +235,7 @@ export class WaterLife {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('aLoc', new THREE.Float32BufferAttribute(loc, 2));
     g.setAttribute('aSpeed', new THREE.Float32BufferAttribute(speed, 1));
+    g.setAttribute('aRadius', new THREE.Float32BufferAttribute(radius, 1));
     g.setIndex(idx);
     this.wakes = new THREE.Mesh(g, wakeMat);
     this.wakes.frustumCulled = false;

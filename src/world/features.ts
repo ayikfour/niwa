@@ -4,8 +4,9 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { hash3, PPU, toonMat } from '../render/shared';
 import { boxGeo, colMat, texMat } from '../render/textures';
 import { BridgeKind, bridgeKind, DECK_HALF, DECK_THICKNESS, LANDING, LANDING_APRON, bankMouths, bridgeLanding, bridgeLandingState, bridgeProfiles,
-  deckCode, joinedArm, joinedDeck, junctionBounds, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
+  armHeight, bridgeArmSections, deckCode, joinedDeck, junctionBounds, landingApronWidth, landingCoords, linkBit, offsetTile, straightDeck, type DeckProfile } from './bridges';
 import { CAP, STRINGER, bridgeSupports, type Pier, type Point } from './bridgeSupports';
+import { stonePierGeometry, stonePierOutline, type WaterContact } from './stonePierMesh';
 import { timberArchGeometry } from './timberBridgeArch';
 import { stoneBridgeLayout, type StoneLayout } from './stoneBridge';
 import { stoneSlabGeometry, stoneArchGeometry, stoneArchRingGeometry, stoneParapetGeometry, stoneCopingGeometry, ARCH_STONES } from './stoneBridgeMesh';
@@ -503,7 +504,7 @@ export class Features {
   readonly bridgeGroup = new THREE.Group();
   readonly supportGroup = new THREE.Group();
   readonly stoneBridgeGroup = new THREE.Group();
-  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], blocks: [], paving: [], problem: null };
+  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], corbels: [], blocks: [], paving: [], problem: null };
   private readonly bridgePreviewGroup = new THREE.Group();
   private bridgeDraft?: World;
 
@@ -732,7 +733,7 @@ export class Features {
   }
 
   /** Bridge posts standing in water (for the wakes around them), as of the last bridge build. */
-  wetPosts: { x: number; z: number }[] = [];
+  wetPosts: WaterContact[] = [];
 
   /** Goes up whenever a rebuild actually changed the bridges, so what's derived from them can tell. */
   bridgeVersion = 0;
@@ -1012,49 +1013,60 @@ export class Features {
       }
       DIRS.forEach(([dx, dz], d) => {
         if (!(code & linkBit(d))) return;
-        const alongX = dx !== 0, sign = dx + dz, crossDir = alongX ? 2 : 0;
-        const joinedLo = joinedArm(W, profiles, profile, d, crossDir + 1), joinedHi = joinedArm(W, profiles, profile, d, crossDir);
-        const lo = joinedLo ? -0.5 : -DECK_HALF, hi = joinedHi ? 0.5 : DECK_HALF;
-        const across = (lo + hi) / 2, width = hi - lo;
-        const start = straight ? 0 : DECK_HALF, end = 0.5, face = faces[d];
-        const piece = (from: number, to: number, y0: number, y1: number, landing = false) => {
-          const mid = (from + to) / 2, y = (y0 + y1) / 2, rise = (y1 - y0) * sign;
-          const x = cx + dx * mid, z = cz + dz * mid, length = to - from;
-          const px = x + dz * sign * across, pz = z + dx * sign * across;
-          if (landing) {
-            const band = 0.115, bias = band / 2;
-            planks(px - dx * bias, pz - dz * bias, alongX, length - band, width, y, 0);
-            // A continuous end board gives the planks a visible threshold
-            // and uses the same width and height as the bank shelf.
-            const sillOffset = (length - band) / 2;
-            strip(preview?.has(index) ? draftSill : sill, alongX, px + dx * sillOffset, pz + dz * sillOffset,
-              y, band, width, DECK_THICKNESS, 0);
-          } else planks(px, pz, alongX, length, width, y, rise);
-          if (!joinedLo) railing(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), alongX, length, y, rise);
-          if (!joinedHi) railing(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), alongX, length, y, rise);
-        };
-        piece(start, end, center, face);
-        if (bridgeLanding(W, tx, tz, d)) {
-          piece(end, end + LANDING, face, face, true);
-          const x = cx + dx * (end + LANDING), z = cz + dz * (end + LANDING);
-          if (sign > 0) {
-            if (!joinedLo) post(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), face);
-            if (!joinedHi) post(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), face);
+        const alongX = dx !== 0, sign = dx + dz;
+        const sections = bridgeArmSections(W, profiles, profile, d);
+        for (const section of sections) {
+          const joinedLo = section.lo, joinedHi = section.hi;
+          const lo = joinedLo ? -0.5 : -DECK_HALF, hi = joinedHi ? 0.5 : DECK_HALF;
+          const across = (lo + hi) / 2, width = hi - lo;
+          const face = faces[d], height=(u:number)=>u>=0.5?face:straight?armHeight(profile,d,u):center+(face-center)*Math.max(0,(u-DECK_HALF)/(0.5-DECK_HALF));
+          const piece = (from: number, to: number, y0: number, y1: number, landing = false) => {
+            const mid = (from + to) / 2, y = (y0 + y1) / 2, rise = (y1 - y0) * sign;
+            const x = cx + dx * mid, z = cz + dz * mid, length = to - from;
+            const px = x + dz * sign * across, pz = z + dx * sign * across;
+            if (landing && Math.abs(to-0.5-LANDING)<1e-5) {
+              const band = Math.min(0.115,length*0.4), bias = band / 2;
+              planks(px - dx * bias, pz - dz * bias, alongX, length - band, width, y, 0);
+              // A continuous end board gives the planks a visible threshold
+              // and uses the same width and height as the bank shelf.
+              const sillOffset = (length - band) / 2;
+              strip(preview?.has(index) ? draftSill : sill, alongX, px + dx * sillOffset, pz + dz * sillOffset,
+                y, band, width, DECK_THICKNESS, 0);
+            } else planks(px, pz, alongX, length, width, y, rise);
+            if (!joinedLo) railing(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), alongX, length, y, rise);
+            if (!joinedHi) railing(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), alongX, length, y, rise);
+          };
+          piece(section.from,section.to,height(section.from),height(section.to),section.from>=0.5);
+          // The rail helper owns its negative-world end. Cap a newly exposed positive end
+          // where the next piece opens into a neighbouring landing or lane.
+          const end = sign > 0 ? section.to : section.from;
+          const mate = sections.find(s => s !== section && Math.abs((sign > 0 ? s.from : s.to) - end) < 1e-5);
+          if (mate) {
+            const x = cx + dx * end, z = cz + dz * end;
+            if (!joinedLo && mate.lo) post(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), height(end));
+            if (!joinedHi && mate.hi) post(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), height(end));
           }
-          // Bronze finials crown the posts at each end of the crossing.
-          for (const [joinedSide, side] of [[joinedLo, lo], [joinedHi, hi]] as const) {
-            if (!joinedSide) batch.add(bronze, FINIAL.clone().translate(x + (alongX ? 0 : side), face + 0.82, z + (alongX ? side : 0)));
-          }
-          // A long crossing hangs a lantern from the end post on its +x/+z side, just outside the railing.
-          if (!joinedHi && spanLength(W, tile, d ^ 1) >= LANTERN_SPAN) {
-            const ox = alongX ? 0 : 1, oz = alongX ? 1 : 0, px = x + ox * hi, pz = z + oz * hi;
-            const lx = px + ox * 0.17, lz = pz + oz * 0.17, ly = face + 0.56;
-            batch.box(cap, alongX ? 0.05 : 0.2, 0.04, alongX ? 0.2 : 0.05, px + ox * 0.09, face + 0.72, pz + oz * 0.09);
-            batch.box(iron, 0.015, 0.06, 0.015, lx, face + 0.67, lz);
-            batch.box(cap, 0.14, 0.03, 0.14, lx, ly + 0.09, lz);
-            batch.box(lanternPaper, 0.11, 0.15, 0.11, lx, ly, lz);
-            batch.box(cap, 0.12, 0.025, 0.12, lx, ly - 0.085, lz);
-            lamps?.push(new THREE.Vector3(lx, ly, lz));
+          if (bridgeLanding(W, tx, tz, d) && Math.abs(section.to-0.5-LANDING)<1e-5) {
+            const x = cx + dx * (0.5+LANDING), z = cz + dz * (0.5+LANDING);
+            if (sign > 0) {
+              if (!joinedLo) post(x + (alongX ? 0 : lo), z + (alongX ? lo : 0), face);
+              if (!joinedHi) post(x + (alongX ? 0 : hi), z + (alongX ? hi : 0), face);
+            }
+            // Bronze finials crown the posts at each end of the crossing.
+            for (const [joinedSide, side] of [[joinedLo, lo], [joinedHi, hi]] as const) {
+              if (!joinedSide) batch.add(bronze, FINIAL.clone().translate(x + (alongX ? 0 : side), face + 0.82, z + (alongX ? side : 0)));
+            }
+            // A long crossing hangs a lantern from the end post on its +x/+z side, just outside the railing.
+            if (!joinedHi && spanLength(W, tile, d ^ 1) >= LANTERN_SPAN) {
+              const ox = alongX ? 0 : 1, oz = alongX ? 1 : 0, px = x + ox * hi, pz = z + oz * hi;
+              const lx = px + ox * 0.17, lz = pz + oz * 0.17, ly = face + 0.56;
+              batch.box(cap, alongX ? 0.05 : 0.2, 0.04, alongX ? 0.2 : 0.05, px + ox * 0.09, face + 0.72, pz + oz * 0.09);
+              batch.box(iron, 0.015, 0.06, 0.015, lx, face + 0.67, lz);
+              batch.box(cap, 0.14, 0.03, 0.14, lx, ly + 0.09, lz);
+              batch.box(lanternPaper, 0.11, 0.15, 0.11, lx, ly, lz);
+              batch.box(cap, 0.12, 0.025, 0.12, lx, ly - 0.085, lz);
+              lamps?.push(new THREE.Vector3(lx, ly, lz));
+            }
           }
         }
       });
@@ -1095,6 +1107,7 @@ export class Features {
       }
     }
     const masonry = texMat('stone', '#c7c6b6');
+    for (const c of layout.corbels) batch.box(preview ? draft : masonry,c.length,c.top-c.base,c.width,c.x,(c.top+c.base)/2,c.z);
     const ring = ['#b9b7a4', '#aaa997', '#c5c0ad'].map(c => texMat('slab', c));
     for (const arch of layout.arches) {
       batch.add(preview ? draft : masonry, stoneArchGeometry(arch));
@@ -1102,13 +1115,19 @@ export class Features {
     }
     for (const p of [...layout.piers, ...layout.abutments]) {
       const alongX = p.direction === 0;
-      const h = p.top - p.base, cap = Math.min(0.1, h / 3), foot = Math.min(0.16, h);
+      const h = p.top - p.base, cap = Math.min(0.1, h / 3), foot = Math.min(0.16, h, p.wet && p.water !== undefined ? Math.max(0.01, p.water - 0.02 - p.base) : Infinity);
       const mat = preview ? draft : pierStone;
       // The pier is wider than the deck and reaches from the buried footing to the spring seats.
       batch.box(mat, alongX ? p.length + p.footing : p.width + p.footing, foot, alongX ? p.width + p.footing : p.length + p.footing, p.x, p.base + foot / 2, p.z);
-      batch.box(preview ? draft : masonry, alongX ? p.length : p.width, h, alongX ? p.width : p.length, p.x, (p.top + p.base) / 2, p.z);
+      if (p.wet) {
+        const wetTop = Math.min(p.top, (p.water ?? p.base) + 0.085), wetBottom = Math.max(p.base, (p.water ?? p.base) - 0.07);
+        if (wetBottom > p.base) batch.add(mat, stonePierGeometry(p, p.base, wetBottom));
+        if (wetTop > wetBottom) batch.add(preview ? draft : moss, stonePierGeometry(p, wetBottom, wetTop));
+        if (p.top > wetTop) batch.add(preview ? draft : masonry, stonePierGeometry(p, wetTop, p.top));
+      } else if (p.junction) batch.add(preview ? draft : masonry, stonePierGeometry(p));
+      else batch.box(preview ? draft : masonry, alongX ? p.length : p.width, h, alongX ? p.width : p.length, p.x, (p.top + p.base) / 2, p.z);
       batch.box(preview ? draft : ring[1], alongX ? p.length + 0.06 : p.width + 0.06, cap, alongX ? p.width + 0.06 : p.length + 0.06, p.x, p.top - cap / 2, p.z);
-      if (!preview && p.wet) this.wetPosts.push({ x: p.x, z: p.z });
+      if (!preview && p.wet && p.water !== undefined && p.top > p.water) this.wetPosts.push({ x: p.x, z: p.z, outline: stonePierOutline(p, p.water) });
     }
     return layout;
   }

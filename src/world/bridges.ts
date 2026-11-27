@@ -44,7 +44,7 @@ export function parallelDeck(world: World, tile: BridgeTile, d: number) {
   const code = deckCode(world, ...tile), other = offsetTile(tile, d), axis = d < 2 ? 2 : 0;
   const through = linkBit(axis) | linkBit(axis ^ 1);
   if ((code & through) !== through || (deckCode(world, ...other) & through) !== through || bridgeKind(world, ...tile) !== bridgeKind(world, ...other)) return false;
-  return [axis, axis ^ 1].every(side => bridgeLanding(world, ...tile, side) === bridgeLanding(world, ...other, side));
+  return true;
 }
 
 /** A junction occupies the full width of its through lanes, even on lanes without a branch bit. */
@@ -109,7 +109,7 @@ export function landingHeight(world: World, x: number, z: number, d: number) {
     let tile: BridgeTile = [x, z];
     while (parallelDeck(world, tile, side)) {
       tile = offsetTile(tile, side);
-      height = Math.max(height, bankHeight(world, ...offsetTile(tile, d)));
+      if (bridgeLanding(world,...tile,d)) height = Math.max(height, bankHeight(world, ...offsetTile(tile, d)));
     }
   }
   return height + (bridgeKind(world, x, z) === BridgeKind.Stone ? STONE_LIFT : 0);
@@ -156,6 +156,42 @@ export function joinedArm(world: World, profiles: ReadonlyMap<number, DeckProfil
     !!(code & linkBit(side)) && !!(other & linkBit(side ^ 1)) &&
     Math.abs(deck.faces[side] - neighbour.faces[side ^ 1]) < 0.035 &&
     Math.abs(deck.faces[arm] - (other & linkBit(arm) ? neighbour.faces[arm] : neighbour.faces[side ^ 1])) < 0.035;
+}
+
+export const armHeight = (deck: DeckProfile, arm: number, u: number) => {
+  return deck.center+(deck.faces[arm]-deck.center)*Math.min(1,Math.max(0,u*2));
+};
+
+export interface BridgeArmSection { from: number; to: number; lo: boolean; hi: boolean }
+const armSectionsCache=new WeakMap<ReadonlyMap<number,DeckProfile>,Map<number,BridgeArmSection[]>>();
+/** Exact side openings include neighbouring landing pads, while ramps below deck height retain a rail. */
+export function bridgeArmSections(W: World, profiles: ReadonlyMap<number,DeckProfile>, deck: DeckProfile, arm: number): BridgeArmSection[] {
+  let cache=armSectionsCache.get(profiles);if(!cache){cache=new Map();armSectionsCache.set(profiles,cache);}
+  const key=W.idx(...deck.tile)*4+arm,cached=cache.get(key);if(cached)return cached;
+  const straight=straightDeck(deckCode(W,...deck.tile)), start=straight?0:DECK_HALF, end=bridgeLanding(W,...deck.tile,arm)?0.5+LANDING:0.5;
+  const [dx,dz]=DIRS[arm], across=arm<2?2:0, own=(u:number)=>u>=0.5?deck.faces[arm]:straight?armHeight(deck,arm,u):deck.center+(deck.faces[arm]-deck.center)*Math.max(0,(u-DECK_HALF)/(0.5-DECK_HALF));
+  const joins=(side:number,u:number)=>{
+    if(u<=0.5 && joinedArm(W,profiles,deck,arm,side))return true;
+    const base=offsetTile(deck.tile,side), axis=arm&~1, mask=linkBit(axis)|linkBit(axis^1);
+    const x=deck.tile[0]-HALF+0.5+dx*u+DIRS[side][0], z=deck.tile[1]-HALF+0.5+dz*u+DIRS[side][1];
+    for(const shift of [0,1,-1]) {
+      const tile:BridgeTile=[base[0]+DIRS[axis][0]*shift,base[1]+DIRS[axis][1]*shift], p=profiles.get(W.idx(...tile));
+      if(!p || bridgeKind(W,...tile)!==bridgeKind(W,...deck.tile) || (deckCode(W,...tile)&mask)!==mask)continue;
+      const a=(x-tile[0]+HALF-0.5)*DIRS[axis][0]+(z-tile[1]+HALF-0.5)*DIRS[axis][1], d=a>=0?axis:axis^1;
+      if(Math.abs(a)>0.5+1e-5 && (!bridgeLanding(W,...tile,d)||Math.abs(a)>0.5+LANDING+1e-5))continue;
+      const y=Math.abs(a)>0.5?p.faces[d]:armHeight(p,d,Math.abs(a));
+      if(Math.abs(y-own(u))<0.025)return true;
+    }
+    return false;
+  };
+  const cuts=[start,...[0.125,0.25,0.375,0.5,0.625,0.75].filter(u=>u>start+1e-5&&u<end-1e-5),end], sections:BridgeArmSection[]=[];
+  for(let i=1;i<cuts.length;i++) {
+    const from=cuts[i-1],to=cuts[i], open=(side:number)=>[from+1e-5,(from+to)/2,to-1e-5].every(u=>joins(side,u));
+    const lo=open(across^1),hi=open(across), last=sections.at(-1);
+    if(last&&last.lo===lo&&last.hi===hi&&Math.abs(last.to-0.5)>1e-5)last.to=to;
+    else sections.push({from,to,lo,hi});
+  }
+  cache.set(key,sections);return sections;
 }
 
 /** The level junction platform extends to the edge of a joined through lane. */
@@ -207,14 +243,20 @@ export function deckSurface(world: World, decks: ReadonlyMap<number, DeckProfile
     const [dx, dz] = DIRS[d], along = a * dx + b * dz;
     // The world axis across this arm, and the neighbouring lane on the side the point is on.
     const across = d < 2 ? b : a, lateral = d < 2 ? (b > 0 ? 2 : 3) : (a > 0 ? 0 : 1);
-    const railed = !joinedArm(world, decks, deck, d, lateral);
-    const rail = railed && Math.abs(Math.abs(across) - DECK_HALF) <= RAIL_BAND;
+    const sections = bridgeArmSections(world, decks, deck, d);
+    const section = sections.find(s => along >= s.from - 1e-6 && along <= s.to + 1e-6) ??
+      sections.find(s => along >= s.from && along <= s.to + POST_HALF);
+    if (!section) continue;
+    const closed = (s: BridgeArmSection) => !(lateral === (d < 2 ? 3 : 1) ? s.lo : s.hi);
+    const railed = closed(section);
+    const post = sections.some(s => closed(s) && (Math.abs(along - s.from) <= POST_HALF || Math.abs(along - s.to) <= POST_HALF));
+    const rail = (railed || post) && Math.abs(Math.abs(across) - DECK_HALF) <= RAIL_BAND;
     const reach = bridgeLanding(world, tx, tz, d) ? 0.5 + LANDING : 0.5;
     const plank = along <= reach && Math.abs(across) <= (railed ? DECK_HALF : 0.5);
     const start = straight ? 0 : DECK_HALF;
     if (along < start || !(plank || (rail && along <= reach + POST_HALF && Math.abs(across) <= edge))) continue;
     const t = Math.max(0, Math.min(1, (along - start) / (0.5 - start)));
-    return { y: deck.center + (deck.faces[d] - deck.center) * t, plank, rail, post: rail && nearPost(along, straight ? STRAIGHT_POSTS : CORNER_POSTS) };
+    return { y: deck.center + (deck.faces[d] - deck.center) * t, plank, rail, post: rail && (post || nearPost(along, straight ? STRAIGHT_POSTS : CORNER_POSTS)) };
   }
   return null;
 }
@@ -410,6 +452,34 @@ export function bridgeProfiles(world: World) {
       deck.faces[d ^ 1] = sample(i);
       deck.faces[d] = sample(i + 1);
     });
+  }
+  // Staggered bank-to-bank lanes share one longitudinal surface in their overlap.
+  // Every original bank face remains a hard anchor; exposed tail sections grade to their own landing.
+  const seenSpans=new Set<Span>();
+  for(const span of spans) {
+    if(!span.tiles.length||seenSpans.has(span)||!span.ends.every(e=>e.landing))continue;
+    const kind=bridgeKind(world,...span.tiles[0].tile), component=[span]; seenSpans.add(span);
+    for(const current of component) for(const p of current.tiles) for(const side of current.direction===0?[2,3]:[0,1]) {
+      const other=spanAt.get(world.idx(...offsetTile(p.tile,side)));
+      if(!other||seenSpans.has(other)||other.direction!==span.direction||!other.ends.every(e=>e.landing)||!other.tiles.every(q=>bridgeKind(world,...q.tile)===kind))continue;
+      seenSpans.add(other);component.push(other);
+    }
+    const along=(p:DeckProfile)=>p.tile[span.direction===0?0:1];
+    if(component.length<2||component.every(s=>along(s.tiles[0])===along(span.tiles[0])&&s.tiles.length===span.tiles.length))continue;
+    const anchors=new Map<number,number>();
+    for(const s of component) for(const k of [0,1]) {
+      const u=k?along(s.tiles.at(-1)!)+1:along(s.tiles[0]), y=height(s.ends[k]);
+      anchors.set(u,Math.max(anchors.get(u)??-Infinity,y));
+    }
+    const points=[...anchors].sort((a,b)=>a[0]-b[0]);
+    const sample=(u:number)=>{
+      const j=u>=points.at(-1)![0]?points.length-1:Math.max(1,points.findIndex(p=>p[0]>=u-1e-7)), a=points[j-1], b=points[j]??points.at(-1)!, length=b[0]-a[0], t=Math.max(0,Math.min(1,(u-a[0])/length));
+      const shared=component.filter(s=>along(s.tiles[0])<=a[0]&&along(s.tiles.at(-1)!)+1>=b[0]);
+      const wet=shared.flatMap(s=>s.tiles.filter(p=>along(p)>=a[0]&&along(p)<b[0]));
+      const rise=kind===BridgeKind.Wood&&shared.length>1&&wet.filter(p=>world.isWater(...p.tile)).length*2>=wet.length?archRise(length):0;
+      return a[1]+(b[1]-a[1])*t+rise*Math.sin(Math.PI*t);
+    };
+    for(const s of component)for(const p of s.tiles){const u=along(p);p.center=sample(u+0.5);p.faces[s.direction^1]=sample(u);p.faces[s.direction]=sample(u+1);}
   }
   return decks;
 }

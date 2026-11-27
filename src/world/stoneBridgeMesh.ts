@@ -33,9 +33,14 @@ export function stoneSlabGeometry(slab: StoneSlab, thickness = STONE_THICKNESS) 
 export function stoneArchGeometry(arch: StoneArch) {
   const mesh = new MasonryMesh(arch), n = arch.steps ?? 16, r = arch.length / 2, w = arch.width / 2;
   const inner = (u: number) => arch.top + arch.grade * u - (arch.ring ?? STONE_ARCH_RING) - arch.opening + arch.opening * Math.sqrt(Math.max(0, 1 - (u / r) ** 2));
-  const upper = (u: number) => arch.top + arch.grade * u + 0.004;
-  for (let i = 0; i < n; i++) {
-    const a = -r + arch.length * i / n, b = -r + arch.length * (i + 1) / n;
+  const upper = (u: number) => {
+    if (!arch.roof) return arch.top + arch.grade * u + 0.004;
+    const i = Math.max(1, arch.roof.findIndex(p => p[0] >= u - 1e-6)), a = arch.roof[i - 1], b = arch.roof[i];
+    return a[1] + (b[1] - a[1]) * THREE.MathUtils.clamp((u - a[0]) / (b[0] - a[0]), 0, 1) + 0.004;
+  };
+  const cuts = [...new Set([...Array.from({length: n + 1}, (_, i) => -r + arch.length * i / n), ...(arch.roof?.map(p => p[0]) ?? [])])].sort((a,b) => a-b);
+  for (let i = 1; i < cuts.length; i++) {
+    const a = cuts[i - 1], b = cuts[i];
     mesh.quad([a, upper(a), -w], [b, upper(b), -w], [b, upper(b), w], [a, upper(a), w], [0, 1, 0]);
     mesh.quad([a, inner(a), -w], [a, inner(a), w], [b, inner(b), w], [b, inner(b), -w], [0, -1, 0]);
     for (const side of [-1, 1]) mesh.quad([a, upper(a), side * w], [a, inner(a), side * w], [b, inner(b), side * w], [b, upper(b), side * w], [0, 0, side]);

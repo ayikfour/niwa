@@ -1,5 +1,5 @@
 import { hash3 } from '../render/shared';
-import { BridgeKind, DECK_HALF, LANDING, bridgeKind, bridgeLanding, deckCode, deckTop, joinedArm, joinedDeck, junctionBounds, linkBit, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { BridgeKind, DECK_HALF, LANDING, bridgeKind, bridgeLanding, deckCode, deckTop, armHeight, bridgeArmSections, joinedDeck, junctionBounds, linkBit, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import type { StoneSlab } from './stoneBridge';
 import { DIRS, HALF, type World } from './world';
 
@@ -32,36 +32,29 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
     const [tx, tz] = deck.tile;
     if (bridgeKind(W, tx, tz) !== BridgeKind.Stone) continue;
     const code = deckCode(W, tx, tz), x = tx - HALF + 0.5, z = tz - HALF + 0.5;
-    if (straightDeck(code)) {
-      const axis = code & 3 ? 0 : 2, across = axis === 0 ? 2 : 0;
-      const bankA = bridgeLanding(W, tx, tz, axis ^ 1), bankB = bridgeLanding(W, tx, tz, axis);
-      for (const sign of [-1, 1]) {
-        if (internal(deck, across + (sign < 0 ? 1 : 0))) continue;
-        const px = x + (axis === 2 ? sign * DECK_HALF : 0), pz = z + (axis === 0 ? sign * DECK_HALF : 0);
-        edge(px, pz, axis, -0.5, 0.5, sign, deck.faces[axis ^ 1], deck.faces[axis], deck.tile);
-        if (bankA) edge(px, pz, axis, -0.5 - LANDING, -0.5, sign, deck.faces[axis ^ 1], deck.faces[axis ^ 1], deck.tile, true);
-        if (bankB) edge(px, pz, axis, 0.5, 0.5 + LANDING, sign, deck.faces[axis], deck.faces[axis], deck.tile, false, true);
-      }
-    } else {
+    const straight = straightDeck(code);
+    if (!straight) {
       const bounds = junctionBounds(W, profiles, deck);
       DIRS.forEach(([dx, dz], d) => {
-        if (!(code & linkBit(d))) {
-          if (internal(deck, d)) return;
-          const axis = d < 2 ? 2 : 0;
-          const across = d < 2 ? 2 : 0;
-          edge(x + dx * DECK_HALF, z + dz * DECK_HALF, axis, -bounds[across ^ 1], bounds[across], dx + dz, deck.center, deck.center, deck.tile);
-          return;
-        }
-        const axis = d & ~1, sign = dx + dz, bank = bridgeLanding(W, tx, tz, d);
-        for (const side of [-1, 1]) {
-          if (joinedArm(W, profiles, deck, d, (axis === 0 ? 2 : 0) + (side < 0 ? 1 : 0))) continue;
-          const px = x + (axis === 2 ? side * DECK_HALF : 0), pz = z + (axis === 0 ? side * DECK_HALF : 0);
-          const a = sign > 0 ? DECK_HALF : -0.5, b = sign > 0 ? 0.5 : -DECK_HALF;
-          edge(px, pz, axis, a, b, side, sign > 0 ? deck.center : deck.faces[d], sign > 0 ? deck.faces[d] : deck.center, deck.tile);
-          if (bank) edge(px, pz, axis, sign > 0 ? 0.5 : -0.5 - LANDING, sign > 0 ? 0.5 + LANDING : -0.5, side, deck.faces[d], deck.faces[d], deck.tile, sign < 0, sign > 0);
-        }
+        if (code & linkBit(d) || internal(deck, d)) return;
+        const across = d < 2 ? 2 : 0;
+        edge(x + dx * DECK_HALF, z + dz * DECK_HALF, across, -bounds[across ^ 1], bounds[across], dx + dz, deck.center, deck.center, deck.tile);
       });
     }
+    DIRS.forEach(([dx, dz], d) => {
+      if (!(code & linkBit(d))) return;
+      const axis = d & ~1, sign = dx + dz;
+      const height = (u: number) => u >= 0.5 ? deck.faces[d] : straight ? armHeight(deck, d, u) :
+        deck.center + (deck.faces[d] - deck.center) * Math.max(0, (u - DECK_HALF) / (0.5 - DECK_HALF));
+      for (const section of bridgeArmSections(W, profiles, deck, d)) for (const side of [-1, 1]) {
+        if (side < 0 ? section.lo : section.hi) continue;
+        const px = x + (axis === 2 ? side * DECK_HALF : 0), pz = z + (axis === 0 ? side * DECK_HALF : 0);
+        const a = sign > 0 ? section.from : -section.to, b = sign > 0 ? section.to : -section.from;
+        const entrance = bridgeLanding(W, tx, tz, d) && Math.abs(section.to - 0.5 - LANDING) < EPS;
+        edge(px, pz, axis, a, b, side, height(sign > 0 ? section.from : section.to),
+          height(sign > 0 ? section.to : section.from), deck.tile, entrance && sign < 0, entrance && sign > 0);
+      }
+    });
   }
 
   // Coalesce collinear tile edges, but retain a joint where the deck changes grade at a bank.
