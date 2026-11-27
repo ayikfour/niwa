@@ -16,6 +16,7 @@ interface Edge {
 }
 const INSET = 0.025, EPS = 1e-5;
 const WALL_HEIGHT = 0.26, COPING_HEIGHT = 0.08, COPING_BASE = WALL_HEIGHT - 0.005;
+const PAVER_LENGTH = 0.48, PAVER_COURSE = 0.42, PAVER_JOINT = 0.012;
 const key = (x: number, z: number) => `${Math.round(x * 1024)},${Math.round(z * 1024)}`;
 const uniqueTiles = (tiles: BridgeTile[]) => [...new Map(tiles.map(t => [key(...t), t])).values()];
 
@@ -112,23 +113,23 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
       role: 'coping', seed: hash3(Math.round(x * 32), Math.round(z * 32), 0, 1724), tiles: c.tiles });
   }
 
-  // Large cut stones cover the dark structural bed. Courses share a world-space lattice,
+  // Small cut stones cover the dark structural bed. Courses share a world-space lattice,
   // with a half-course stagger; border coping frames the exposed sides.
   for (const slab of slabs) {
     if (slab.length < 0.2) continue;
     const [dx, dz] = DIRS[slab.direction], along = dx ? slab.x : slab.z;
-    const usable = slab.width - 0.28, courses = Math.max(1, Math.ceil(usable / 0.9)), courseWidth = usable / courses;
+    const usable = slab.width - 0.28, courses = Math.max(1, Math.ceil(usable / PAVER_COURSE)), courseWidth = usable / courses;
     if (usable < 0.15) continue;
     const min = along - slab.length / 2 + 0.015, max = along + slab.length / 2 - 0.015;
     for (let lane = 0; lane < courses; lane++) {
-      const shift = lane % 2 * 0.34;
-      const boundary = (i: number) => i * 0.68 + shift + (hash3(i, lane, slab.direction, 1722) - 0.5) * 0.10;
-      for (let i = Math.floor((min - shift) / 0.68) - 1; i <= Math.ceil((max - shift) / 0.68); i++) {
-        const a = Math.max(min, boundary(i)) + 0.018, b = Math.min(max, boundary(i + 1)) - 0.018;
+      const shift = lane % 2 * PAVER_LENGTH / 2;
+      const boundary = (i: number) => i * PAVER_LENGTH + shift + (hash3(i, lane, slab.direction, 1722) - 0.5) * 0.07;
+      for (let i = Math.floor((min - shift) / PAVER_LENGTH) - 1; i <= Math.ceil((max - shift) / PAVER_LENGTH); i++) {
+        const a = Math.max(min, boundary(i)) + PAVER_JOINT, b = Math.min(max, boundary(i + 1)) - PAVER_JOINT;
         if (b - a < 0.09) continue;
         const u = (a + b) / 2 - along, v = -usable / 2 + courseWidth * (lane + 0.5);
         paving.push({ x: slab.x + dx * u + dz * v, z: slab.z + dz * u + dx * v, direction: slab.direction,
-          length: b - a, width: courseWidth - 0.035, top: slab.top + slab.rise * u / slab.length + 0.004,
+          length: b - a, width: courseWidth - PAVER_JOINT * 2, top: slab.top + slab.rise * u / slab.length + 0.004,
           rise: slab.rise * (b - a) / slab.length, seed: hash3(i, lane, slab.tiles[0][0] + slab.tiles[0][1], 1723), tiles: slab.tiles, landing: false });
       }
     }

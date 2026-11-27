@@ -728,12 +728,7 @@ export class Tools {
     for (const [x, z] of [center, ...pending.values()]) {
       const id = W.idx(x, z);
       if (!pending.has(id) || !this.canEraseTile(x, z)) continue;
-      if (deckCode(W, x, z)) {
-        if (preferGround) {
-          if (W.isPath(x, z) && E.erase(x - HALF + 0.5, z - HALF + 0.5, false, true)) changed = true;
-          else if (E.pathProblem) this.showTip(`Can't remove here: ${E.pathProblem}`);
-          continue;
-        }
+      if (deckCode(W, x, z) && !preferGround) {
         const side = x === cx && z === cz ? bridgeSide : undefined;
         const span = E.bridgeTiles(x, z, side);
         if (!E.eraseBridge(x, z, side)) { this.showTip(`Can't remove here: ${E.bridgeProblem}`); continue; }
@@ -751,7 +746,8 @@ export class Tools {
         }
         continue;
       }
-      if (E.erase(x - HALF + 0.5, z - HALF + 0.5)) changed = true;
+      if (E.erase(x - HALF + 0.5, z - HALF + 0.5, false, preferGround)) changed = true;
+      else if (E.pathProblem) this.showTip(`Can't remove here: ${E.pathProblem}`);
     }
     if (changed) this.onWorld?.();
   }
@@ -857,6 +853,7 @@ export class Tools {
       if (!hit) return;
       const before = this.world.snapshot();
       if (this.editor.erase(hit.x, hit.z, false, true)) { this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } }); this.onWorld?.(); }
+      else if (this.editor.pathProblem) this.showTip(`Can't remove here: ${this.editor.pathProblem}`);
       return;
     }
     this.history.do({ add: [], remove: [target] });

@@ -21,6 +21,8 @@ const { archSoffit } = await import('../src/world/bridgeArch');
 const { TUNE } = await import('../src/tune');
 const { writeSave, readSave } = await import('../src/world/save');
 const { History } = await import('../src/tools/history');
+const { Tools } = await import('../src/tools/tools');
+const { GridStroke } = await import('../src/tools/gridStroke');
 type Tile = [number, number];
 const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
 const close = (a: number, b: number) => Math.abs(a - b) < 1e-5;
@@ -31,6 +33,39 @@ function fixture(length: number, axis = 0, lanes = 1) {
   for (let i = 1; i <= length; i++) for (let j = 0; j < lanes; j++) W.surf[W.idx(...tile(i, j))] = Surface.Water;
   W.solveWater();
   return { W, O, E, tile, route: (j = 0) => Array.from({ length: length + 2 }, (_, i) => tile(i, j)) };
+}
+// Water can be erased on every underlying tile, including the pillar tiles, without deleting decks.
+for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1]) for (const raised of [false, true]) {
+  const { W, O, E, route, tile } = fixture(6, axis);
+  if (raised) for (const i of [-1, 0, 7, 8]) for (let j = -1; j <= 1; j++) W.h[W.idx(...tile(i, j))] = 4;
+  W.solveWater(); assert(E.bridge(route(), false, kind), E.bridgeProblem ?? 'water erasure fixture');
+  W.updatePlateau(); W.resettle(); W.updatePlateau();
+  const before = W.snapshot(), worldPoint = (i: number) => tile(i).map(v => v - WORLD_HALF + 0.5) as Tile;
+  if (raised) {
+    // Exercise the actual multi-tile eraser routing with only its drawing layer stubbed.
+    const history = new History(O, W, () => {});
+    const tools = Object.assign(Object.create(Tools.prototype), {
+      world: W, objects: O, editor: E, features: { bridgeElevations: bridgeProfiles(W) }, history, tool: 'delete', brush: 1, down: true,
+      wstroke: { before, removed: [], grid: new GridStroke(false), erasedTiles: new Set<number>() },
+      ring: { visible: false }, tiles: [], drawTiles() {}, showTip() {},
+    });
+    tools.eraseWithBrush(tile(2), undefined, true); tools.eraseWithBrush(tile(5), undefined, true); tools.endWorld();
+    for (let i = 1; i <= 6; i++) assert(!W.isPainted(...tile(i)), 'brush skips water beneath a support');
+    history.undo(); assert(World.same(before, W.snapshot()), 'undo does not restore water beneath the bridge');
+    history.redo();
+  } else {
+    for (const i of [2, 5, 1, 3, 4, 6]) {
+      const [x, z] = worldPoint(i), peek = W.snapshot();
+      assert(E.erase(x, z, true, true) === 'water' && World.same(peek, W.snapshot()), 'water preview is missing or mutates terrain');
+      assert(E.erase(x, z, false, true) === 'water', E.pathProblem ?? 'water under bridge cannot be erased');
+    }
+  }
+  assert(W.bridge.every((v, i) => v === before.bridge[i]) && W.bridgeKind.every((v, i) => v === before.bridgeKind[i]), 'ground erasure deletes a bridge');
+  W.updatePlateau(); W.resettle(); W.updatePlateau();
+  for (let i = 1; i <= 6; i++) assert(!W.isPainted(...tile(i)) && !W.isWater(...tile(i)), 'water remains around a pillar after erasing');
+  assert(!E.supportProblem(), 'erasing water strands the bridge');
+  assert(!E.erase(...worldPoint(2), false, true), 'empty ground falls through to bridge deletion');
+  assert(E.erase(...worldPoint(2)) === 'bridge', 'deck erasure stopped working');
 }
 function checkGeometry(slab: Parameters<typeof stoneSlabGeometry>[0]) {
   const g = stoneSlabGeometry(slab), pos = g.attributes.position;
@@ -60,6 +95,8 @@ for (const axis of [0, 1]) for (const length of [1, 2, 3, 4, 6, 9]) for (const r
   assert(hit && close(hit.y, slab.top), 'stone top cannot be selected');
   assert(layout.blocks.filter(b=>b.role==='wall').length===2,'straight crossing needs two continuous parapets');
   assert(layout.paving.length>layout.slabs.length,'deck is missing its individual paving stones');
+  assert(layout.paving.every(p => p.length < 0.55 && p.width < 0.42), 'bridge paving still uses large slabs');
+  if (length >= 3) assert(new Set(layout.paving.filter(p => !p.landing).map(p => (axis === 0 ? p.z : p.x).toFixed(4))).size >= 2, 'narrow bridge needs staggered paving courses');
   const acrossSide=axis===0?[0,1]:[1,0], sideX=slab.x+acrossSide[0]*0.415, sideZ=slab.z+acrossSide[1]*0.415;
   const railHit=pickStoneDeck(W,layout,sideX,slab.top+2,sideZ,0,-1,0);
   assert(railHit && railHit.y>slab.top+0.25 && railHit.y<slab.top+0.35,'low stone parapet is not selectable at its visible height');

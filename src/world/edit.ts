@@ -189,13 +189,16 @@ export class Editor {
   }
 
   erasePath(x: number, z: number) {
-    const W = this.world;
     this.pathProblem = null;
-    if (!W.isPath(x, z)) return false;
-    const index = W.idx(x, z), before = W.surf[index];
-    W.surf[index] = Surface.Grass;
+    return this.world.isPath(x, z) && this.eraseSurface(x, z);
+  }
+
+  /** Ground surfaces remain editable below decks, including water around a bearing. */
+  private eraseSurface(x: number, z: number) {
+    const W = this.world, index = W.idx(x, z), before = W.surf[index], hint = W.hint[index];
+    W.surf[index] = Surface.Grass; W.hint[index] = -1;
     this.pathProblem = this.supportProblem();
-    if (this.pathProblem) { W.surf[index] = before; return false; }
+    if (this.pathProblem) { W.surf[index] = before; W.hint[index] = hint; return false; }
     return true;
   }
 
@@ -456,25 +459,18 @@ export class Editor {
   // ---------- erase ----------
   /** Remove the land feature on a tile: fence, else bridge, path, gravel, then water. */
   erase(wx: number, wz: number, onlyPeek = false, preferGround = false): string | null {
+    this.pathProblem = null;
     const W = this.world, [x, z] = W.tileAt(wx, wz);
     if (!W.inBounds(x, z)) return null;
     const i = W.idx(x, z);
     if (W.fence[i]) { if (!onlyPeek) W.fence[i] = 0; return 'fence'; }
-    if (preferGround && W.bridge[i]) {
-      const deck = bridgeProfiles(W).get(i);
-      return W.isPath(x, z) && deck && bridgeUnderpass(W, deck) && (onlyPeek || this.erasePath(x, z)) ? 'path' : null;
-    }
-    if (W.bridge[i]) {
+    if (W.bridge[i] && !preferGround) {
       if (!onlyPeek && !this.eraseBridge(x, z)) return null;
       return 'bridge';
     }
     if (W.isPath(x, z)) return onlyPeek || this.erasePath(x, z) ? 'path' : null;
-    if (W.isGravel(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'gravel'; }
-    if (W.isPaddy(x, z)) { if (!onlyPeek) W.surf[i] = Surface.Grass; return 'paddy'; }
-    if (W.isPainted(x, z)) {
-      if (!onlyPeek) { W.surf[i] = Surface.Grass; W.hint[i] = -1; }
-      return 'water';
-    }
+    const surface = W.isGravel(x, z) ? 'gravel' : W.isPaddy(x, z) ? 'paddy' : W.isPainted(x, z) ? 'water' : null;
+    if (surface) return onlyPeek || this.eraseSurface(x, z) ? surface : null;
     return null;
   }
 }
