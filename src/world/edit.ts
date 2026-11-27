@@ -101,10 +101,11 @@ export class Editor {
 
     // Every deck met along the route is a junction. Validate each new leg against its
     // own anchors so a crossing can meet the existing bridge at the right elevation.
-    const height = (tile: BridgeTile) => {
-      if (!deckCode(W, ...tile)) return bankHeight(W, ...tile) + (kind === BridgeKind.Stone ? STONE_LIFT : 0);
+    const height = (tile: BridgeTile, lifted = true) => {
+      if (!deckCode(W, ...tile)) return bankHeight(W, ...tile) + (lifted && kind === BridgeKind.Stone ? STONE_LIFT : 0);
       profiles ??= bridgeProfiles(W);
-      return profiles.get(W.idx(...tile))?.center ?? bankHeight(W, ...tile);
+      const deck = profiles.get(W.idx(...tile))?.center ?? bankHeight(W, ...tile);
+      return deck - (!lifted && bridgeKind(W, ...tile) === BridgeKind.Stone ? STONE_LIFT : 0);
     };
     for (let leg = 1; leg < anchors.length; leg++) {
       const from = anchors[leg - 1], to = anchors[leg];
@@ -116,11 +117,14 @@ export class Editor {
         continue;
       }
       const a = height(route[from]), b = height(route[to]);
+      // The stone lift makes room for masonry above water; it must not let a route
+      // continue across the bank top after reaching the cliff lip.
+      const groundLimit = Math.min(height(route[from], false), height(route[to], false)) - 0.15;
       for (let i = from + 1; i < to; i++) {
         const [x, z] = route[i], wet = W.isWater(x, z);
         if (waterOnly && !wet) return fail('a path only bridges water');
         const wx = x - HALF + 0.5, wz = z - HALF + 0.5;
-        if (W.hasLand(x, z) && !wet && W.tileSurface(x, z, wx, wz) >= Math.min(a, b) - 0.15) return fail('the ground is in the way');
+        if (W.hasLand(x, z) && !wet && W.tileSurface(x, z, wx, wz) >= groundLimit) return fail('the ground is in the way');
         if (wet && W.waterAt(wx, wz) > a + (b - a) * (i - from) / (to - from) + 0.08) return fail('the deck would sit below the water');
       }
     }

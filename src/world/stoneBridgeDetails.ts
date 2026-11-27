@@ -15,6 +15,7 @@ interface Edge {
   entranceA: boolean; entranceB: boolean; tiles: BridgeTile[];
 }
 const INSET = 0.025, EPS = 1e-5;
+const WALL_HEIGHT = 0.26, COPING_HEIGHT = 0.08, COPING_BASE = WALL_HEIGHT - 0.005;
 const key = (x: number, z: number) => `${Math.round(x * 1024)},${Math.round(z * 1024)}`;
 const uniqueTiles = (tiles: BridgeTile[]) => [...new Map(tiles.map(t => [key(...t), t])).values()];
 
@@ -92,14 +93,14 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
     const ca = corner(e, 0), cb = corner(e, 1), a = e.a - (ca ? 0.055 : 0), b = e.b + (cb ? 0.055 : 0);
     const seed = hash3(Math.round(e.a * 32), Math.round(e.line * 32), e.axis, 1720);
     const x = e.axis === 0 ? (a + b) / 2 : line, z = e.axis === 0 ? line : (a + b) / 2;
-    blocks.push({ x, y: e.ya + grade * ((a + b) / 2 - e.a) + 0.21, z, direction: e.axis, length: b - a,
-      width: 0.16, height: 0.42, grade, role: 'wall', seed, tiles: e.tiles, normal: e.normal });
+    blocks.push({ x, y: e.ya + grade * ((a + b) / 2 - e.a) + WALL_HEIGHT / 2, z, direction: e.axis, length: b - a,
+      width: 0.16, height: WALL_HEIGHT, grade, role: 'wall', seed, tiles: e.tiles, normal: e.normal });
     const from = e.a + (ca ? 0.125 : 0), to = e.b - (cb ? 0.125 : 0);
     const count = Math.max(1, Math.ceil((to - from) / 0.4));
     for (let i = 0; i < count && to - from > 0.008; i++) {
       const left = from + (to - from) * i / count, right = from + (to - from) * (i + 1) / count, u = (left + right) / 2;
-      const tone = hash3(Math.round(e.line * 32), Math.round(u * 32), e.axis, 1721), height = 0.10 + tone * 0.008;
-      blocks.push({ x: e.axis === 0 ? u : line, y: e.ya + grade * (u - e.a) + 0.415 + height / 2, z: e.axis === 0 ? line : u,
+      const tone = hash3(Math.round(e.line * 32), Math.round(u * 32), e.axis, 1721), height = COPING_HEIGHT + tone * 0.008;
+      blocks.push({ x: e.axis === 0 ? u : line, y: e.ya + grade * (u - e.a) + COPING_BASE + height / 2, z: e.axis === 0 ? line : u,
         direction: e.axis, length: right - left - Math.min(0.009, (right - left) / 8), width: 0.20, height, grade,
         role: 'coping', seed: tone, tiles: e.tiles, rounded: true });
     }
@@ -107,7 +108,7 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
   for (const c of ends.values()) if (c.normals.size > 1) {
     let x = c.x, z = c.z;
     for (const n of c.normals) { const [axis, sign] = n.split(':').map(Number); if (axis === 0) z -= sign * INSET; else x -= sign * INSET; }
-    blocks.push({ x, y: c.top + 0.465, z, direction: 0, length: 0.20, width: 0.20, height: 0.10, grade: 0,
+    blocks.push({ x, y: c.top + COPING_BASE + COPING_HEIGHT / 2, z, direction: 0, length: 0.20, width: 0.20, height: COPING_HEIGHT, grade: 0,
       role: 'coping', seed: hash3(Math.round(x * 32), Math.round(z * 32), 0, 1724), tiles: c.tiles });
   }
 

@@ -58,7 +58,7 @@ for (const axis of [0, 1]) for (const length of [1, 2, 3, 4, 6, 9]) for (const r
   assert(layout.paving.length>layout.slabs.length,'deck is missing its individual paving stones');
   const acrossSide=axis===0?[0,1]:[1,0], sideX=slab.x+acrossSide[0]*0.415, sideZ=slab.z+acrossSide[1]*0.415;
   const railHit=pickStoneDeck(W,layout,sideX,slab.top+2,sideZ,0,-1,0);
-  assert(railHit && railHit.y>slab.top+0.4,'stone parapet is not selectable');
+  assert(railHit && railHit.y>slab.top+0.25 && railHit.y<slab.top+0.35,'low stone parapet is not selectable at its visible height');
   const gap=pickStoneDeck(W,layout,slab.x+acrossSide[0]*2,slab.top+0.18,slab.z+acrossSide[1]*2,-acrossSide[0],0,-acrossSide[1]);
   assert(gap,'solid parapet has an unintended opening');
   for(const block of layout.blocks) {
@@ -151,6 +151,23 @@ for (const axis of [0, 1]) {
   assert(E.moveBridge(...tile(2), axis === 0 ? 0 : 1, axis === 0 ? 1 : 0), 'move commit failed');
   assert(W.bridgeKind[W.idx(...tile(2, 2))] === BridgeKind.Stone, 'move loses stone material');
 }
+// Both materials stop at the bank lip; the extra masonry clearance cannot bridge over its top.
+for (const kind of [BridgeKind.Wood, BridgeKind.Stone]) for (const axis of [0, 1]) for (const level of [0, 3]) {
+  const { W, E, route, tile } = fixture(6, axis);
+  for (let j = -1; j <= 1; j++) for (const i of [-2, -1, 0, 7, 8, 9]) W.h[W.idx(...tile(i, j))] = level;
+  W.solveWater(); W.updatePlateau();
+  const before = W.snapshot();
+  // Raised cliff shoulders roll down within the lip tile; include the next flat tile
+  // to exercise the bank top rather than that traversable shoulder.
+  const extra = level ? 2 : 1;
+  for (const points of [E.bridgeRoute([tile(-extra), tile(7)]), E.bridgeRoute([tile(0), tile(7 + extra)])]) {
+    assert(!E.bridgePlan(points, false, undefined, kind), `bridge continues past the cliff lip: kind=${kind}, axis=${axis}, level=${level}, start=${points[0]}`);
+    assert(E.bridgeProblem === 'the ground is in the way', 'bank overrun has the wrong refusal');
+    assert(World.same(before, W.snapshot()), 'refused bank overrun mutates terrain');
+  }
+  assert(E.bridge(route(), false, kind), E.bridgeProblem ?? 'lip-to-lip crossing refused'); W.updatePlateau();
+  assert(!E.bridgePlan(E.bridgeRoute([tile(5), tile(7 + extra)]), false, undefined, kind), 'existing deck can extend past the cliff lip');
+}
 // Raised banks share the endpoint grading mechanism with wood; tall masonry reaches the real valley floor.
 for(const axis of [0,1])for(const reverse of [false,true])for(const [a,b] of [[2,2],[4,4],[3,4],[4,2]]) {
   const {W,E,route,tile}=fixture(6,axis);
@@ -222,7 +239,7 @@ for(const dx of [-1,1])for(const dz of [-1,1]) {
 {
   const W=new World(),O=new Objects(W,SEASONS.spring),E=new Editor(W,O);
   W.surf[W.idx(19,20)]=Surface.Stone;W.solveWater();const before=W.snapshot();
-  assert(!E.bridge([[18,20],[19,20],[20,20],[21,20]],false,BridgeKind.Stone) && E.bridgeProblem?.includes('headroom'),'stone entombs an existing dry path');
+  assert(!E.bridge([[18,20],[19,20],[20,20],[21,20]],false,BridgeKind.Stone) && E.bridgeProblem==='the ground is in the way','stone entombs an existing dry path');
   assert(World.same(before,W.snapshot()),'refused low crossing changes terrain');
 }
 // A straight material seam shares height but remains a selection boundary; mixed junctions are refused.
