@@ -4,8 +4,8 @@ import { slabRing, type StoneSlab, type StoneArch } from './stoneBridge';
 import { DIRS } from './world';
 
 /** Closed bevelled slab with a single planar walking surface and world-sized stone UVs. */
-export function stoneSlabGeometry(slab: StoneSlab) {
-  const [dx, dz] = DIRS[slab.direction], outer = slabRing(slab), inner = slabRing(slab, Math.min(0.018, slab.length * 0.15));
+export function stoneSlabGeometry(slab: StoneSlab, thickness = STONE_THICKNESS) {
+  const [dx, dz] = DIRS[slab.direction], outer = slabRing(slab), inner = slabRing(slab, Math.min(0.018, slab.length * 0.15, slab.width * 0.15, thickness / 4));
   const positions: number[] = [], uv: number[] = [];
   const point = ([u, v]: number[], down: number) => [slab.x + dx * u + dz * v, slab.top + u * slab.rise / slab.length - down, slab.z + dz * u + dx * v];
   const triangle = (a: number[], b: number[], c: number[]) => {
@@ -14,12 +14,12 @@ export function stoneSlabGeometry(slab: StoneSlab) {
   };
   for (let i = 0; i < outer.length; i++) {
     const j = (i + 1) % outer.length;
-    const a = point(inner[i], 0), b = point(inner[j], 0), c = point(outer[i], 0.028), d = point(outer[j], 0.028);
-    const e = point(outer[i], STONE_THICKNESS), f = point(outer[j], STONE_THICKNESS);
+    const a = point(inner[i], 0), b = point(inner[j], 0), c = point(outer[i], Math.min(0.028, thickness / 4)), d = point(outer[j], Math.min(0.028, thickness / 4));
+    const e = point(outer[i], thickness), f = point(outer[j], thickness);
     triangle(point([0, 0], 0), a, b);
     triangle(a, c, d); triangle(a, d, b);
     triangle(c, e, f); triangle(c, f, d);
-    triangle(point([0, 0], STONE_THICKNESS), f, e);
+    triangle(point([0, 0], thickness), f, e);
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));

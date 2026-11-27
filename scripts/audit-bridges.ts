@@ -7,7 +7,7 @@ Object.assign(globalThis, {
     getContext() { return { createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} }; }
   },
 });
-const { World, Surface, N } = await import('../src/world/world');
+const { World, Surface, N, HALF: WORLD_HALF, DIRS } = await import('../src/world/world');
 const { Editor } = await import('../src/world/edit');
 const { Objects } = await import('../src/world/objects');
 const { SEASONS } = await import('../src/world/seasons');
@@ -20,7 +20,7 @@ const { History } = await import('../src/tools/history');
 type Tile = [number, number];
 const assert = (value: unknown, message: string) => { if (!value) throw new Error(message); };
 const close = (a: number, b: number) => Math.abs(a - b) < 1e-5;
-let layouts = 0, meshes = 0, archMeshes = 0, landings = 0;
+let layouts = 0, meshes = 0, archMeshes = 0, landings = 0, detailChecks = 0;
 function fixture(length: number, axis = 0, lanes = 1) {
   const W = new World(), O = new Objects(W, SEASONS.spring), E = new Editor(W, O);
   const tile = (i: number, j = 0): Tile => axis === 0 ? [12 + i, 20 + j] : [20 + j, 12 + i];
@@ -54,6 +54,18 @@ for (const axis of [0, 1]) for (const length of [1, 2, 3, 4, 6, 9]) for (const r
   const slab = layout.slabs.find(s => !s.landing)!;
   const hit = pickStoneDeck(W, layout, slab.x, slab.top + 3, slab.z, 0, -1, 0);
   assert(hit && close(hit.y, slab.top), 'stone top cannot be selected');
+  assert(layout.posts.filter(p=>p.entrance).length===4,'bank entrances need exactly four capped pillars');
+  assert(layout.paving.length>layout.slabs.length,'deck is missing its individual paving stones');
+  const acrossSide=axis===0?[0,1]:[1,0], sideX=slab.x+acrossSide[0]*0.415, sideZ=slab.z+acrossSide[1]*0.415;
+  const railHit=pickStoneDeck(W,layout,sideX,slab.top+2,sideZ,0,-1,0);
+  assert(railHit && railHit.y>slab.top+0.3,'stone balustrade is not selectable');
+  const gap=pickStoneDeck(W,layout,slab.x+acrossSide[0]*2,slab.top+0.18,slab.z+acrossSide[1]*2,-acrossSide[0],0,-acrossSide[1]);
+  assert(!gap,'invisible wall fills the opening below the rail');
+  for(const block of layout.blocks) {
+    const g=stoneSlabGeometry({x:block.x,z:block.z,direction:block.direction,length:block.length,width:block.width,
+      top:block.y+block.height/2,rise:block.grade*block.length,seed:block.seed,tiles:block.tiles,landing:true},block.height);
+    assert(Array.from(g.attributes.position.array).every(Number.isFinite),'trim has non-finite vertices');g.dispose();detailChecks++;
+  }
   assert(!pickDeck(W, profiles, slab.x, slab.top + 3, slab.z, 0, -1, 0), 'wood picker sees phantom stone rails');
   for (const s of layout.slabs) checkGeometry(s);
   assert(layout.abutments.length === 2, 'stone ends have no bank abutments');
@@ -119,6 +131,10 @@ for (const axis of [0, 1]) {
   const p = bridgeProfiles(W), layout = stoneBridgeLayout(W, p);
   assert(joinedDeck(W, p, p.get(W.idx(...tile(1)))!, axis === 0 ? 2 : 0), 'stone lanes do not join');
   assert(layout.slabs.length === 4 && layout.slabs.every(s => close(s.width, 1.88)), 'wide deck duplicated or cracked');
+  const groupCross=(axis===0?tile(2)[1]:tile(2)[0])+1-WORLD_HALF;
+  assert(layout.blocks.filter(b=>b.role==='rail').every(b=>Math.abs((axis===0?b.z:b.x)-groupCross)>0.8),'railing divides a merged wide deck');
+  assert(layout.posts.filter(p=>p.entrance).length===4,'wide bridge duplicates entrance posts between lanes');
+  assert(layout.paving.some(p=>(axis===0?p.z:p.x)<groupCross-0.1) && layout.paving.some(p=>(axis===0?p.z:p.x)>groupCross+0.1),'wide paving has no staggered courses');
   const before = W.snapshot();
   const move = E.moveBridgePlan(...tile(2), axis === 0 ? 0 : 1, axis === 0 ? 1 : 0);
   assert(move, E.bridgeProblem ?? 'move refused'); assert(World.same(before, W.snapshot()), 'move preview mutates world');
@@ -150,6 +166,12 @@ for (const axis of [0, 1]) {
   assert(E.bridge(E.bridgeRoute([[19,20],[22,20]]), false, BridgeKind.Stone), E.bridgeProblem ?? 'junction refused'); W.updatePlateau();
   const layout = stoneBridgeLayout(W,bridgeProfiles(W));
   assert(!layout.problem && layout.piers.length > 0, 'junction is unsupported');
+  const centre=bridgeProfiles(W).get(W.idx(19,20))!;
+  DIRS.forEach(([dx,dz],d)=>{if(!(W.bridge[W.idx(19,20)]&(1<<d)))return;
+    const x=19-WORLD_HALF+0.5+dx*0.47,z=20-WORLD_HALF+0.5+dz*0.47;
+    const h=pickStoneDeck(W,layout,x,centre.center+2,z,0,-1,0);
+    assert(!h||h.y<centre.center+0.12,'railing blocks a connected junction arm');
+  });
   layout.slabs.forEach(checkGeometry);
 }
 // A one-tile L over water may touch two raised bank approaches; its platform is a buried bank footing.
@@ -245,5 +267,5 @@ for(const dx of [-1,1])for(const dz of [-1,1]) {
   for(const key of ['h','land','surf','hint','bridge','fence']) small.land[key]=btoa(String.fromCharCode(...new Uint8Array(32*32).fill(key==='land'?1:key==='hint'?255:0)));
   delete small.land.hill; raw=JSON.stringify(small); assert(readSave()?.land.bridge.length===N*N,'small save migration failed');
 }
-console.log(`${layouts} stone layouts · ${meshes} slab meshes · ${archMeshes} arch meshes · ${landings} landing samples · both axes and directions`);
+console.log(`${layouts} stone layouts · ${meshes} slab meshes · ${archMeshes} arch meshes · ${landings} landing samples · ${detailChecks} railing and coping blocks · both axes and directions`);
 console.log('Wood arches, wide decks, movement, rejection, junctions, picking, previews, undo and save migrations pass.');

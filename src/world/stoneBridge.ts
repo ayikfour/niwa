@@ -1,5 +1,6 @@
 import { hash3 } from '../render/shared';
 import { BridgeKind, DECK_HALF, LANDING, STONE_THICKNESS, STONE_ARCH_RISE, STONE_ARCH_RING, bridgeKind, bridgeLanding, bridgeUnderpass, deckBottom, deckCode, deckTop, joinedDeck, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
+import { stoneBridgeDetails, pickStoneBlock, type StoneDetails } from './stoneBridgeDetails';
 import { DIRS, HALF, type World } from './world';
 
 /** Bearing spacing and grade limits for garden slabs, in world/tile units. */
@@ -16,7 +17,7 @@ export interface StoneArch {
   /** Upper masonry plane at the crown, grade along the span, and opening rise. */
   top: number; grade: number; opening: number; seed: number;
 }
-export interface StoneLayout { slabs: StoneSlab[]; piers: StonePier[]; abutments: StonePier[]; arches: StoneArch[]; problem: string | null }
+export interface StoneLayout extends StoneDetails { slabs: StoneSlab[]; piers: StonePier[]; abutments: StonePier[]; arches: StoneArch[]; problem: string | null }
 type PathAt = (x: number, z: number, radius: number) => boolean;
 
 /** One deterministic layout shared by validation, drawing, previews and picking. Piers are required. */
@@ -161,7 +162,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
         fail('the ground meets the stone slab; lower the ground beneath the crossing');
     }
   }
-  return { slabs, piers, abutments, arches, problem };
+  return { slabs, piers, abutments, arches, problem, ...stoneBridgeDetails(W, profiles, slabs, piers) };
 }
 
 /** The eight-sided footprint keeps shared ends square and chips only the outside corners. */
@@ -188,5 +189,14 @@ export function pickStoneDeck(W: World, layout: StoneLayout, ox: number, oy: num
       Math.hypot(a[0] - tile[0], a[1] - tile[1]) < Math.hypot(b[0] - tile[0], b[1] - tile[1]) ? a : b);
     hit = { tile: owner, x, y: oy + dy * t, z, t };
   }
+  for (const block of layout.blocks) {
+    const t = pickStoneBlock(block, ox, oy, oz, dx, dy, dz);
+    if (t === null || hit && t >= hit.t) continue;
+    const x = ox + dx * t, y = oy + dy * t, z = oz + dz * t, tile = W.tileAt(x, z);
+    const owner = block.tiles.find(p => p[0] === tile[0] && p[1] === tile[1]) ?? block.tiles.reduce((a, b) =>
+      Math.hypot(a[0] - tile[0], a[1] - tile[1]) < Math.hypot(b[0] - tile[0], b[1] - tile[1]) ? a : b);
+    hit = { tile: owner, x, y, z, t };
+  }
+
   return hit;
 }

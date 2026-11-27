@@ -502,7 +502,7 @@ export class Features {
   readonly bridgeGroup = new THREE.Group();
   readonly supportGroup = new THREE.Group();
   readonly stoneBridgeGroup = new THREE.Group();
-  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], problem: null };
+  stoneLayout: StoneLayout = { slabs: [], piers: [], abutments: [], arches: [], blocks: [], posts: [], paving: [], problem: null };
   private readonly bridgePreviewGroup = new THREE.Group();
   private bridgeDraft?: World;
 
@@ -1064,17 +1064,26 @@ export class Features {
     const stones = ['#b3b4a6', '#a6aa9c', '#c0beae'].map(c => texMat('slab', c));
     const draft = texMat('slab', '#d2cbb0'), pierStone = texMat('stone', '#92958a'), moss = texMat('stone', '#87936f');
     const conditions: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
+    const bed = texMat('slab', '#888e84');
     for (const slab of layout.slabs) {
       const changed = preview && slab.tiles.some(tile => preview.has(W.idx(...tile)));
-      batch.add(changed ? draft : stones[Math.min(2, Math.floor(slab.seed * 3))], stoneSlabGeometry(slab));
-      const c = this.ecology?.sample(slab.x, slab.z, conditions);
-      const damp = c ? Math.max(c.moisture, c.shade) : 0.4;
-      if (slab.length > 0.3 && slab.seed < damp * 0.65) {
-        const [dx, dz] = DIRS[slab.direction], side = slab.seed > 0.2 ? 1 : -1;
-        const g = boxGeo(dx ? slab.length * 0.28 : 0.025, 0.004, dz ? slab.length * 0.28 : 0.025);
-        const grade = slab.rise / slab.length;
-        g.applyMatrix4(new THREE.Matrix4().makeShear(dx * grade, 0, 0, 0, 0, dz * grade));
-        batch.add(moss, g.translate(slab.x + dz * side * (slab.width / 2 - 0.045), slab.top + 0.003, slab.z + dx * side * (slab.width / 2 - 0.045)));
+      batch.add(changed ? draft : bed, stoneSlabGeometry(slab));
+    }
+    for (const slab of layout.paving) {
+      const changed = preview && slab.tiles.some(tile => preview.has(W.idx(...tile)));
+      batch.add(changed ? draft : stones[Math.min(2, Math.floor(slab.seed * 3))], stoneSlabGeometry(slab, 0.04));
+    }
+    const trim = texMat('slab', '#a8ac9e'), coping = texMat('slab', '#bfc0ae'), caps = texMat('slab', '#cccbba');
+    for (const block of layout.blocks) {
+      const changed = preview && block.tiles.some(tile => preview.has(W.idx(...tile)));
+      const mat = block.role === 'cap' ? caps : block.role === 'coping' ? coping : trim;
+      batch.add(changed ? draft : mat, stoneSlabGeometry({ x: block.x, z: block.z, direction: block.direction, length: block.length,
+        width: block.width, top: block.y + block.height / 2, rise: block.grade * block.length, seed: block.seed, tiles: block.tiles,
+        landing: block.role === 'rail' || block.role === 'coping' || block.role === 'post' }, block.height));
+      // Small, seeded moss patches gather on the sheltered plinths; the paving stays readable.
+      if (block.role === 'base') {
+        const c = this.ecology?.sample(block.x, block.z, conditions), damp = c ? Math.max(c.moisture, c.shade) : 0.4;
+        if (block.seed < damp * 0.7) batch.box(moss, block.length * 0.65, 0.006, 0.03, block.x, block.y + block.height / 2 + 0.004, block.z + block.width * 0.25);
       }
     }
     const masonry = texMat('stone', '#c7c6b6');
