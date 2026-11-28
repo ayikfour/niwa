@@ -1,4 +1,4 @@
-import { icon } from './icons';
+import { sprite, TOOL } from './pixel';
 
 const CONTROLS: [string, string][] = [
   ['B', 'Build: deal the cards · 1–7 picks one'],
@@ -18,7 +18,7 @@ const CONTROLS: [string, string][] = [
 ];
 
 /**
- * The help icon at the bottom right with its list of keys (ink on the scene over a soft corner shade), and the
+ * The Keys button at the bottom right (a pixel scroll on a brushstroke) with its list of keys over a soft corner shade, and the
  * performance stats at the bottom left when they're on (development builds).
  */
 export function createHud() {
@@ -36,9 +36,10 @@ export function createHud() {
       <h2>Keys</h2>
       <dl>${CONTROLS.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
     </div>
-    <button class="q" title="Keys (?)" aria-label="Keys" aria-expanded="false">${icon('help', 22)}</button>`;
+    <button class="q hd sw" title="Keys (?)" aria-label="Keys" aria-expanded="false"><span class="lb">Keys</span></button>`;
   document.body.appendChild(help);
   const q = help.querySelector<HTMLButtonElement>('.q')!;
+  q.prepend(sprite(TOOL.keys));
   let open = false;
   const setHelp = (on: boolean) => { open = on; help.classList.toggle('open', on); q.setAttribute('aria-expanded', String(on)); };
   q.addEventListener('click', () => setHelp(!open));

@@ -2,7 +2,8 @@ import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import { THUMB, type ThumbId } from '../render/thumbs';
 import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 import type { createCursorHint } from './cursorHint';
-import { ENSO, icon, replay } from './icons';
+import { ENSO, hanko, replay } from './icons';
+import { sprite, TOOL } from './pixel';
 
 export interface BuildHandlers {
   select(t: ToolId): void;
@@ -28,7 +29,8 @@ const STEP = 9, SPREAD = 48;
 type Entry = { id: Exclude<ToolId, null | 'delete'>; label: string; cat: Cat };
 
 /**
- * The tools along the bottom (Build, Select, Delete, Undo, Redo, Reset) drawn as ink on the scene, and the build
+ * The tools along the bottom (Build, Select, Erase, Undo, Redo, Reset): pixel garden objects with their names,
+ * on one brushstroke, the active tool sitting on a vermilion seal. And the build
  * menu: a category dealt as a fanned hand of paper cards rising from the Build button, the cards showing
  * thumbnails rendered by the game itself. A category with more than seven items keeps the rest in a deck beside
  * the hand (click it, or scroll over the cards, to draw the next hand). Picking a card stamps it and puts the
@@ -36,9 +38,9 @@ type Entry = { id: Exclude<ToolId, null | 'delete'>; label: string; cat: Cat };
  */
 export function createBuildMenu(h: BuildHandlers, hint: ReturnType<typeof createCursorHint>) {
   const veil = document.createElement('div'); veil.className = 'build-veil';
-  const dock = document.createElement('div'); dock.className = 'dock';
+  const dock = document.createElement('div'); dock.className = 'dock sw';
   const hand = document.createElement('div'); hand.className = 'hand';
-  const cats = document.createElement('div'); cats.className = 'cats'; cats.setAttribute('role', 'tablist'); cats.setAttribute('aria-label', 'Categories');
+  const cats = document.createElement('div'); cats.className = 'cats sw'; cats.setAttribute('role', 'tablist'); cats.setAttribute('aria-label', 'Categories');
   const deck = document.createElement('button'); deck.className = 'deck'; deck.setAttribute('aria-label', 'Draw the next hand');
   deck.innerHTML = '<span class="back"></span><span class="back"></span><span class="back"><span class="seal">庭</span></span><span class="label"></span>';
   document.body.append(veil, hand, deck, cats, dock);
@@ -50,18 +52,22 @@ export function createBuildMenu(h: BuildHandlers, hint: ReturnType<typeof create
     b.addEventListener('click', on);
     return b;
   };
-  const tool = (name: Parameters<typeof icon>[0], label: string, key: string, on: () => void, enso = true) =>
-    btn(`${enso ? ENSO : ''}${icon(name, 23)}<span class="tip">${label} · ${key}</span>`, label, on);
+  const tool = (name: keyof typeof TOOL, label: string, key: string, on: () => void) => {
+    const b = btn(`<span class="ic"></span><span class="lb">${label}</span>`, label, on);
+    b.querySelector('.ic')!.append(sprite(TOOL[name]));
+    b.title = `${label} (${key})`;
+    return b;
+  };
 
   // ---------- dock ----------
   const build = tool('build', 'Build', 'B', () => setOpen(!open));
   const select = tool('select', 'Select', 'Esc', () => h.select(null));
-  const erase = tool('erase', 'Delete', 'X', () => h.select('delete'));
-  const undo = tool('undo', 'Undo', '⌘Z', () => { replay(undo, 'nudge', 360); h.undo(); }, false);
-  const redo = tool('redo', 'Redo', '⇧⌘Z', () => { replay(redo, 'nudge', 360); h.redo(); }, false);
+  const erase = tool('erase', 'Erase', 'X or right-click', () => h.select('delete'));
+  const undo = tool('undo', 'Undo', '⌘Z', () => { replay(undo, 'nudge', 360); h.undo(); });
+  const redo = tool('redo', 'Redo', '⇧⌘Z', () => { replay(redo, 'nudge', 360); h.redo(); });
   const gap = () => { const s = document.createElement('span'); s.className = 'gap'; return s; };
   // Reset asks first, in place: the button turns into "Reset island? Yes, reset / No".
-  const reset = tool('reset', 'Reset island', 'clears everything, undoable', () => confirmMode(true), false);
+  const reset = tool('reset', 'Reset', 'clears the island back to meadow, undoable', () => confirmMode(true));
   reset.classList.add('quiet');
   const ask = document.createElement('span'); ask.className = 'ask';
   ask.append('Reset island?', btn('Yes, reset', 'Yes, reset', () => { confirmMode(false); h.reset(); }, 'danger'), btn('No', 'No', () => confirmMode(false)));
@@ -89,7 +95,7 @@ export function createBuildMenu(h: BuildHandlers, hint: ReturnType<typeof create
     b.dataset.tool = e.id;
     const l = document.createElement('span'); l.className = 'lbl'; l.textContent = e.label;
     b.append(c, l);
-    b.insertAdjacentHTML('beforeend', `<span class="k">${KANJI[e.cat]}</span><span class="num"></span><span class="seal">置</span>`);
+    b.insertAdjacentHTML('beforeend', `<span class="k">${KANJI[e.cat]}</span><span class="num"></span><span class="seal">${hanko()}</span>`);
     list.push(b); byTool.set(e.id, b);
   }
   const catBtns = new Map<Cat, HTMLButtonElement>();

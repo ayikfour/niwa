@@ -1,3 +1,5 @@
+import { hanko } from './icons';
+
 /** Placements with one tool before its keys fold away (they come back when the cursor rests). */
 const LEARN_AFTER = 3;
 const IDLE_MS = 1200;
@@ -12,11 +14,11 @@ const part = (p: string) => {
 /**
  * The hint for the active tool rides beside the cursor while it is over the island, instead of sitting at the
  * bottom of the screen. After a few uses of a tool its keys fold away to just the name, and they come back
- * whenever the cursor rests. A placement leaves a red 置 seal on the ground for a moment.
+ * whenever the cursor rests. A placement leaves a carved 置 hanko pressed on the ground for a moment.
  */
 export function createCursorHint(canvas: HTMLElement) {
   const el = document.createElement('div');
-  el.className = 'cursor-hint';
+  el.className = 'cursor-hint sw';
   el.innerHTML = '<b></b><span class="keys"></span>';
   el.hidden = true;
   document.body.append(el);
@@ -59,7 +61,8 @@ export function createCursorHint(canvas: HTMLElement) {
       el.classList.toggle('learned', learned[key] >= LEARN_AFTER);
       if (!stamp || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       const seal = document.createElement('span');
-      seal.className = 'ground-seal'; seal.textContent = '置';
+      seal.className = 'ground-seal'; seal.innerHTML = hanko();
+      seal.style.setProperty('--r', `${(Math.random() - 0.5) * 18}deg`);
       seal.style.left = `${pointer.x}px`; seal.style.top = `${pointer.y}px`;
       document.body.append(seal);
       setTimeout(() => seal.remove(), 1600);
