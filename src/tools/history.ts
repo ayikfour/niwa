@@ -12,7 +12,8 @@ export class History {
   onChange?: () => void;
 
   /** `onWorld` is called whenever a step changes the land (to rebuild terrain, water, …). */
-  constructor(private objects: Objects, private world: World, private onWorld: () => void) {}
+  /** `quiet` is set while undo and redo replay a step (the edit effects play faster, with less dust). */
+  constructor(private objects: Objects, private world: World, private onWorld: () => void, private quiet?: (on: boolean) => void) {}
 
   get canUndo() { return this.past.length > 0; }
   get canRedo() { return this.future.length > 0; }
@@ -24,6 +25,11 @@ export class History {
   }
   private inverse(c: Cmd): Cmd {
     return { add: c.remove, remove: c.add, world: c.world && { before: c.world.after, after: c.world.before } };
+  }
+
+  private replay(c: Cmd) {
+    this.quiet?.(true);
+    try { this.apply(c); } finally { this.quiet?.(false); }
   }
 
   /** Apply a step and remember it. */
@@ -41,7 +47,7 @@ export class History {
   undo() {
     const c = this.past.pop();
     if (!c) return;
-    this.apply(this.inverse(c));
+    this.replay(this.inverse(c));
     this.future.push(c);
     this.onChange?.();
   }
@@ -49,7 +55,7 @@ export class History {
   redo() {
     const c = this.future.pop();
     if (!c) return;
-    this.apply(c);
+    this.replay(c);
     this.past.push(c);
     this.onChange?.();
   }

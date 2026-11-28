@@ -16,7 +16,7 @@ import { ITEMS, type ItemId } from './objects/catalog';
 import { History } from './tools/history';
 import { BRUSH, Tools } from './tools/tools';
 import { STROKE } from './tools/gridStroke';
-import { Objects } from './world/objects';
+import { Objects, type Rec } from './world/objects';
 import type { Threshold } from './world/pathNet';
 import { loadStarter, starterLand } from './world/starterScene';
 import { Editor } from './world/edit';
@@ -32,6 +32,7 @@ import { Ecology, canopiesOf, type Canopy } from './world/ecology';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
 import { Clock, PERIOD_HOURS, skyAt, createSky } from './world/sky';
 import { Ambient } from './world/ambient';
+import { Fx } from './world/fx';
 import { SnowMap } from './world/snowMap';
 import { Weather, type WeatherKind } from './world/weather';
 import { Precip } from './world/precip';
@@ -85,8 +86,10 @@ let cur: Season = SEASONS[season], fadeFrom: Season = cur, fadeT = 1;
 const world = World.starter();
 const terrain = new Terrain(world, cur.ground, undefined, true);
 scene.add(terrain.group);
-const objects = new Objects(world, cur);
-scene.add(objects.group);
+const objects = new Objects(world, cur), fx = new Fx();
+objects.fx = fx; // off until the island has loaded: only the player's own edits play
+fx.setSeason(season);
+scene.add(objects.group, fx.group);
 let grassDirty = false, worldDirty = false, waterTiles = -1;
 objects.onGridChange = () => { worldDirty = true; }; // buildings pin the ground under them (and push grass aside)
 starterLand(new Editor(world, objects));
@@ -242,7 +245,7 @@ function refreshWaterLife() {
     solids.push({ root, kind: rec.item === 'torii' ? MIRROR.bridge : def.category === 'Decor' ? MIRROR.stone : def.category === 'Nature' ? MIRROR.plant : MIRROR.building });
   }
   const models = objects.models();
-  reflectMap.build(world, trees, solids, `${features.bridgeVersion}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';'));
+  reflectMap.build(world, trees, solids, `${features.bridgeVersion}|${fx.version}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';'));
   life.build(trees);
   // wakes form around bridge posts and stepping stones standing in running water
   life.setPosts([...features.wetPosts, ...records.filter((r) => r.item === 'steppingStone')]);
@@ -462,7 +465,7 @@ function catchUp() {
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
 if (BRIDGE_STUDY && ['raised', 'underpass', 'underpass-edge', 'underpass-wide', 'junction', 'junction-wood', 'staggered-raised', 'staggered-ends'].includes(studyArgs.get('bridges') ?? '')) rig.target.y = 1.5;
 if (BRIDGE_STUDY && studyArgs.get('bridges') === 'staggered-ends') rig.setZoom(3);
-const history = new History(objects, world, () => { worldDirty = true; });
+const history = new History(objects, world, () => { worldDirty = true; }, (on) => { fx.quiet = on; });
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
@@ -603,6 +606,7 @@ function setSeason(s: SeasonName) {
   if (shown !== s) { fadeFrom = cur; fadeT = 0; }
   if (s === season) return;
   season = s;
+  fx.setSeason(s);
   clockPanel.setSeason(s);
   scheduleSave();
 }
@@ -654,7 +658,12 @@ if (import.meta.env.DEV) {
       reference => { compareLook = reference; },
       period => { clock.hour = PERIOD_HOURS[period]; clock.playing = false; clockPanel.sync(); scheduleSave(); });
     rig.onZoom = (z) => { panel?.setZoom(z); };
-    worldPanels = createWorldPanels(applyWorldTuning);
+    worldPanels = createWorldPanels(applyWorldTuning, (action) => {
+      // replay on the selected object, else the one nearest the middle of the view
+      const t = rig.target, pick = tools.selected ?? objects.records.reduce<Rec | null>((best, r) =>
+        !best || Math.hypot(r.x - t.x, r.z - t.z) < Math.hypot(best.x - t.x, best.z - t.z) ? r : best, null);
+      if (pick) objects.replayFx(pick.id, action.endsWith('remove'));
+    });
     Object.assign((window as unknown as { niwa: object }).niwa, { worldPanels, lookPanel: panel });
   });
 }
@@ -776,6 +785,9 @@ function frame(now: number) {
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt, rig.k);
   objects.update(U.uTime.value);
+  const fxSettled = fx.version;
+  fx.update(dt, rig.k);
+  if (fx.version !== fxSettled) waterLifeDirty = true; // placed things came to rest: the reflections trace them where they stand
   if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); refreshDoors(); } // a tree or house rebuilt to suit its place
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
@@ -886,4 +898,6 @@ function streetStudy(seed: number) {
   merged(13, 35, [0, 0, 4, 2, 2, 0, 2, 2, 2, 1]);
 }
 
-Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+fx.enabled = true;
+
+Object.assign(window, { niwa: { fx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
