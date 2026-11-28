@@ -39,6 +39,8 @@ import { MIRROR, ReflectMap, mirroredTrees, type MirroredSolid } from './world/r
 import { WaterLife } from './world/waterLife';
 import { glassMat } from './objects/build';
 import { createClockPanel } from './ui/clockPanel';
+import { createCursorHint } from './ui/cursorHint';
+import { addBrushFilter } from './ui/icons';
 import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
 import { DIRS, dirIndex, HALF, HN, K, N, Surface, World } from './world/world';
@@ -464,7 +466,10 @@ const history = new History(objects, world, () => { worldDirty = true; });
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
+addBrushFilter();
 const hud = createHud();
+/** The active tool's keys, beside the cursor. */
+const hint = createCursorHint(renderer.domElement);
 let thumbs: ThumbClient | null = null;
 /** Performance stats: development builds only (production leaves the timing queries out too). */
 const stats = import.meta.env.DEV ? new Stats(renderer) : null;
@@ -482,7 +487,7 @@ const buildMenu = createBuildMenu({
   },
   thumbs: (canvases) => (thumbs ??= new ThumbClient(renderer)).render(base, SEASONS[season], rig.elev, canvases),
   cancelThumbs: () => thumbs?.cancel(),
-});
+}, hint);
 const syncToolbar = () => {
   U.uEditorGrid.value = tools.tool || tools.selected || tools.selectedBridge ? 1 : 0;
   buildMenu.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo,
@@ -496,6 +501,7 @@ function refreshShade() {
   ecology.refresh(areas); terrain.retint(areas); features.repaintPaths(areas, true); grass.rebuildAreas(areas);
 }
 tools.onChange = syncToolbar; history.onChange = () => {
+  if (tools.tool) hint.placed(tools.tool !== 'delete');
   tools.validateSelection();
   syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); refreshAround();
   if (mirrorKey() !== waterSaw) refreshWaterLife();
@@ -560,7 +566,13 @@ if (saved?.meta.weather) {
 /** How wet the ground is: soaks in while it rains, dries slowly after. */
 let wet = weather.rain;
 const OVERCAST_TINT = new THREE.Vector3(0.84, 0.88, 0.95), oneV = new THREE.Vector3(1, 1, 1), tmpV = new THREE.Vector3();
-function setWeather(k: WeatherKind) { weather.set(k); clockPanel.setWeather(k); scheduleSave(); }
+function setWeather(k: WeatherKind) { weatherChosen = null; weather.set(k); clockPanel.setWeather(k); scheduleSave(); }
+/** The chosen weather while another is previewed from the weather list (null: not previewing). */
+let weatherChosen: WeatherKind | null = null;
+function previewWeather(k: WeatherKind | null) {
+  if (k) { weatherChosen ??= weather.kind; weather.kind = k; }
+  else if (weatherChosen !== null) { weather.kind = weatherChosen; weatherChosen = null; }
+}
 
 const clock = new Clock();
 if (BRIDGE_STUDY) { clock.hour = 10; clock.playing = false; weather.auto = false; }
@@ -582,20 +594,31 @@ function applySeason(S: Season) {
 function setAccent(S: Season) {
   const ac = new THREE.Color(S.accent[0]); U.uAccent.value.set(ac.r, ac.g, ac.b); U.uAccentShare.value = S.accent[1];
 }
+/** A season shown on the island for a moment while the season list is hovered (null: none). */
+let previewS: SeasonName | null = null;
 /** Switch season with a short crossfade. */
 function setSeason(s: SeasonName) {
+  const shown = previewS ?? season;
+  previewS = null;
+  if (shown !== s) { fadeFrom = cur; fadeT = 0; }
   if (s === season) return;
-  fadeFrom = cur; season = s; fadeT = 0;
-  clockPanel.setSeason(s); hud.setInfo(SEASONS[s].label);
+  season = s;
+  clockPanel.setSeason(s);
   scheduleSave();
 }
+/** Crossfade to a season without choosing it (or back to the chosen one). */
+function previewSeason(s: SeasonName | null) {
+  const shown = previewS ?? season;
+  previewS = s && s !== season ? s : null;
+  if ((previewS ?? season) !== shown) { fadeFrom = cur; fadeT = 0; }
+}
 const clockPanel = createClockPanel(clock, {
-  season: setSeason, letChange: (on) => { letChange = on; }, changed: scheduleSave,
-  weather: setWeather, autoWeather: (on) => { weather.auto = on; },
+  season: setSeason, letChange: (on) => { letChange = on; }, previewSeason, changed: scheduleSave,
+  weather: setWeather, autoWeather: (on) => { weather.auto = on; }, previewWeather,
 });
 clockPanel.setWeather(weather.kind); clockPanel.setAutoWeather(weather.auto);
 clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_ORDER[(SEASON_ORDER.indexOf(season) + 1) % 4]); };
-clockPanel.setSeason(season); clockPanel.setLetChange(letChange); hud.setInfo(SEASONS[season].label);
+clockPanel.setSeason(season); clockPanel.setLetChange(letChange);
 applySeason(cur); // the starting (possibly saved) season, everywhere
 
 const sky = createSky();
@@ -686,8 +709,8 @@ addEventListener('keydown', (e) => {
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable) return;
   const k = e.key.toLowerCase();
   if (k === 'escape') {
-    // close the controls card, then (with nothing to cancel) the build menu
-    if (hud.closeHelp()) return;
+    // close the keys list or an open season / weather list, then (with nothing to cancel) the build menu
+    if (hud.closeHelp() || clockPanel.close()) return;
     if (!tools.tool && !tools.selected && !tools.selectedBridge && buildMenu.open) { buildMenu.setOpen(false); return; }
   }
   if (tools.key(e)) return;
@@ -725,7 +748,7 @@ function frame(now: number) {
   if (weather.update(dt, Math.max(0, (clock.day - d0) * 24 + clock.hour - h0), season)) { clockPanel.setWeather(weather.kind); scheduleSave(); }
   if (fadeT < 1) {
     fadeT = Math.min(1, fadeT + dt / 1.0);
-    cur = blendSeason(fadeFrom, SEASONS[season], THREE.MathUtils.smoothstep(fadeT, 0, 1));
+    cur = blendSeason(fadeFrom, SEASONS[previewS ?? season], THREE.MathUtils.smoothstep(fadeT, 0, 1));
     applySeason(cur);
     if (fadeT === 1) buildMenu.invalidate();
   }

@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "dialkit": "^2.2.0",
+    "lucide": "^1.83.0",
     "three": "^0.160.0"
   }
 }

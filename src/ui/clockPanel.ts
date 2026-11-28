@@ -1,109 +1,176 @@
 import type { Clock } from '../world/sky';
 import { SEASON_ORDER, SEASONS, type SeasonName } from '../world/seasons';
 import { WEATHER_LABEL, WEATHER_ORDER, type WeatherKind } from '../world/weather';
+import { burst, ENSO, icon, replay } from './icons';
 
 export interface ClockHandlers {
   season(s: SeasonName): void;
   letChange(on: boolean): void;
+  /** Hovering a season shows it on the island for a moment; null goes back to the chosen one. */
+  previewSeason(s: SeasonName | null): void;
   /** Anything the player changed here (saved with the island). */
   changed(): void;
   weather(k: WeatherKind): void;
   autoWeather(on: boolean): void;
+  previewWeather(k: WeatherKind | null): void;
 }
 
-const svg = (d: string, size = 16) => `<svg viewBox="0 0 20 20" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
-const ICON = {
-  sun: svg('<circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/>', 20),
-  moon: svg('<path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/>', 20),
-  play: svg('<path d="M6.5 4.5v11l9-5.5z" fill="currentColor"/>'),
-  pause: svg('<path d="M6.5 4.5v11M13.5 4.5v11" stroke-width="2.4"/>'),
-  spring: svg('<circle cx="10" cy="10" r="2"/><path d="M10 8a2.6 2.6 0 1 1 2-3.4M12 10a2.6 2.6 0 1 1 3.4 2M10 12a2.6 2.6 0 1 1-2 3.4M8 10a2.6 2.6 0 1 1-3.4-2"/>'),
-  summer: svg('<circle cx="10" cy="10" r="3.2"/><path d="M10 3v1.6M10 15.4V17M3 10h1.6M15.4 10H17M5 5l1.1 1.1M13.9 13.9 15 15M5 15l1.1-1.1M13.9 6.1 15 5"/>'),
-  autumn: svg('<path d="M4.5 15.5C4 9 8 4.5 15.5 4.5 15.5 12 11 16 4.5 15.5z"/><path d="M4.5 15.5 11 9"/>'),
-  clear: svg('<circle cx="8" cy="8" r="2.6"/><path d="M8 2.8v1M3.6 4.6l.7.7M2.8 8h1M12.4 4.6l-.7.7"/><path d="M7 16h7.5a3 3 0 0 0 .3-6A4 4 0 0 0 7.2 11 2.5 2.5 0 0 0 7 16z"/>'),
-  rain: svg('<path d="M6 12h8.5a3 3 0 0 0 .3-6A4 4 0 0 0 7.2 7 2.5 2.5 0 0 0 6 12z"/><path d="M7.5 14.5 6.8 17M11 14.5l-.7 2.5M14.5 14.5l-.7 2.5"/>'),
-  snow: svg('<path d="M6 11h8.5a3 3 0 0 0 .3-6A4 4 0 0 0 7.2 6 2.5 2.5 0 0 0 6 11z"/><path d="M7 14.2v.1M10.5 15.8v.1M14 14.2v.1M8.8 17.4v.1M12.3 17.4v.1" stroke-width="2.2"/>'),
-  winter: svg('<path d="M10 3v14M4 6.5l12 7M4 13.5l12-7M8 4l2 2 2-2M8 16l2-2 2 2"/>'),
-};
+const SEASON_KANJI: Record<SeasonName, string> = { spring: '春', summer: '夏', autumn: '秋', winter: '冬' };
+const SEASON_PETAL: Record<SeasonName, string> = { spring: '#f2b3c3', summer: '#9fd36a', autumn: '#f0954a', winter: '#e9f0ff' };
+const WEATHER_KANJI: Record<WeatherKind, string> = { clear: '晴', rain: '雨', snow: '雪' };
+const WEATHER_FX = { clear: 'ray', rain: 'drop', snow: 'flake' } as const;
+/** How long the cursor rests on a row before the island previews it (a quick sweep down the list changes nothing). */
+const PREVIEW_MS = 140;
 
-/** CSS gradient for the scrubber: the sky's colour through the day (night, dawn, day, dusk, night). */
-const DAY_TRACK = 'linear-gradient(90deg, #1d2440 0%, #1d2440 18%, #c98f86 26%, #9cc3c9 34%, #a9cdc8 66%, #e0a463 76%, #3b3354 82%, #1d2440 100%)';
+interface Row { id: string; mark: string; name: string; fx: Parameters<typeof burst>[1]; color?: string }
 
 /**
- * The sky & season card (top right): the time with a sun or moon, play / pause, 1× / 4× speed, a scrubber
- * coloured like the day, the four seasons, and "let it change" (the season moves on by itself every 3 days).
+ * A glyph in a top corner that grows a short vertical list when pressed: hover a row to preview it on the island,
+ * click to keep it (the brush circle draws round it and the list folds back). The last row turns on the automatic
+ * change. While open, a soft shade grows out of the screen corner behind it.
+ */
+function createCorner(o: {
+  side: 'left' | 'right'; title: string; label: string; rows: Row[]; auto: { name: string; sub: string };
+  preview(id: string | null): void; choose(id: string): void; setAuto(on: boolean): void; opened(): void;
+}) {
+  const el = document.createElement('div');
+  el.className = `corner ${o.side}`;
+  el.innerHTML = `
+    <div class="corner-shade"></div>
+    <button class="corner-head" aria-label="${o.label}" aria-expanded="false"><span class="glyph"></span><span class="txt"><strong>${o.title}</strong><small><span class="sub"></span>${icon('chevron', 14)}</small></span></button>
+    <div class="corner-list" role="menu" aria-label="${o.label}"></div>`;
+  document.body.append(el);
+  const head = el.querySelector<HTMLButtonElement>('.corner-head')!, glyph = el.querySelector<HTMLElement>('.glyph')!;
+  const sub = el.querySelector<HTMLElement>('.sub')!, list = el.querySelector<HTMLElement>('.corner-list')!;
+  const n = o.rows.length + 1;
+  const rows = new Map<string, HTMLButtonElement>();
+  o.rows.forEach((r, i) => {
+    const b = document.createElement('button');
+    b.setAttribute('role', 'menuitemradio'); b.style.setProperty('--i', String(i)); b.style.setProperty('--n', String(n));
+    b.innerHTML = `<span class="mk">${ENSO}${r.mark}</span><span class="nm">${r.name}</span>`;
+    b.addEventListener('pointerenter', () => { clearTimeout(dwell); dwell = window.setTimeout(() => o.preview(r.id), PREVIEW_MS); });
+    b.addEventListener('click', () => {
+      clearTimeout(dwell);
+      o.choose(r.id);
+      burst(b.querySelector('.mk')!, r.fx, r.color);
+      fold();
+    });
+    rows.set(r.id, b); list.append(b);
+  });
+  list.insertAdjacentHTML('beforeend', '<span class="rule"></span>');
+  const auto = document.createElement('button');
+  auto.className = 'auto'; auto.setAttribute('role', 'menuitemcheckbox');
+  auto.style.setProperty('--i', String(n - 1)); auto.style.setProperty('--n', String(n));
+  auto.innerHTML = `<span class="mk">${ENSO}${icon('auto', 22)}</span><span class="nm">${o.auto.name}</span><span class="sub">${o.auto.sub}</span>`;
+  auto.addEventListener('click', () => o.setAuto(!auto.classList.contains('on')));
+  list.append(auto);
+
+  let isOpen = false, dwell = 0, foldTimer = 0;
+  list.addEventListener('pointerleave', () => { clearTimeout(dwell); o.preview(null); });
+  const setOpen = (on: boolean) => {
+    clearTimeout(foldTimer);
+    if (on === isOpen) return;
+    isOpen = on;
+    el.classList.toggle('open', on); head.setAttribute('aria-expanded', String(on));
+    if (on) o.opened();
+    else { clearTimeout(dwell); o.preview(null); }
+  };
+  const fold = () => { clearTimeout(foldTimer); foldTimer = window.setTimeout(() => setOpen(false), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 420); };
+  head.addEventListener('click', () => setOpen(!isOpen));
+  addEventListener('pointerdown', (e) => { if (isOpen && !el.contains(e.target as Node)) setOpen(false); });
+
+  let lastGlyph = '';
+  return {
+    get open() { return isOpen; },
+    setOpen,
+    set(id: string, glyphText: string, subText: string, autoOn: boolean) {
+      rows.forEach((b, k) => { b.classList.toggle('on', !autoOn && k === id); b.setAttribute('aria-checked', String(k === id)); });
+      auto.classList.toggle('on', autoOn); auto.setAttribute('aria-checked', String(autoOn));
+      sub.textContent = subText;
+      if (glyphText !== lastGlyph) { lastGlyph = glyphText; glyph.textContent = glyphText; replay(glyph, 'swap', 400); }
+    },
+  };
+}
+
+/**
+ * The sky controls, all ink on the scene: the season glyph (top left) and the weather glyph (top right), each
+ * growing a list when pressed, and the sun crossing a dotted arc (top centre) that scrubs the time of day, with
+ * play / pause and 1× / 4× under it.
  */
 export function createClockPanel(clock: Clock, h: ClockHandlers) {
+  let season: SeasonName = 'spring', letChange = false, weather: WeatherKind = 'clear', autoWeather = false;
+
+  const seasonCorner = createCorner({
+    side: 'left', title: 'NIWA', label: 'Season',
+    rows: SEASON_ORDER.map((s) => ({ id: s, mark: SEASON_KANJI[s], name: SEASONS[s].label, fx: 'petal', color: SEASON_PETAL[s] })),
+    auto: { name: 'Cycle', sub: 'every 3 days' },
+    preview: (id) => h.previewSeason(id as SeasonName | null),
+    choose: (id) => { h.season(id as SeasonName); h.letChange(false); letChange = false; syncSeason(); h.changed(); },
+    setAuto: (on) => { h.letChange(on); letChange = on; syncSeason(); h.changed(); },
+    opened: () => weatherCorner.setOpen(false),
+  });
+  const weatherCorner = createCorner({
+    side: 'right', title: 'WEATHER', label: 'Weather',
+    rows: WEATHER_ORDER.map((k) => ({ id: k, mark: icon(k, 22), name: WEATHER_LABEL[k], fx: WEATHER_FX[k] })),
+    auto: { name: 'Auto', sub: 'comes and goes' },
+    preview: (id) => h.previewWeather(id as WeatherKind | null),
+    choose: (id) => { h.autoWeather(false); autoWeather = false; h.weather(id as WeatherKind); h.changed(); },
+    setAuto: (on) => { h.autoWeather(on); autoWeather = on; syncWeather(); h.changed(); },
+    opened: () => seasonCorner.setOpen(false),
+  });
+  const syncSeason = () => seasonCorner.set(season, SEASON_KANJI[season], `${SEASONS[season].label}${letChange ? ', cycling' : ''} · Day ${clock.day}`, letChange);
+  const syncWeather = () => weatherCorner.set(weather, WEATHER_KANJI[weather], `${WEATHER_LABEL[weather]}${autoWeather ? ', auto' : ''}`, autoWeather);
+
+  // ---------- the sun's arc ----------
   const el = document.createElement('div');
-  el.className = 'sky glass';
+  el.className = 'sun-arc';
   el.innerHTML = `
-    <div class="row top">
-      <span class="orb"></span>
-      <span class="time"></span>
-      <span class="day"></span>
-      <span class="grow"></span>
-      <button class="speed" title="Time speed"></button>
-      <button class="play"></button>
-    </div>
-    <input class="scrub" type="range" min="0" max="24" step="0.05" aria-label="Time of day">
-    <div class="seasons" role="radiogroup" aria-label="Season"></div>
-    <label class="auto seasons-auto" title="Move to the next season every 3 days"><span>Let the seasons change</span><input type="checkbox" role="switch"><i></i></label>
-    <div class="seasons weather" role="radiogroup" aria-label="Weather"></div>
-    <label class="auto weather-auto" title="Rain or snow comes and goes every few hours"><span>Let the weather change</span><input type="checkbox" role="switch"><i></i></label>`;
+    <svg viewBox="0 0 420 70" width="420" height="70" aria-hidden="true"><path class="under" d="M10 60 Q210 -18 410 60"/><path class="arc" d="M10 60 Q210 -18 410 60"/><circle class="orb-halo" r="11"/><circle class="orb" r="6"/></svg>
+    <input type="range" min="0" max="24" step="0.05" aria-label="Time of day">
+    <div class="time-row"><button class="play"></button><span class="time"></span><button class="speed" aria-label="Time speed"></button></div>`;
   document.body.append(el);
   const $ = <T extends Element>(s: string) => el.querySelector<T>(s)!;
-  const play = $<HTMLButtonElement>('.play'), time = $('.time'), day = $('.day'), orb = $('.orb');
-  const scrub = $<HTMLInputElement>('.scrub'), speed = $<HTMLButtonElement>('.speed');
-  const auto = $<HTMLInputElement>('.seasons-auto input'), seasons = $('.seasons'), weatherRow = $('.weather');
-  const wAuto = $<HTMLInputElement>('.weather-auto input');
-  scrub.style.setProperty('--track', DAY_TRACK);
-
-  const btns = new Map<SeasonName, HTMLButtonElement>();
-  for (const s of SEASON_ORDER) {
-    const b = document.createElement('button');
-    b.innerHTML = `${ICON[s]}<span>${SEASONS[s].label}</span>`;
-    b.setAttribute('role', 'radio');
-    b.addEventListener('click', () => h.season(s));
-    btns.set(s, b); seasons.append(b);
-  }
-  const wBtns = new Map<WeatherKind, HTMLButtonElement>();
-  for (const k of WEATHER_ORDER) {
-    const b = document.createElement('button');
-    b.innerHTML = `${ICON[k]}<span>${WEATHER_LABEL[k]}</span>`;
-    b.setAttribute('role', 'radio');
-    b.addEventListener('click', () => h.weather(k));
-    wBtns.set(k, b); weatherRow.append(b);
-  }
-  wAuto.addEventListener('change', () => { h.autoWeather(wAuto.checked); h.changed(); });
+  const path = $<SVGPathElement>('.arc'), orb = $<SVGCircleElement>('.orb'), halo = $<SVGCircleElement>('.orb-halo');
+  const scrub = $<HTMLInputElement>('input'), play = $<HTMLButtonElement>('.play'), speed = $<HTMLButtonElement>('.speed'), time = $('.time');
   play.addEventListener('click', () => { clock.playing = !clock.playing; sync(); h.changed(); });
   speed.addEventListener('click', () => { clock.speed = clock.speed === 1 ? 4 : 1; sync(); h.changed(); });
   scrub.addEventListener('input', () => { clock.hour = +scrub.value % 24; sync(); });
   scrub.addEventListener('change', () => h.changed());
-  auto.addEventListener('change', () => { h.letChange(auto.checked); h.changed(); });
+  const len = path.getTotalLength();
 
-  let lastLabel = '', lastDay = 0, lastSun: boolean | null = null;
+  let lastLabel = '', lastDay = -1;
   const sync = () => {
-    play.innerHTML = clock.playing ? ICON.pause : ICON.play;
+    play.innerHTML = icon(clock.playing ? 'pause' : 'play', 14);
     play.title = clock.playing ? 'Pause time (P)' : 'Play time (P)';
     play.setAttribute('aria-label', clock.playing ? 'Pause time' : 'Play time');
     speed.textContent = `${clock.speed}×`;
     speed.classList.toggle('on', clock.speed === 4);
-    if (clock.label !== lastLabel) { lastLabel = clock.label; time.textContent = clock.label; }
-    const isSun = clock.hour >= 5.5 && clock.hour < 19.5;
-    if (isSun !== lastSun) { lastSun = isSun; orb.innerHTML = isSun ? ICON.sun : ICON.moon; orb.classList.toggle('moon', !isSun); }
+    lastLabel = clock.label; time.textContent = clock.label;
+    // the sun crosses the arc by day (5:30–19:30), the moon by night
+    const night = clock.hour < 5.5 || clock.hour >= 19.5;
+    const t = night ? ((clock.hour + 24 - 19.5) % 24) / 10 : (clock.hour - 5.5) / 14;
+    const p = path.getPointAtLength(Math.max(0, Math.min(1, t)) * len);
+    orb.setAttribute('cx', String(p.x)); orb.setAttribute('cy', String(p.y));
+    halo.setAttribute('cx', String(p.x)); halo.setAttribute('cy', String(p.y));
+    el.classList.toggle('night', night);
     if (document.activeElement !== scrub) scrub.value = String(clock.hour);
-    if (clock.day !== lastDay) { lastDay = clock.day; day.textContent = `Day ${clock.day}`; }
+    if (clock.day !== lastDay) { lastDay = clock.day; syncSeason(); }
   };
   sync();
 
   return {
     /** Call every frame (cheap: only touches the DOM when the minute changes). */
     update() { if (clock.label !== lastLabel) sync(); },
-    setSeason(s: SeasonName) { btns.forEach((b, k) => { b.classList.toggle('on', k === s); b.setAttribute('aria-checked', String(k === s)); }); },
-    setLetChange(on: boolean) { auto.checked = on; },
-    setWeather(k: WeatherKind) { wBtns.forEach((b, x) => { b.classList.toggle('on', x === k); b.setAttribute('aria-checked', String(x === k)); }); },
-    setAutoWeather(on: boolean) { wAuto.checked = on; },
+    setSeason(s: SeasonName) { season = s; syncSeason(); },
+    setLetChange(on: boolean) { letChange = on; syncSeason(); },
+    setWeather(k: WeatherKind) { weather = k; syncWeather(); },
+    setAutoWeather(on: boolean) { autoWeather = on; syncWeather(); },
     togglePlay() { clock.playing = !clock.playing; sync(); h.changed(); },
+    /** Esc folds an open list first. */
+    close() {
+      if (!seasonCorner.open && !weatherCorner.open) return false;
+      seasonCorner.setOpen(false); weatherCorner.setOpen(false); return true;
+    },
     sync,
   };
 }
