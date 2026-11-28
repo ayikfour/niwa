@@ -41,6 +41,81 @@ function continuousPavingBeds(slabs: readonly StoneSlab[]) {
   return out;
 }
 
+interface PavingRect { x0: number; x1: number; z0: number; z1: number }
+const pavingRect = (s: StoneSlab): PavingRect => ({
+  x0:s.x-(s.direction===0?s.length:s.width)/2, x1:s.x+(s.direction===0?s.length:s.width)/2,
+  z0:s.z-(s.direction===0?s.width:s.length)/2, z1:s.z+(s.direction===0?s.width:s.length)/2,
+});
+
+/** A flat junction is one paved footprint, including its short arms and joined lanes.
+ * Clip a single stone lattice to that union; only exposed parapets get a border.
+ * Structural rectangles remain separate for supports, validation and picking.
+ */
+function junctionPaving(W: World, slabs: StoneSlab[], edges: Edge[]) {
+  const flat=slabs.filter(s=>Math.abs(s.rise)<EPS), covered=new Set<StoneSlab>(), paving:StoneSlab[]=[];
+  const seen=new Set<StoneSlab>(), bounds=new Map(flat.map(s=>[s,pavingRect(s)]));
+  const touches=(a:PavingRect,b:PavingRect)=>{
+    const x=Math.min(a.x1,b.x1)-Math.max(a.x0,b.x0), z=Math.min(a.z1,b.z1)-Math.max(a.z0,b.z0);
+    return x>=-EPS&&z>=-EPS&&(x>EPS||z>EPS);
+  };
+  for(const first of flat) {
+    if(seen.has(first))continue;
+    const group=[first];seen.add(first);
+    for(let at=0;at<group.length;at++)for(const s of flat)
+      if(!seen.has(s)&&Math.abs(s.top-first.top)<EPS&&touches(bounds.get(group[at])!,bounds.get(s)!)){seen.add(s);group.push(s);}
+    if(!group.some(s=>s.tiles.some(t=>!straightDeck(deckCode(W,...t)))))continue;
+    const rects=group.map(s=>bounds.get(s)!), tiles=uniqueTiles(group.flatMap(s=>s.tiles));
+    const direction=continuousPavingBeds(group).sort((a,b)=>b.length-a.length||a.direction-b.direction)[0].direction;
+    const x0=Math.min(...rects.map(r=>r.x0)),x1=Math.max(...rects.map(r=>r.x1));
+    const z0=Math.min(...rects.map(r=>r.z0)),z1=Math.max(...rects.map(r=>r.z1));
+    const walls=edges.filter(e=>Math.abs(e.ya-first.top)<EPS&&Math.abs(e.yb-first.top)<EPS&&
+      (e.axis===0?e.line>=z0-EPS&&e.line<=z1+EPS&&e.b>=x0&&e.a<=x1:e.line>=x0-EPS&&e.line<=x1+EPS&&e.b>=z0&&e.a<=z1));
+    // Partition only at footprint and border boundaries. Removing internal rectangle
+    // edges before placing stones prevents both a paving reset and a panel outline.
+    const margin=0.015, xs:number[]=[],zs:number[]=[];
+    for(const r of rects){xs.push(r.x0-margin,r.x0+margin,r.x1-margin,r.x1+margin);zs.push(r.z0-margin,r.z0+margin,r.z1-margin,r.z1+margin);}
+    for(const e of walls) {
+      if(e.axis===0){xs.push(e.a,e.b);zs.push(e.line-0.14,e.line+0.14);}
+      else{zs.push(e.a,e.b);xs.push(e.line-0.14,e.line+0.14);}
+    }
+    const cuts=(values:number[])=>values.sort((a,b)=>a-b).filter((v,i,a)=>!i||v-a[i-1]>EPS);
+    const xCuts=cuts(xs),zCuts=cuts(zs),area:PavingRect[]=[];
+    const inside=(x:number,z:number)=>rects.some(r=>x>=r.x0-EPS&&x<=r.x1+EPS&&z>=r.z0-EPS&&z<=r.z1+EPS);
+    for(let zi=1;zi<zCuts.length;zi++) {
+      const z=(zCuts[zi-1]+zCuts[zi])/2;
+      let run:PavingRect|undefined;
+      for(let xi=1;xi<xCuts.length;xi++) {
+        const x=(xCuts[xi-1]+xCuts[xi])/2;
+        const allowed=[[-margin,-margin],[-margin,margin],[margin,-margin],[margin,margin]].every(([a,b])=>inside(x+a,z+b))&&
+          !walls.some(e=>e.axis===0?x>e.a-EPS&&x<e.b+EPS&&Math.abs(z-e.line)<0.14-EPS:
+            z>e.a-EPS&&z<e.b+EPS&&Math.abs(x-e.line)<0.14-EPS);
+        if(allowed){if(run)run.x1=xCuts[xi];else run={x0:xCuts[xi-1],x1:xCuts[xi],z0:zCuts[zi-1],z1:zCuts[zi]};}
+        if(run&&(!allowed||xi===xCuts.length-1)){area.push(run);run=undefined;}
+      }
+    }
+    // Merge vertically too, so one paver is not fragmented at former slab edges.
+    area.sort((a,b)=>a.x0-b.x0||a.x1-b.x1||a.z0-b.z0);
+    const merged:PavingRect[]=[];
+    for(const r of area){const last=merged.at(-1);if(last&&Math.abs(last.x0-r.x0)<EPS&&Math.abs(last.x1-r.x1)<EPS&&Math.abs(last.z1-r.z0)<EPS)last.z1=r.z1;else merged.push({...r});}
+    const local=merged.map(r=>direction===0?{u0:r.x0,u1:r.x1,v0:r.z0,v1:r.z1}:{u0:r.z0,u1:r.z1,v0:r.x0,v1:r.x1});
+    const minU=Math.min(...local.map(r=>r.u0)),maxU=Math.max(...local.map(r=>r.u1));
+    const minV=Math.min(...local.map(r=>r.v0)),maxV=Math.max(...local.map(r=>r.v1));
+    for(let lane=Math.floor(minV/PAVER_COURSE);lane<=Math.floor(maxV/PAVER_COURSE);lane++) {
+      const shift=(lane%2)*PAVER_LENGTH/2, v0=lane*PAVER_COURSE+PAVER_JOINT,v1=(lane+1)*PAVER_COURSE-PAVER_JOINT;
+      const boundary=(i:number)=>i*PAVER_LENGTH+shift+(hash3(i,lane,direction,1722)-0.5)*0.07;
+      for(let i=Math.floor((minU-shift)/PAVER_LENGTH)-1;i<=Math.ceil((maxU-shift)/PAVER_LENGTH);i++)for(const r of local) {
+        const a=Math.max(r.u0,boundary(i)+PAVER_JOINT),b=Math.min(r.u1,boundary(i+1)-PAVER_JOINT),c=Math.max(r.v0,v0),d=Math.min(r.v1,v1);
+        if(b-a<EPS||d-c<EPS)continue;
+        const u=(a+b)/2,v=(c+d)/2;
+        paving.push({x:direction===0?u:v,z:direction===0?v:u,direction,length:b-a,width:d-c,top:first.top+0.004,rise:0,
+          seed:hash3(i,lane,direction,1723),tiles,landing:false,square:true,seamless:true});
+      }
+    }
+    for(const s of group){covered.add(s);s.square=true;s.seamless=true;}
+  }
+  return {covered,paving};
+}
+
 /** Exposed edges own the solid parapet. Complete joined lanes share one outer boundary. */
 export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckProfile>, slabs: StoneSlab[]): StoneDetails {
   const edges: Edge[] = [], blocks: StoneBlock[] = [], paving: StoneSlab[] = [];
@@ -125,7 +200,9 @@ export function stoneBridgeDetails(W: World, profiles: ReadonlyMap<number, DeckP
 
   // Small cut stones cover the dark structural bed. Courses share a world-space lattice,
   // with a half-course stagger; border coping frames the exposed sides.
-  for (const slab of continuousPavingBeds(slabs)) {
+  const junction=junctionPaving(W,slabs,runs);
+  paving.push(...junction.paving);
+  for (const slab of continuousPavingBeds(slabs.filter(s=>!junction.covered.has(s)))) {
     if (slab.length < 0.2) continue;
     const [dx, dz] = DIRS[slab.direction], along = dx ? slab.x : slab.z;
     const usable = slab.width - 0.28, courses = Math.max(1, Math.ceil(usable / PAVER_COURSE)), courseWidth = usable / courses;

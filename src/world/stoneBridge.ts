@@ -12,6 +12,8 @@ export interface StoneSlab {
   x: number; z: number; direction: number; length: number; width: number;
   /** Walking height at the centre and change from the negative to positive local end. */
   top: number; rise: number; seed: number; tiles: BridgeTile[]; landing: boolean; square?: boolean;
+  /** Coplanar junction pieces meet without an inset bevel on their top surface. */
+  seamless?: boolean;
 }
 export interface StonePier { x: number; z: number; direction: number; length: number; width: number; base: number; top: number; wet: boolean; footing: number; water?: number }
 export interface StoneArch {

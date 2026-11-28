@@ -6,7 +6,7 @@ import type { StoneBlock } from './stoneBridgeDetails';
 
 /** Closed bevelled slab with a single planar walking surface and world-sized stone UVs. */
 export function stoneSlabGeometry(slab: StoneSlab, thickness = STONE_THICKNESS) {
-  const [dx, dz] = DIRS[slab.direction], outer = slabRing(slab), inner = slabRing(slab, Math.min(0.018, slab.length * 0.15, slab.width * 0.15, thickness / 4));
+  const [dx, dz] = DIRS[slab.direction], outer = slabRing(slab), inner = slabRing(slab, slab.seamless ? 0 : Math.min(0.018, slab.length * 0.15, slab.width * 0.15, thickness / 4));
   const positions: number[] = [], uv: number[] = [];
   const point = ([u, v]: number[], down: number) => [slab.x + dx * u + dz * v, slab.top + u * slab.rise / slab.length - down, slab.z + dz * u + dx * v];
   const triangle = (a: number[], b: number[], c: number[]) => {

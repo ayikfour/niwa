@@ -153,7 +153,7 @@ for (const shape of (process.argv.includes('--staggered') || process.argv.includ
     assert(joinedDeck(W, profiles, a, side), `main lane separates at ${shape} junction ${kind}/${rotation}/${branchWidth}/${u}/${uneven}`);
   }
   // The core of the expected tile union must be walkable, including four-tile meeting points.
-  // Stay off the deliberately bevelled structural joints when ray-testing the top plane.
+  let pavingSamples=0,pavedSamples=0;
   for (let u = 3.045; u < 6; u += 0.125) for (let v = 0.045; v < 3; v += 0.125) {
     const p = tile(u, v), x = p[0] - WORLD_HALF + 0.5, z = p[1] - WORLD_HALF + 0.5;
     if (![[-1,-1],[-1,1],[1,-1],[1,1],[0,0]].every(([a,b]) => W.bridge[W.idx(...W.tileAt(x+a*0.24,z+b*0.24))])) continue;
@@ -164,11 +164,21 @@ for (const shape of (process.argv.includes('--staggered') || process.argv.includ
       const along = (x - deck.tile[0] + WORLD_HALF - 0.5) * ax + (z - deck.tile[1] + WORLD_HALF - 0.5) * az;
       const expected = straightDeck(code) ? deck.center + 2 * along * (along >= 0 ? deck.faces[axis] - deck.center : deck.center - deck.faces[axis ^ 1]) : deck.center;
       assert(hit && Math.abs(hit.y - expected - 0.035) < 0.025, `${shape} junction has an interior wall, cap or deck gap ${rotation}/${branchWidth}/${u.toFixed(3)}/${v.toFixed(3)}: ${hit?.y}, deck ${expected}`);
+      // A normal grout joint may be bare; broad unpaved borders between junction
+      // rectangles must not take over the walking surface.
+      const beneath=(s:{x:number;z:number;direction:number;length:number;width:number},margin=0)=>{
+        const [ax,az]=DIRS[s.direction];
+        return Math.abs((x-s.x)*ax+(z-s.z)*az)<s.length/2+margin&&Math.abs((x-s.x)*az+(z-s.z)*ax)<s.width/2+margin;
+      };
+      if(layout.slabs.some(s=>s.seamless&&beneath(s))&&!layout.blocks.some(b=>b.role==='wall'&&beneath(b,0.08))) {
+        pavingSamples++;if(layout.paving.some(s=>beneath(s,0.025)))pavedSamples++;
+      }
     } else {
       const surface = deckSurface(W, profiles, deck, x, z);
       assert(surface?.plank && !surface.rail, `wood ${shape} junction has an interior rail or deck gap ${rotation}/${branchWidth}/${u}/${v}/${uneven}`);
     }
   }
+  if(kind===BridgeKind.Stone)assert(pavingSamples>0&&pavedSamples===pavingSamples,`${shape} junction has broad segment borders in its paving ${rotation}/${branchWidth}/${uneven}: ${pavedSamples}/${pavingSamples}`);
   const after = W.snapshot(), h = new History(O, W, () => {});
   h.record({ add: [], remove: [], world: { before, after } }); h.undo();
   assert(World.same(before, W.snapshot()), 'wide junction undo loses original lanes'); h.redo();
