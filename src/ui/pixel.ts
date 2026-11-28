@@ -76,3 +76,25 @@ export function weatherIcon(kind: 'clear' | 'rain' | 'snow'): HTMLElement {
   }
   return wrap;
 }
+
+/** Badges for the land cards, so tools whose dioramas look alike read at a glance (9×9; 'w' takes the badge colour). */
+const ARROW = ['....o....', '...owo...', '..owwwo..', '.owwwwwo.', 'ooowwwooo', '..owwwo..', '..owwwo..', '..owwwo..', '..ooooo..'];
+const LAND_BADGE: Record<string, [readonly string[], string, boolean?]> = {
+  raise: [ARROW, '#86a35a'],
+  lower: [ARROW, '#c08a4e', true],
+  flatten: [['.........', 'ooooooooo', 'owwwwwwwo', 'ooooooooo', '.........', 'ooooooooo', 'owwwwwwwo', 'ooooooooo', '.........'], '#e3c56f'],
+  removeLand: [['oo.....oo', 'owo...owo', '.owo.owo.', '..owowo..', '...owo...', '..owowo..', '.owo.owo.', 'owo...owo', 'oo.....oo'], '#d9583e'],
+  restoreLand: [['...ooo...', '...owo...', '...owo...', 'oooowoooo', 'owwwwwwwo', 'oooowoooo', '...owo...', '...owo...', '...ooo...'], '#86a35a'],
+};
+export function landBadge(tool: string): HTMLCanvasElement | null {
+  const b = LAND_BADGE[tool];
+  if (!b) return null;
+  const [rows, colour, flip] = b;
+  const cv = sprite(rows, flip);
+  const x = cv.getContext('2d')!, img = x.getImageData(0, 0, cv.width, cv.height), d = img.data;
+  const [r, g, bl] = [1, 3, 5].map((o) => parseInt(colour.slice(o, o + 2), 16));
+  // recolour the white fill to the badge's colour
+  for (let i = 0; i < d.length; i += 4) if (d[i] === 0xf6 && d[i + 1] === 0xf2 && d[i + 2] === 0xe6) { d[i] = r; d[i + 1] = g; d[i + 2] = bl; }
+  x.putImageData(img, 0, 0);
+  return cv;
+}

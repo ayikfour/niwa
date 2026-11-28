@@ -3,7 +3,7 @@ import { THUMB, type ThumbId } from '../render/thumbs';
 import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 import type { createCursorHint } from './cursorHint';
 import { ENSO, hanko, replay } from './icons';
-import { sprite, TOOL } from './pixel';
+import { landBadge, sprite, TOOL } from './pixel';
 
 export interface BuildHandlers {
   select(t: ToolId): void;
@@ -49,7 +49,7 @@ export function createBuildMenu(h: BuildHandlers, hint: ReturnType<typeof create
   const btn = (html: string, label: string, on: () => void, cls = '') => {
     const b = document.createElement('button');
     b.innerHTML = html; b.className = cls; b.setAttribute('aria-label', label);
-    b.addEventListener('click', on);
+    b.addEventListener('click', (e) => { on(); if (e.detail > 0) b.blur(); });
     return b;
   };
   const tool = (name: keyof typeof TOOL, label: string, key: string, on: () => void) => {
@@ -95,6 +95,8 @@ export function createBuildMenu(h: BuildHandlers, hint: ReturnType<typeof create
     b.dataset.tool = e.id;
     const l = document.createElement('span'); l.className = 'lbl'; l.textContent = e.label;
     b.append(c, l);
+    const badge = landBadge(e.id);
+    if (badge) { const s = document.createElement('span'); s.className = 'badge'; s.append(badge); b.append(s); }
     b.insertAdjacentHTML('beforeend', `<span class="k">${KANJI[e.cat]}</span><span class="num"></span><span class="seal">${hanko()}</span>`);
     list.push(b); byTool.set(e.id, b);
   }
@@ -105,7 +107,7 @@ export function createBuildMenu(h: BuildHandlers, hint: ReturnType<typeof create
     catBtns.set(c, b); cats.append(b);
   }
 
-  let open = false, cat: Cat = 'Paths', page = 0, closeTimer = 0;
+  let open = false, cat: Cat = 'Paths', page = 0, closeTimer = 0, lastTool: ToolId = null;
   const pages = () => Math.ceil(cards.get(cat)!.length / PER_HAND);
   const inHand = () => cards.get(cat)!.slice(page * PER_HAND, page * PER_HAND + PER_HAND);
 
@@ -172,6 +174,7 @@ export function createBuildMenu(h: BuildHandlers, hint: ReturnType<typeof create
     document.body.classList.toggle('build-open', open);
     if (open) { deal(false); drawCurrent(); } else h.cancelThumbs();
     build.classList.toggle('on', open || build.classList.contains('active'));
+    select.classList.toggle('on', !open && lastTool === null);
   };
   showCat(cat);
   // a press anywhere else puts the hand away
@@ -198,7 +201,8 @@ export function createBuildMenu(h: BuildHandlers, hint: ReturnType<typeof create
       const building = tool !== null && tool !== 'delete';
       build.classList.toggle('active', building);
       build.classList.toggle('on', open || building);
-      select.classList.toggle('on', tool === null); erase.classList.toggle('on', tool === 'delete');
+      lastTool = tool;
+      select.classList.toggle('on', tool === null && !open); erase.classList.toggle('on', tool === 'delete');
       undo.disabled = !canUndo; redo.disabled = !canRedo;
       // the open category follows the tool (e.g. after picking with a key)
       const e = entries.find((x) => x.id === tool);

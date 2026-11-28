@@ -85,7 +85,7 @@ function createCorner(o: {
     else { clearTimeout(dwell); o.preview(null); }
   };
   const fold = () => { clearTimeout(foldTimer); foldTimer = window.setTimeout(() => setOpen(false), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 420); };
-  head.addEventListener('click', () => setOpen(!isOpen));
+  head.addEventListener('click', (e) => { setOpen(!isOpen); if (e.detail > 0) head.blur(); });
   addEventListener('pointerdown', (e) => { if (isOpen && !el.contains(e.target as Node)) setOpen(false); });
 
   let lastGlyph = '';
@@ -144,7 +144,7 @@ export function createClockPanel(clock: Clock, h: ClockHandlers) {
   });
   const daySub = () => `Day ${clock.day} · ${clock.label}`;
   const syncSeason = () => seasonCorner.set(season, season, SEASON_KANJI[season], `${SEASONS[season].label}${letChange ? ', cycling' : ''}`, daySub(), letChange);
-  const syncWeather = () => weatherCorner.set(weather, weather, () => bozu(weather), WEATHER_LABEL[weather], autoWeather ? 'Auto' : '', autoWeather);
+  const syncWeather = () => weatherCorner.set(weather, weather, () => bozu(weather), WEATHER_LABEL[weather], autoWeather ? 'Auto' : 'Auto off', autoWeather);
 
   // ---------- the incense clock ----------
   const el = document.createElement('div');
@@ -160,8 +160,8 @@ export function createClockPanel(clock: Clock, h: ClockHandlers) {
   document.body.append(el);
   const track = el.querySelector<HTMLElement>('.track')!, marks = [...el.querySelectorAll<HTMLElement>('.m')];
   const play = el.querySelector<HTMLButtonElement>('.play')!, speed = el.querySelector<HTMLButtonElement>('.speed')!;
-  play.addEventListener('click', () => { clock.playing = !clock.playing; sync(); h.changed(); });
-  speed.addEventListener('click', () => { clock.speed = clock.speed === 1 ? 4 : 1; sync(); h.changed(); });
+  play.addEventListener('click', (e) => { clock.playing = !clock.playing; sync(); h.changed(); if (e.detail > 0) play.blur(); });
+  speed.addEventListener('click', (e) => { clock.speed = clock.speed === 1 ? 4 : 1; sync(); h.changed(); if (e.detail > 0) speed.blur(); });
   // drag the ember along the stick to change the time
   let dragging = false;
   const hourAt = (e: PointerEvent) => {

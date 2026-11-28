@@ -18,6 +18,8 @@ export const THUMB = 40;
 /** How much of the cliff shows below the diorama's ground. */
 const SKIRT = 0.28;
 const PATCH: readonly [number, number, number, number] = [N - 9, N - 9, N - 1, N - 1];
+/** Tools whose previews stand on the larger, raised land patch. */
+const LAND_TOOLS = new Set<ThumbId>(['lower', 'flatten', 'removeLand', 'restoreLand']);
 type ThumbCanvas = HTMLCanvasElement | OffscreenCanvas;
 interface PendingRead { id: ThumbId; canvas: ThumbCanvas; buffer: WebGLBuffer; sync: WebGLSync; generation: number }
 
@@ -142,7 +144,7 @@ export class Thumbs {
   private one(id: ThumbId, look: Look, season: Season, elev: number, canvas: ThumbCanvas) {
     const W = this.world, item = id in ITEMS ? ITEMS[id as ItemId] : null;
     // the diorama: an rw × rd patch of tiles in the island's far corner (its +x / +z cliffs face the camera)
-    const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.habitat === 'water' ? [4, 4] : item.habitat ? [3, 3] : item.canopy ? [2, 2] : [1, 1]) : id === 'water' ? [4, 4] : [3, 3];
+    const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.habitat === 'water' ? [4, 4] : item.habitat ? [3, 3] : item.canopy ? [2, 2] : [1, 1]) : id === 'water' || LAND_TOOLS.has(id) ? [4, 4] : [3, 3];
     const x0 = N - rw, z0 = N - rd;
     W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.bridgeKind.fill(0); W.hint.fill(-1); W.hill.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));
@@ -171,15 +173,21 @@ export class Thumbs {
     } else if (id === 'raise') { // a little two-step hill
       for (const [lx, lz, lv] of [[1, 1, 1], [2, 1, 1], [1, 2, 1], [2, 2, 2]]) set(lx, lz, (i) => { W.h[i] = lv; });
     }
-    else if (id === 'lower') set(1, 1, (i) => { W.h[i] = -1; });
+    // The land tools stand on a 4×4 patch raised a step, so a pit or a cut shows real cliff faces.
+    // Lower: a square pit dug into the middle.
+    else if (id === 'lower') {
+      for (let lz = 0; lz < 4; lz++) for (let lx = 0; lx < 4; lx++) set(lx, lz, (i) => { W.h[i] = lx >= 1 && lx <= 2 && lz >= 1 && lz <= 2 ? 0 : 1; });
+    }
+    // Flatten: wide, even ground with only a low ledge left along the back
     else if (id === 'flatten') {
-      for (const [lx, lz, lv] of [[0, 1, 1], [1, 1, 1], [2, 1, -1], [2, 2, -1]]) set(lx, lz, (i) => { W.h[i] = lv; });
-    } else if (id === 'removeLand') {
-      set(1, 1, (i) => { W.land[i] = 0; });
-    } else if (id === 'restoreLand') {
-      for (const [lx, lz] of [[0, 0], [1, 0], [0, 1]]) {
-        set(lx, lz, (i) => { W.land[i] = 0; });
-      }
+      for (const [lx, lz] of [[0, 0], [1, 0], [2, 0], [0, 1]]) set(lx, lz, (i) => { W.h[i] = 1; });
+    }
+    // Remove land: a square bite cut out of the island's corner, its cliffs wrapping round the gap
+    else if (id === 'removeLand' || id === 'restoreLand') {
+      for (let lz = 0; lz < 4; lz++) for (let lx = 0; lx < 4; lx++) set(lx, lz, (i) => { W.h[i] = 1; });
+      // Restore land: the same corner with the bite almost filled back in
+      const bite = id === 'removeLand' ? [[2, 2], [3, 2], [2, 3], [3, 3]] : [[3, 3]];
+      for (const [lx, lz] of bite) set(lx, lz, (i) => { W.land[i] = 0; });
     }
     // items share the same plain patch: only rebuild the scratch land when it differs from the last one
     // Plain item dioramas share one flat island; their visible footprint is set by clipping and camera.
@@ -215,14 +223,17 @@ export class Thumbs {
 
     // clip everything outside the patch, and the cliff below a short skirt
     this.planes[0].constant = -(x0 - HALF); this.planes[1].constant = -(z0 - HALF);
-    this.planes[2].constant = SKIRT;
+    // (dug ground sits below the island's surface: the skirt starts under its floor)
+    let lowest = 0;
+    for (let lz = 0; lz < rd; lz++) for (let lx = 0; lx < rw; lx++) lowest = Math.min(lowest, W.h[W.idx(x0 + lx, z0 + lz)]);
+    this.planes[2].constant = SKIRT - lowest * LH;
 
     // fit the camera around the patch and the item (default view: looking from +x +z)
     const az = Math.PI / 4, dir = new THREE.Vector3(Math.cos(elev) * Math.sin(az), Math.sin(elev), Math.cos(elev) * Math.cos(az));
     const center = new THREE.Vector3(cx, 0, cz);
     this.cam.position.copy(center).addScaledVector(dir, 50); this.cam.up.set(0, 1, 0); this.cam.lookAt(center);
     this.cam.updateMatrixWorld();
-    const box = new THREE.Box3(new THREE.Vector3(x0 - HALF, -SKIRT, z0 - HALF), new THREE.Vector3(N - HALF, Math.max(0, ...W.h) * LH, N - HALF));
+    const box = new THREE.Box3(new THREE.Vector3(x0 - HALF, -SKIRT + lowest * LH, z0 - HALF), new THREE.Vector3(N - HALF, Math.max(0, ...W.h) * LH, N - HALF));
     if (model) box.union(new THREE.Box3().setFromObject(model));
     const inv = this.cam.matrixWorldInverse, p = new THREE.Vector3();
     let x1 = Infinity, x2 = -Infinity, y1 = Infinity, y2 = -Infinity;

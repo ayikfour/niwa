@@ -173,6 +173,9 @@ body.build-open .hand.dealt .card.on { transform: rotate(var(--a)) translateY(-3
 .hand .card .lbl { font: 800 15px/1.2 var(--f-card); text-align: center; text-wrap: balance; }
 .hand .card .k { position: absolute; left: 9px; bottom: 8px; font: 700 14px/1 var(--f-card); color: var(--shu); }
 .hand .card .num { position: absolute; right: 9px; bottom: 9px; font: 700 12px/1 var(--f-card); color: var(--ink-2); }
+/* a land tool's badge, pinned to the thumbnail's corner */
+.hand .card .badge { position: absolute; left: 14px; top: 14px; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--paper); box-shadow: 0 0 0 2px var(--lacquer), 0 2px 4px rgba(0, 0, 0, .3); }
+.hand .card .badge canvas { width: 18px; height: 18px; filter: none; }
 .hand .card .seal { position: absolute; right: -16px; top: -16px; width: 54px; height: 54px; opacity: 0; pointer-events: none; }
 .hand .card .seal svg { display: block; width: 100%; height: 100%; }
 .hand .card.on .seal { opacity: 1; animation: press .38s cubic-bezier(.2, 1.5, .4, 1); }
