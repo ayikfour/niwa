@@ -85,6 +85,8 @@ let season: SeasonName = saved?.meta.season ?? 'spring';
 let cur: Season = SEASONS[season], fadeFrom: Season = cur, fadeT = 1;
 const world = World.starter();
 const terrain = new Terrain(world, cur.ground, undefined, true);
+// land edits settle instead of snapping: grass and paths read the offsets in their shaders, objects ride their holders
+U.uSettleMap.value = terrain.offsetMap; U.uSettleSpan.value.set(HALF, N);
 scene.add(terrain.group);
 const objects = new Objects(world, cur), fx = new Fx();
 objects.fx = fx; // off until the island has loaded: only the player's own edits play
@@ -392,6 +394,7 @@ function refreshLand(): boolean {
     ecology.refresh(ecoAreas);
     for (const area of ecoAreas) objects.reconsider(worldBox(area));
   }
+  terrain.settleTime = fx.landTime; terrain.riseFrom = TUNE.fx.landRise;
   terrain.updateHeights(updatedAreas, outlines, pinned);
   if (!stroking) terrain.retint(ecoAreas);
   if (wet) {
@@ -785,6 +788,11 @@ function frame(now: number) {
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt, rig.k);
   objects.update(U.uTime.value);
+  // settling land carries what stands on it; once it's still, the reflections trace things where they rest
+  const wasSettling = terrain.settling, settling = terrain.updateSettle(dt * TUNE.fx.slowMotion);
+  U.uSettleOn.value = settling ? 1 : 0;
+  if (settling || wasSettling) objects.rideLand(settling ? terrain.offset : null);
+  if (wasSettling && !settling) { fx.version++; waterLifeDirty = true; }
   const fxSettled = fx.version;
   fx.update(dt, rig.k);
   if (fx.version !== fxSettled) waterLifeDirty = true; // placed things came to rest: the reflections trace them where they stand
@@ -899,5 +907,7 @@ function streetStudy(seed: number) {
 }
 
 fx.enabled = true;
+terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
+terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
 Object.assign(window, { niwa: { fx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

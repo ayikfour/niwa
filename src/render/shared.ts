@@ -82,6 +82,9 @@ export const U = {
   uSnowMap: { value: null as THREE.Texture | null }, uSnowMapOn: { value: 0 },
   // the season's accent (blossom, autumn reds) as small flecks on solid canopies
   uAccent: { value: new THREE.Vector3(1, 1, 1) }, uAccentShare: { value: 0 },
+  // land settling after an edit (world/terrain): per tile, how far its ground shows from where it now is; what
+  // stands on the ground (grass) rides along. uSettleSpan: (half the canvas, its tiles) to map world xz to the map.
+  uSettleMap: { value: null as THREE.Texture | null }, uSettleOn: { value: 0 }, uSettleSpan: { value: new THREE.Vector2(24, 48) },
 };
 
 export const NOISE = `
@@ -404,6 +407,8 @@ export interface ToonOpts {
   clumps?: boolean;
   /** With clumps: sprinkle the season's accent colour as flecks. */
   accent?: boolean;
+  /** Rides on settling land (uSettleMap), sampled where each vertex (a billboard: its anchor) stands: grass, paths. */
+  settle?: boolean;
   /** Sway in the wind like a tree crown (clumps always do): branches that carry a crown. */
   sway?: boolean;
   /**
@@ -433,7 +438,7 @@ export interface ToonOpts {
   pathFallback?: string;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0, pathCodes = 0, pathFallback }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0, pathCodes = 0, pathFallback, settle = false }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   if (pathCodes) m.defines = { PATH_CODES: pathCodes.toFixed(1) };
   m.onBeforeCompile = (s) => {
@@ -457,6 +462,10 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (clumps || sway) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
+    if (settle) vs = 'uniform sampler2D uSettleMap;\nuniform float uSettleOn;\nuniform vec2 uSettleSpan;\n' + vs.replace('#include <project_vertex>',
+      `if (uSettleOn > 0.5) { vec2 at = (modelMatrix * vec4(${billboard ? 'position' : 'transformed'}, 1.0)).xz;
+    transformed.y += texture2D(uSettleMap, (at + uSettleSpan.x) / uSettleSpan.y).r; }
+  #include <project_vertex>`);
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
     const shadowSample = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
@@ -535,6 +544,6 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     }
     s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${sway}-${!!rock}-${!!gridTiles}-${strata}-${pathCodes}-${!!pathFallback}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${sway}-${!!rock}-${!!gridTiles}-${strata}-${pathCodes}-${!!pathFallback}-${settle}`;
   return m;
 }

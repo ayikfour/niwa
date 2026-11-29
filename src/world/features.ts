@@ -33,7 +33,7 @@ function makePathLayer(showGrid: boolean) {
   const img = ctx.createImageData(PX, PX);
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true, form: 0.45, gridTiles: showGrid ? N : 0, pathCodes: PX });
+  const mat = toonMat({ map: tex, alphaTest: 0.5, snowMix: 0.5, ground: true, form: 0.45, gridTiles: showGrid ? N : 0, pathCodes: PX, settle: true });
   mat.polygonOffset = true; mat.polygonOffsetFactor = -1; mat.polygonOffsetUnits = -1;
   return { ctx, img, tex, mat };
 }

@@ -4,6 +4,7 @@ import { NOISE, U } from '../render/shared';
 import type { SeasonName } from './seasons';
 import { Objects, type Rec } from './objects';
 import { TUNE } from '../tune';
+import { pulse, settle } from './settle';
 
 const F = TUNE.fx;
 
@@ -33,22 +34,6 @@ const leaveTime = (k: Kind) => k === 'building' ? F.buildingOut : k === 'tree' ?
 const MAX_ACTIVE = 64;
 const MAX_PUFFS = 640;
 
-// An under-damped spring (damping 0.75 overshoots by about 2.8%) tuned to be within 2% of rest by the end.
-const zeta = () => Math.min(0.99, Math.max(0.3, F.damping));
-/** Step response 0 → 1 over a normalised time u (0..1), settling at 1. */
-function settle(u: number) {
-  if (u <= 0) return 0;
-  if (u >= 1) return 1;
-  const z = zeta(), zd = Math.sqrt(1 - z * z), w = 4 / z, e = Math.exp(-z * w * u);
-  return 1 - e * (Math.cos(w * zd * u) + (z / zd) * Math.sin(w * zd * u));
-}
-/** Impulse response, peaking at 1: a single soft squash that eases back with a faint rebound. */
-function pulse(u: number) {
-  if (u <= 0 || u >= 1) return 0;
-  const z = zeta(), zd = Math.sqrt(1 - z * z), w = 4 / z, peak = Math.atan(zd / z) / (w * zd);
-  const f = (t: number) => Math.exp(-z * w * t) * Math.sin(w * zd * t);
-  return f(u) / f(peak);
-}
 const easeIn = (u: number) => u * u;
 
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -149,6 +134,17 @@ function dissolve(body: THREE.Group) {
   };
 }
 
+/** A piece of land breaking off the island: it drops away, turning a little, and dissolves as it falls. */
+/**
+ * A tile of removed land: its turf dithers away where it lay while soil and turf crumble off it and pour down
+ * into the void (they also cover the new rock edge appearing).
+ */
+interface Chunk {
+  mesh: THREE.Mesh; t: number; dur: number; cut: { value: number }; restore: () => void;
+  box: THREE.Box3; turf: THREE.Color; owed: number;
+}
+const SOIL = new THREE.Color(0.5, 0.42, 0.32), SOIL_DARK = new THREE.Color(0.36, 0.3, 0.23);
+
 interface Puff { x: number; y: number; z: number; vx: number; vy: number; vz: number; drag: number; fall: number; age: number; life: number; size: number; color: THREE.Color }
 interface Burst { at: number; done: boolean; fire: () => void }
 
@@ -197,6 +193,7 @@ export class Fx {
   private points: THREE.Points;
   private season: SeasonName = 'spring';
   private settledArrivals = false;
+  private chunks: Chunk[] = [];
 
   constructor() {
     const g = new THREE.BufferGeometry();
@@ -269,6 +266,59 @@ export class Fx {
     return true;
   }
 
+  /** Seconds a land edit settles over (0: snap, while loading or with reduced motion). */
+  get landTime() { return !this.enabled || reduced() ? 0 : this.time(F.landSettle); }
+
+  /** A tile's ground started to settle: a little soil kicked up (dy > 0, raised) or crumbling in (dug). */
+  land(x: number, y: number, z: number, dy: number, appeared: boolean) {
+    if (!this.enabled || reduced()) return;
+    const n = Math.round(this.dust(appeared ? 3 : 2) * F.landDust);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, r = 0.25 + Math.random() * 0.3, sp = 0.3 + Math.random() * 0.4;
+      this.emit(x + Math.cos(a) * r, y + 0.05, z + Math.sin(a) * r, Math.cos(a) * sp, dy > 0 ? 0.4 + Math.random() * 0.3 : 0.15, Math.sin(a) * sp,
+        0.4 + Math.random() * 0.3, 5 + Math.random() * 3, DUST);
+    }
+  }
+
+  /** A tile of land was removed: its patch of ground (as it stood) dissolves in place and crumbles into the void. */
+  drop(patch: THREE.BufferGeometry, material: THREE.Material) {
+    if (!this.enabled || reduced() || this.chunks.length >= 64) { patch.dispose(); return; }
+    const mesh = new THREE.Mesh(patch, material), box = patch.boundingBox!.clone();
+    mesh.castShadow = true;
+    const holder = new THREE.Group();
+    holder.add(mesh);
+    const d = dissolve(holder);
+    this.group.add(holder);
+    // the turf's own colour (as tinted on the island), for the green crumbs
+    const col = patch.attributes.color as THREE.BufferAttribute, turf = new THREE.Color();
+    for (let i = 0; i < col.count; i += 7) turf.r += col.getX(i), turf.g += col.getY(i), turf.b += col.getZ(i);
+    turf.multiplyScalar(1 / Math.ceil(col.count / 7));
+    this.chunks.push({ mesh, t: 0, dur: this.time(F.landOut), cut: d.cut, box, turf, owed: 0,
+      restore: () => { this.group.remove(holder); d.restore(); patch.dispose(); } });
+  }
+
+  /** Removed land dissolving, and its crumbs (dt: seconds). */
+  private crumble(dt: number) {
+    const band = Math.max(0.05, F.dissolveBand);
+    this.chunks = this.chunks.filter((k) => {
+      k.t += dt;
+      const u = Math.min(1, k.t / k.dur), e = u * u * (3 - 2 * u), b = k.box, h = b.max.y - b.min.y;
+      k.cut.value = b.max.y + band * 1.4 - (h + 2.8 * band) * e;
+      // crumbs shed while it goes, most at first; each drops from where the ground still was
+      k.owed += F.landCrumble * 34 * (1.4 - u) * dt * (this.quiet ? 0.5 : 1);
+      for (; k.owed >= 1; k.owed--) {
+        const x = b.min.x + Math.random() * (b.max.x - b.min.x), z = b.min.z + Math.random() * (b.max.z - b.min.z);
+        const turf = Math.random() < 0.35, c = turf ? k.turf : Math.random() < 0.5 ? SOIL : SOIL_DARK;
+        const a = Math.random() * Math.PI * 2, sp = Math.random() * 0.25;
+        this.emit(x, b.min.y + Math.random() * h - (turf ? 0 : 0.1), z, Math.cos(a) * sp, 0.15 + Math.random() * 0.3, Math.sin(a) * sp,
+          0.9 + Math.random() * 0.5, 3 + Math.random() * 2.5, c, 0.6, 5 + Math.random() * 3);
+      }
+      if (u < 1) return true;
+      k.restore();
+      return false;
+    });
+  }
+
   /** Tuning: play an object's arrival or departure again where it stands (a departure springs back at the end). */
   replay(rec: Rec, body: THREE.Group, blobs: THREE.Mesh | null, root: THREE.Object3D, out: boolean) {
     const prev = this.runs.get(rec.id);
@@ -337,7 +387,8 @@ export class Fx {
     const y0 = Math.min(box.min.y, p.y), y1 = Math.max(box.max.y, y0 + 0.1), band = Math.max(0.05, F.dissolveBand);
     const x0 = box.min.x, x1 = box.max.x, z0 = box.min.z, z1 = box.max.z;
     const d = dissolve(body);
-    const cutAt = (u: number) => y1 + band - (y1 - y0 + 2 * band) * (u * u * (3 - 2 * u));
+    // (the ragged edge reaches 0.35 of a band either side: start and end that far out, so nothing goes early or stays)
+    const cutAt = (u: number) => y1 + band * 1.4 - (y1 - y0 + 2.8 * band) * (u * u * (3 - 2 * u));
     // motes per second: by how much ground the object covers
     const rate = (8 + 30 * (x1 - x0) * (z1 - z0) / 4) * F.motes * (this.quiet ? 0.5 : 1);
     let owed = 0;
@@ -461,6 +512,7 @@ export class Fx {
     };
     for (const r of [...this.runs.values()]) if (step(r)) this.finish(r);
     this.leaving = this.leaving.filter((r) => { if (!step(r)) return true; this.free(r); return false; });
+    if (this.chunks.length) this.crumble(dt);
     if (this.settledArrivals && !this.runs.size) { this.settledArrivals = false; this.version++; }
 
     // dust: drifts out, slows, rises (or falls, for leaves and droplets) and dithers away

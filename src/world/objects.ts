@@ -583,6 +583,14 @@ export class Objects {
     if (g && g !== m.geometry) { m.geometry.dispose(); m.geometry = g; }
   }
 
+  /** Ride on settling land: each object shows the offset of the tile it stands on (null: all back in place). */
+  rideLand(offset: Float32Array | null) {
+    for (const { rec, holder } of this.live.values()) {
+      const [tx, tz] = this.world.tileAt(rec.x, rec.z);
+      holder.position.y = offset && this.world.inBounds(tx, tz) ? offset[this.world.idx(tx, tz)] : 0;
+    }
+  }
+
   /** Tuning: play an object's arrival (or departure) effect again without changing anything. */
   replayFx(id: number, out: boolean) {
     const l = this.live.get(id);

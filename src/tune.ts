@@ -124,6 +124,8 @@ export const TUNE = {
     smallIn: 0.2, smallDrop: 0.2, smallOut: 0.25,
     /** Removal dithers away from the top down: how soft the edge is (world units), and the pale motes it sheds. */
     dissolveBand: 0.35, motes: 1,
+    /** Land: raised, dug and restored ground settles over this long; removed land dissolves over landOut, crumbling. */
+    landSettle: 0.2, landRise: 1.2, landOut: 0.45, landCrumble: 1, landDust: 1,
     plantIn: 0.16, plantStagger: 0.06,
     move: 0.22, moveLift: 0.15, turn: 0.22,
     /** Dust: how many puffs, how big, how long they last (1 = as designed). */

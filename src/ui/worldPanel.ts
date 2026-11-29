@@ -80,6 +80,7 @@ const EFFECTS = {
   },
   small: { smallIn: [X.smallIn, 0.05, 0.6, 0.01], smallDrop: [X.smallDrop, 0, 1, 0.05], smallOut: [X.smallOut, 0.05, 1, 0.01] },
   moveTurn: { move: [X.move, 0.05, 0.6, 0.01], moveLift: [X.moveLift, 0, 0.6, 0.01], turn: [X.turn, 0.05, 0.6, 0.01] },
+  land: { landSettle: [X.landSettle, 0.05, 1, 0.01], landRise: [X.landRise, 0, 3, 0.05], landOut: [X.landOut, 0.1, 1.5, 0.05], landCrumble: [X.landCrumble, 0, 3, 0.1], landDust: [X.landDust, 0, 3, 0.1] },
   dissolve: { dissolveBand: [X.dissolveBand, 0.05, 1.5, 0.05], motes: [X.motes, 0, 3, 0.1] },
   dust: { dust: [X.dust, 0, 3, 0.1], dustSize: [X.dustSize, 0.3, 3, 0.05], dustLife: [X.dustLife, 0.3, 3, 0.05] },
 };

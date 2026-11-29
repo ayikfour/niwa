@@ -7,6 +7,7 @@ import { CARVE } from './hydro';
 import { brinkOffset, steppedRows } from './water';
 import { ecologyTint, type Conditions, type Ecology } from './ecology';
 import { fallWetness, rimBlocks, rimSlabs, type RimBlock, type RimSlab } from './rimRocks';
+import { settle } from './settle';
 import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
 
 /** Ground vertices per tile edge: one per plateau-field sample, so cliff faces have shape. */
@@ -38,6 +39,12 @@ const SCREE_MIN = 2;
 const CHUNK = 8, CHUNKS = Math.ceil(N / CHUNK);
 /** One chunk's wall and scree meshes, with the walls' untinted rock colour and grass share per vertex. */
 interface Chunk { walls: THREE.Mesh | null; scree: THREE.Mesh | null; rock: Float32Array; grass: Float32Array }
+
+/**
+ * A tile easing from what it showed to its new shape: its vertex patch's heights and normals, from and to (the
+ * normals come from the heightfield, so they're carried too, or the cliff shading would jump ahead of the land).
+ */
+interface Settle { t: number; dur: number; from: Float32Array; to: Float32Array; nFrom: Float32Array | null; nTo: Float32Array | null }
 
 /** Index entries per tile: two triangles per cell of its (SUB+1)² vertex patch. */
 const TILE_INDICES = SUB * SUB * 6;
@@ -245,6 +252,21 @@ export class Terrain {
   private eco = new Float32Array(0);
   private conditions: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
 
+  // ---------- land settling (edit effects) ----------
+  /** Seconds a land edit takes to settle (0: edits snap, as while the island loads). Set by main from TUNE.fx. */
+  settleTime = 0;
+  /** How far below its place restored land rises from (world units). */
+  riseFrom = 1.2;
+  /** Tiles easing from the heights they showed to their new ones (per tile: its vertex patch's y values). */
+  private morph = new Map<number, Settle>();
+  /** Per tile: how far its ground shows above (or below) where it now is, for what stands on it (grass, objects). */
+  readonly offset = new Float32Array(N * N);
+  readonly offsetMap = new THREE.DataTexture(this.offset, N, N, THREE.RedFormat, THREE.FloatType);
+  /** A tile's ground starts to settle (dy: how far it moves; appeared: restored land rising into place). */
+  onSettle?: (tx: number, tz: number, dy: number, appeared: boolean) => void;
+  /** A tile's land was removed: its patch of ground as it stood, to break off and fall. */
+  onDrop?: (tx: number, tz: number, patch: THREE.BufferGeometry, material: THREE.Material) => void;
+
   constructor(private world: World, ground: string, private region?: readonly [number, number, number, number],
     private showGrid = false) { this.build(ground); }
 
@@ -252,6 +274,7 @@ export class Terrain {
     if (this.region) this.world.updatePlateau(...this.region);
     else this.world.updatePlateau();
     this.top?.geometry.dispose();
+    this.morph.clear(); this.offset.fill(0); this.offsetMap.needsUpdate = true;
     for (const chunk of this.chunks.values()) this.disposeChunk(chunk);
     this.chunks.clear();
     this.group.clear();
@@ -405,12 +428,24 @@ export class Terrain {
     const p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute;
     const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array;
     const index = g.index!, I = index.array as Uint32Array;
+    const settling = this.settleTime > 0;
     for (const [tx0, tz0, tx1, tz1] of areas) {
       this.updateShade(tx0 * K2, tz0 * K2, (tx1 + 1) * K2, (tz1 + 1) * K2);
       for (let tz = tz0; tz <= tz1; tz++) {
         const first = (tz * N + tx0) * per, end = (tz * N + tx1 + 1) * per;
+        /** Tiles of this row that settle: written back to the heights they show once the normals are done. */
+        const shown: number[] = [];
         for (let tx = tx0; tx <= tx1; tx++) {
           const tile = W.idx(tx, tz), v0 = tile * per;
+          // what this tile shows now (drawn, maybe mid-settle), before its new heights are written
+          const wasLand = I[tile * TILE_INDICES] !== I[tile * TILE_INDICES + 1], hasLand = W.hasLand(tx, tz);
+          let before: Float32Array | null = null, beforeN: Float32Array | null = null;
+          if (settling && wasLand) {
+            before = new Float32Array(per);
+            for (let k = 0; k < per; k++) before[k] = P[(v0 + k) * 3 + 1];
+            beforeN = (g.attributes.normal.array as Float32Array).slice(v0 * 3, (v0 + per) * 3);
+            if (!hasLand) { this.morph.delete(tile); this.onDrop?.(tx, tz, this.patchOf(tile), this.top.material as THREE.Material); }
+          }
           for (let v = v0; v < v0 + per; v++) {
             const local = v - v0, i = local % (SUB + 1), j = Math.floor(local / (SUB + 1));
             let x = P[v * 3], z = P[v * 3 + 2];
@@ -426,13 +461,20 @@ export class Terrain {
           }
           if (!walls) walls = this.hasWall(tx, tz);
           // Land may have come or gone here.
-          writeTileIndex(I, tile, W.hasLand(tx, tz));
+          writeTileIndex(I, tile, hasLand);
+          if (settling && hasLand && this.settleFrom(tile, v0, before, beforeN, P)) shown.push(tile);
         }
         index.addUpdateRange((tz * N + tx0) * TILE_INDICES, (tx1 - tx0 + 1) * TILE_INDICES);
         index.needsUpdate = true;
         this.writeNormals(g, first, end);
         this.sampleEco(g, first, end);
         this.recolor(this.ground, first, end);
+        const NA = g.attributes.normal.array as Float32Array;
+        for (const tile of shown) {
+          const m = this.morph.get(tile);
+          if (m && !m.nTo) m.nTo = NA.slice(tile * per * 3, (tile + 1) * per * 3); // the new shape's normals, just written
+          this.showMorph(tile, P, NA);
+        }
         for (const [att, size] of [[p, 3], [lip, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
           (att as THREE.BufferAttribute).addUpdateRange(first * size, (end - first) * size);
           att.needsUpdate = true;
@@ -449,6 +491,75 @@ export class Terrain {
     for (const id of dirty) this.rebuildChunk(id, walls || !!this.chunks.get(id)?.walls);
   }
 
+
+  /**
+   * After a tile's new heights are written (P holds them): start it settling from what it showed (`before`;
+   * null: land restored, which rises from below). Returns true when it settles (its shown heights differ).
+   */
+  private settleFrom(tile: number, v0: number, before: Float32Array | null, beforeN: Float32Array | null, P: Float32Array) {
+    const per = (SUB + 1) * (SUB + 1), to = new Float32Array(per);
+    for (let k = 0; k < per; k++) to[k] = P[(v0 + k) * 3 + 1];
+    const was = this.morph.get(tile);
+    // already settling toward these same heights (a stroke refreshing as it goes): carry on as it was
+    if (was && was.to.every((y, k) => Math.abs(y - to[k]) < 1e-3)) return true;
+    const from = before ?? to.map((y) => y - this.riseFrom);
+    let dy = 0;
+    for (let k = 0; k < per; k++) if (Math.abs(to[k] - from[k]) > Math.abs(dy)) dy = to[k] - from[k];
+    if (Math.abs(dy) < 1e-3) { this.morph.delete(tile); return false; }
+    this.morph.set(tile, { t: 0, dur: this.settleTime, from, to, nFrom: beforeN, nTo: null });
+    this.onSettle?.(tile % N, Math.floor(tile / N), dy, !before);
+    return true;
+  }
+
+  /** Write a settling tile's shown heights and normals into the vertex arrays (P, NA), and note its offset. */
+  private showMorph(tile: number, P: Float32Array, NA: Float32Array) {
+    const m = this.morph.get(tile);
+    if (!m) return;
+    const per = (SUB + 1) * (SUB + 1), v0 = tile * per, s = settle(Math.min(1, m.t / m.dur));
+    for (let k = 0; k < per; k++) P[(v0 + k) * 3 + 1] = m.from[k] + (m.to[k] - m.from[k]) * s;
+    if (m.nFrom && m.nTo) for (let k = 0; k < per; k++) {
+      const i = k * 3, x = m.nFrom[i] + (m.nTo[i] - m.nFrom[i]) * s, y = m.nFrom[i + 1] + (m.nTo[i + 1] - m.nFrom[i + 1]) * s;
+      const z = m.nFrom[i + 2] + (m.nTo[i + 2] - m.nFrom[i + 2]) * s, l = Math.hypot(x, y, z) || 1, o = (v0 + k) * 3;
+      NA[o] = x / l; NA[o + 1] = y / l; NA[o + 2] = z / l;
+    }
+    const mid = (SUB / 2) * (SUB + 1) + SUB / 2;
+    this.offset[tile] = (m.from[mid] - m.to[mid]) * (1 - s);
+  }
+
+  /** Is any land still settling? */
+  get settling() { return this.morph.size > 0; }
+
+  /** Ease settling land toward its new heights (dt: seconds). Returns true while any is still moving. */
+  updateSettle(dt: number) {
+    if (!this.morph.size) return false;
+    const g = this.top.geometry, p = g.attributes.position as THREE.BufferAttribute, P = p.array as Float32Array;
+    const n = g.attributes.normal as THREE.BufferAttribute, NA = n.array as Float32Array;
+    const per = (SUB + 1) * (SUB + 1);
+    for (const [tile, m] of this.morph) {
+      m.t += dt;
+      this.showMorph(tile, P, NA);
+      p.addUpdateRange(tile * per * 3, per * 3);
+      n.addUpdateRange(tile * per * 3, per * 3);
+      if (m.t >= m.dur) { this.morph.delete(tile); this.offset[tile] = 0; }
+    }
+    p.needsUpdate = true; n.needsUpdate = true;
+    this.offsetMap.needsUpdate = true;
+    return this.morph.size > 0;
+  }
+
+  /** A copy of one tile's patch of ground as it is drawn now (for land that breaks off). */
+  private patchOf(tile: number) {
+    const g = this.top.geometry, per = (SUB + 1) * (SUB + 1), v0 = tile * per, out = new THREE.BufferGeometry();
+    for (const [name, att] of Object.entries(g.attributes)) {
+      const a = att as THREE.BufferAttribute, n = a.itemSize;
+      out.setAttribute(name, new THREE.BufferAttribute((a.array as Float32Array).slice(v0 * n, (v0 + per) * n), n));
+    }
+    const index = new Uint32Array(TILE_INDICES);
+    writeTileIndex(index, 0, true);
+    out.setIndex(new THREE.BufferAttribute(index, 1));
+    out.computeBoundingBox(); out.computeBoundingSphere();
+    return out;
+  }
 
   /** Loose rocks at the foot of tall interior cliffs, for the tiles of one chunk. */
   private buildScree([tx0, tz0, tx1, tz1]: TileRect) {
