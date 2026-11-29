@@ -59,6 +59,33 @@ const BUILDINGS = {
   buildings: { roofPitch: [T.buildings.roofPitch, 0.6, 1.6, 0.05], houseScale: [T.buildings.houseScale, 0.5, 1, 0.02], windowGlow: col(T.buildings.windowGlow), smoke: [T.buildings.smoke, 0, 1, 0.05] },
 };
 
+const X = T.fx;
+/** Edit effects: every folder writes into TUNE.fx (read as each effect starts, so no rebuild). */
+const EFFECTS = {
+  replay: {
+    place: { type: 'action' as const, label: 'Replay place (selected, else nearest)' },
+    remove: { type: 'action' as const, label: 'Replay remove' },
+  },
+  feel: {
+    speed: [X.speed, 0.25, 3, 0.05], slowMotion: [X.slowMotion, 0.05, 1, 0.05],
+    damping: [X.damping, 0.4, 0.99, 0.01], undoTime: [X.undoTime, 0.2, 1, 0.05],
+    reducedMotion: X.reducedMotion, fadeTime: [X.fadeTime, 0.05, 1, 0.01],
+  },
+  building: {
+    buildingIn: [X.buildingIn, 0.1, 0.8, 0.01], buildingDrop: [X.buildingDrop, 0, 1.5, 0.05], buildingSquash: [X.buildingSquash, 0, 0.12, 0.005],
+    buildingOut: [X.buildingOut, 0.1, 1.5, 0.01],
+  },
+  plants: {
+    treeIn: [X.treeIn, 0.1, 1, 0.01], treeOut: [X.treeOut, 0.1, 1.5, 0.01],
+    plantIn: [X.plantIn, 0.05, 0.6, 0.01], plantStagger: [X.plantStagger, 0, 0.3, 0.01],
+  },
+  small: { smallIn: [X.smallIn, 0.05, 0.6, 0.01], smallDrop: [X.smallDrop, 0, 1, 0.05], smallOut: [X.smallOut, 0.05, 1, 0.01] },
+  moveTurn: { move: [X.move, 0.05, 0.6, 0.01], moveLift: [X.moveLift, 0, 0.6, 0.01], turn: [X.turn, 0.05, 0.6, 0.01] },
+  land: { landSettle: [X.landSettle, 0.05, 1, 0.01], landRise: [X.landRise, 0, 3, 0.05], landOut: [X.landOut, 0.1, 1.5, 0.05], landCrumble: [X.landCrumble, 0, 3, 0.1], landDust: [X.landDust, 0, 3, 0.1] },
+  dissolve: { dissolveBand: [X.dissolveBand, 0.05, 1.5, 0.05], motes: [X.motes, 0, 3, 0.1] },
+  dust: { dust: [X.dust, 0, 3, 0.1], dustSize: [X.dustSize, 0.3, 3, 0.05], dustLife: [X.dustLife, 0.3, 3, 0.05] },
+};
+
 type Values = Record<string, Record<string, unknown>>;
 
 /** Bring the old default island rim forward without discarding a player's other World panel edits. */
@@ -94,7 +121,7 @@ function migrateIslandEdge() {
   } catch { /* Storage may be unavailable; the current session still uses the code defaults. */ }
 }
 
-export function createWorldPanels(onChange: (groups: Set<TuneGroup>, grass: GrassParams) => void) {
+export function createWorldPanels(onChange: (groups: Set<TuneGroup>, grass: GrassParams) => void, onFx?: (action: string) => void) {
   migrateIslandEdge();
   const grass: GrassParams = { ...DEFAULT_GRASS };
   /** Copy a panel's folders into TUNE (and the grass params), noting which groups changed. */
@@ -106,13 +133,14 @@ export function createWorldPanels(onChange: (groups: Set<TuneGroup>, grass: Gras
         if (!first && ppu && ppu !== PPU) { const u = new URL(location.href); u.searchParams.set('ppu', String(ppu)); location.replace(u); }
         continue;
       }
-      const target = (group === 'grass' ? grass : (TUNE as Record<string, Record<string, unknown>>)[group]) as Record<string, unknown>;
+      const fx = group in EFFECTS && group !== 'replay';
+      const target = (group === 'grass' ? grass : fx ? TUNE.fx : (TUNE as Record<string, Record<string, unknown>>)[group]) as Record<string, unknown>;
       if (!target) continue;
-      for (const [k, x] of Object.entries(body)) if (k in target && target[k] !== x) { target[k] = x; changed.add(group as TuneGroup); }
+      for (const [k, x] of Object.entries(body)) if (k in target && target[k] !== x) { target[k] = x; changed.add(fx ? 'fx' : group as TuneGroup); }
     }
   };
-  const mount = (name: string, id: string, config: object) => {
-    const kit = createDialKit(name, config as never, { id, persist: true, defaultCollapsed: true } as never);
+  const mount = (name: string, id: string, config: object, onAction?: (action: string) => void) => {
+    const kit = createDialKit(name, config as never, { id, persist: true, defaultCollapsed: true, onAction } as never);
     let first = true;
     kit.subscribe((v) => {
       const changed = new Set<TuneGroup>();
@@ -123,5 +151,6 @@ export function createWorldPanels(onChange: (groups: Set<TuneGroup>, grass: Gras
     });
     return kit;
   };
-  return { nature: mount('Nature', 'niwa-nature-1', NATURE), world: mount('World', 'niwa-world-1', WORLD), buildings: mount('Buildings', 'niwa-buildings-1', BUILDINGS) };
+  return { nature: mount('Nature', 'niwa-nature-1', NATURE), world: mount('World', 'niwa-world-1', WORLD), buildings: mount('Buildings', 'niwa-buildings-1', BUILDINGS),
+    effects: mount('Effects', 'niwa-effects-3', EFFECTS, onFx) };
 }

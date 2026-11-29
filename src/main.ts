@@ -16,7 +16,7 @@ import { ITEMS, type ItemId } from './objects/catalog';
 import { History } from './tools/history';
 import { BRUSH, Tools } from './tools/tools';
 import { STROKE } from './tools/gridStroke';
-import { Objects } from './world/objects';
+import { Objects, type Rec } from './world/objects';
 import type { Threshold } from './world/pathNet';
 import { loadStarter, starterLand } from './world/starterScene';
 import { Editor } from './world/edit';
@@ -32,6 +32,8 @@ import { Ecology, canopiesOf, type Canopy } from './world/ecology';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
 import { Clock, PERIOD_HOURS, skyAt, createSky } from './world/sky';
 import { Ambient } from './world/ambient';
+import { Fx } from './world/fx';
+import { BridgeFx } from './world/bridgeFx';
 import { SnowMap } from './world/snowMap';
 import { Weather, type WeatherKind } from './world/weather';
 import { Precip } from './world/precip';
@@ -84,9 +86,13 @@ let season: SeasonName = saved?.meta.season ?? 'spring';
 let cur: Season = SEASONS[season], fadeFrom: Season = cur, fadeT = 1;
 const world = World.starter();
 const terrain = new Terrain(world, cur.ground, undefined, true);
+// land edits settle instead of snapping: grass and paths read the offsets in their shaders, objects ride their holders
+U.uSettleMap.value = terrain.offsetMap; U.uSettleSpan.value.set(HALF, N);
 scene.add(terrain.group);
-const objects = new Objects(world, cur);
-scene.add(objects.group);
+const objects = new Objects(world, cur), fx = new Fx();
+objects.fx = fx; // off until the island has loaded: only the player's own edits play
+fx.setSeason(season);
+scene.add(objects.group, fx.group);
 let grassDirty = false, worldDirty = false, waterTiles = -1;
 objects.onGridChange = () => { worldDirty = true; }; // buildings pin the ground under them (and push grass aside)
 starterLand(new Editor(world, objects));
@@ -101,6 +107,9 @@ else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
 else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
 // (the paths' first build waits until they know the buildings' doors and the growing conditions, further down)
 const water = new Water(world), features = new Features(world, true, false), ambient = new Ambient(world);
+const bridgeFx = features.bridgeFx = new BridgeFx(world, fx); // (from here on, bridges that come and go play)
+scene.add(bridgeFx.group);
+bridgeFx.onIdle = () => { waterLifeDirty = true; }; // (done building: the water mirrors it now)
 // what lives on the water, and the heights its reflections are traced over
 const life = new WaterLife(world), reflectMap = new ReflectMap();
 let waterSaw = '', waterLifeDirty = false;
@@ -234,15 +243,21 @@ function refreshWorld() {
 /** Re-read the water, banks and trees for the reflections and the life on the water. */
 function refreshWaterLife() {
   const records = objects.records, trees = mirroredTrees(objects.models().map(({ rec, crown }) => ({ ...rec, crown })), (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
-  // buildings, lanterns and basins, and the bridges with their supports, mirror too (trees go in as crowns)
-  const solids: MirroredSolid[] = [{ root: features.bridgeGroup, kind: MIRROR.bridge }, { root: features.supportGroup, kind: MIRROR.bridge }, { root: features.stoneBridgeGroup, kind: MIRROR.stone }];
-  for (const { rec, root } of objects.models()) {
-    const def = ITEMS[rec.item];
-    if (def.canopy || def.habitat) continue; // trees are crowns; water and shore plants lie too low to matter
-    solids.push({ root, kind: rec.item === 'torii' ? MIRROR.bridge : def.category === 'Decor' ? MIRROR.stone : def.category === 'Nature' ? MIRROR.plant : MIRROR.building });
+  // buildings, lanterns and basins, and the bridges with their supports, mirror too (trees go in as crowns); what's
+  // still going away (dissolving objects, a bridge's ghost) stays mirrored until it's gone
+  const solids: MirroredSolid[] = [{ root: features.bridgeGroup, kind: MIRROR.bridge }, { root: features.supportGroup, kind: MIRROR.bridge }, { root: features.stoneBridgeGroup, kind: MIRROR.stone }, { root: bridgeFx.group, kind: MIRROR.bridge }];
+  const kindOf = (item: keyof typeof ITEMS) => {
+    const def = ITEMS[item];
+    return def.canopy || def.habitat ? null // trees are crowns; water and shore plants lie too low to matter
+      : item === 'torii' ? MIRROR.bridge : def.category === 'Decor' ? MIRROR.stone : def.category === 'Nature' ? MIRROR.plant : MIRROR.building;
+  };
+  for (const { rec, root } of [...objects.models(), ...fx.leavingSolids().map(({ root, item }) => ({ rec: { item }, root }))]) {
+    const kind = kindOf(rec.item);
+    if (kind !== null) solids.push({ root, kind });
   }
   const models = objects.models();
-  reflectMap.build(world, trees, solids, `${features.bridgeVersion}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';'));
+  // (traced with arriving objects at rest: the water shows where they'll stand, not their first frame)
+  fx.atRest(() => reflectMap.build(world, trees, solids, `${features.bridgeVersion}|${bridgeFx.version}|${fx.version}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';')));
   life.build(trees);
   // wakes form around bridge posts and stepping stones standing in running water
   life.setPosts([...features.wetPosts, ...records.filter((r) => r.item === 'steppingStone')]);
@@ -257,6 +272,8 @@ function mirrorKey() {
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
 const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
+/** The next land refresh replays an undo or redo (its settling, falling land and dust are quieter). */
+let landQuiet = false;
 type Rect = [number, number, number, number];
 const grow = (r: TileRect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
 const worldBox = (r: TileRect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[3] + 1 - HALF] as const;
@@ -268,6 +285,12 @@ const waterIn = (r: TileRect) => { for (let z = r[1]; z <= r[3]; z++) for (let x
 function refreshEdits() { if (refreshLand()) waterLifeDirty = true; }
 /** Refresh what an edit changed; true when the ground, water or bridges did (what the water mirrors and carries). */
 function refreshLand(): boolean {
+  // an undo or redo's land (and bridges) replay quieter: once per refresh, whether or not the ground moved
+  const quiet = fx.quiet;
+  fx.quiet = quiet || landQuiet; landQuiet = false;
+  try { return refreshLandNow(); } finally { fx.quiet = quiet; }
+}
+function refreshLandNow(): boolean {
   worldDirty = false;
   const was = drawn, now = landState();
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
@@ -389,6 +412,7 @@ function refreshLand(): boolean {
     ecology.refresh(ecoAreas);
     for (const area of ecoAreas) objects.reconsider(worldBox(area));
   }
+  terrain.settleTime = fx.landTime; terrain.riseFrom = TUNE.fx.landRise;
   terrain.updateHeights(updatedAreas, outlines, pinned);
   if (!stroking) terrain.retint(ecoAreas);
   if (wet) {
@@ -462,7 +486,8 @@ function catchUp() {
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
 if (BRIDGE_STUDY && ['raised', 'underpass', 'underpass-edge', 'underpass-wide', 'junction', 'junction-wood', 'staggered-raised', 'staggered-ends'].includes(studyArgs.get('bridges') ?? '')) rig.target.y = 1.5;
 if (BRIDGE_STUDY && studyArgs.get('bridges') === 'staggered-ends') rig.setZoom(3);
-const history = new History(objects, world, () => { worldDirty = true; });
+// (land an undo or redo changed settles quieter too, when the refresh comes round)
+const history = new History(objects, world, () => { worldDirty = true; landQuiet ||= fx.quiet; }, (on) => { fx.quiet = on; });
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
@@ -603,6 +628,7 @@ function setSeason(s: SeasonName) {
   if (shown !== s) { fadeFrom = cur; fadeT = 0; }
   if (s === season) return;
   season = s;
+  fx.setSeason(s);
   clockPanel.setSeason(s);
   scheduleSave();
 }
@@ -654,7 +680,12 @@ if (import.meta.env.DEV) {
       reference => { compareLook = reference; },
       period => { clock.hour = PERIOD_HOURS[period]; clock.playing = false; clockPanel.sync(); scheduleSave(); });
     rig.onZoom = (z) => { panel?.setZoom(z); };
-    worldPanels = createWorldPanels(applyWorldTuning);
+    worldPanels = createWorldPanels(applyWorldTuning, (action) => {
+      // replay on the selected object, else the one nearest the middle of the view
+      const t = rig.target, pick = tools.selected ?? objects.records.reduce<Rec | null>((best, r) =>
+        !best || Math.hypot(r.x - t.x, r.z - t.z) < Math.hypot(best.x - t.x, best.z - t.z) ? r : best, null);
+      if (pick) objects.replayFx(pick.id, action.endsWith('remove'));
+    });
     Object.assign((window as unknown as { niwa: object }).niwa, { worldPanels, lookPanel: panel });
   });
 }
@@ -776,6 +807,15 @@ function frame(now: number) {
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt, rig.k);
   objects.update(U.uTime.value);
+  // settling land carries what stands on it; once it's still, the reflections trace things where they rest
+  const wasSettling = terrain.settling, settling = terrain.updateSettle(dt * TUNE.fx.slowMotion);
+  U.uSettleOn.value = settling ? 1 : 0;
+  if (settling || wasSettling) objects.rideLand(settling ? terrain.offset : null);
+  if (wasSettling && !settling) { fx.version++; waterLifeDirty = true; }
+  const fxSettled = fx.version;
+  fx.update(dt, rig.k);
+  bridgeFx.update(dt);
+  if (fx.version !== fxSettled) waterLifeDirty = true; // placed things came to rest: the reflections trace them where they stand
   if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); refreshDoors(); } // a tree or house rebuilt to suit its place
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
@@ -886,4 +926,8 @@ function streetStudy(seed: number) {
   merged(13, 35, [0, 0, 4, 2, 2, 0, 2, 2, 2, 1]);
 }
 
-Object.assign(window, { niwa: { renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+fx.enabled = true;
+terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
+terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
+
+Object.assign(window, { niwa: { fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

@@ -3,6 +3,7 @@ import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import { makeRng, U } from '../render/shared';
 import type { Season } from './seasons';
+import type { Fx } from './fx';
 import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/sakura';
@@ -117,12 +118,14 @@ function makeBlobs(rec: Rec, world: World) {
   return m;
 }
 
+interface Live { rec: Rec; model: Model; holder: THREE.Group; body: THREE.Group; blobs: THREE.Mesh | null; site?: string }
+
 export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 
 /** Everything the player has placed on the island, plus the rules for where things may go. */
 export class Objects {
   readonly group = new THREE.Group();
-  private live = new Map<number, { rec: Rec; model: Model; holder: THREE.Group; blobs: THREE.Mesh | null; site?: string }>();
+  private live = new Map<number, Live>();
   /** Trees that grow to suit their place, waiting to see whether their place changed (regrown a few per frame). */
   private regrow = new Set<number>();
   private hidden = new Set<number>();
@@ -131,6 +134,8 @@ export class Objects {
   private nextId = 1;
   /** Called when a grid object (building) appears or disappears, so grass tufts can be rebuilt. */
   onGridChange?: () => void;
+  /** Edit effects (arrivals settle, departures fold into dust); thumbnails and studies go without. */
+  fx?: Fx;
   /** Shared with the island's ecology; thumbnails and standalone model studies may omit it. */
   environmentAt?: (x: number, z: number) => { moisture: number; shade: number };
 
@@ -156,11 +161,11 @@ export class Objects {
       if (--budget <= 0) break;
     }
   }
-  private swapModel(l: { rec: Rec; model: Model; holder: THREE.Group; site?: string }, model: Model, key?: string) {
-    l.holder.remove(l.model.root);
+  private swapModel(l: Live, model: Model, key?: string) {
+    l.body.remove(l.model.root);
     l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
     l.model = model; l.site = key;
-    l.holder.add(model.root);
+    l.body.add(model.root);
     this.grown++;
   }
   /** Trees near (x, z) that grow to suit their place look again at it (something was put down, taken away or the land changed). */
@@ -504,14 +509,17 @@ export class Objects {
   add(rec: Rec) {
     if (this.live.has(rec.id)) return;
     const def = ITEMS[rec.item], site = def.adapts ? this.siteOf(rec) : undefined;
-    const model = this.build(rec, site), holder = new THREE.Group();
+    // the holder keeps the id and the ground blobs; the body under it is what the edit effects move
+    const model = this.build(rec, site), holder = new THREE.Group(), body = new THREE.Group();
     holder.userData.id = rec.id;
-    holder.add(model.root);
+    body.add(model.root);
+    holder.add(body);
     const blobs = makeBlobs(rec, this.world);
     if (blobs) { blobs.position.set(rec.x, 0, rec.z); holder.add(blobs); }
     holder.visible = !this.hidden.has(rec.id);
     this.group.add(holder);
-    this.live.set(rec.id, { rec, model, holder, blobs, site: keyOf(site) });
+    this.live.set(rec.id, { rec, model, holder, body, blobs, site: keyOf(site) });
+    this.fx?.arrive(rec, body, blobs, model.root);
     this.nextId = Math.max(this.nextId, rec.id + 1);
     // (a house looks as far as its own size reaches, and more)
     const far = (r: Rec) => Math.max(ROOM_MAX + 2.5, ...Objects.dims(r.item, 0, r).map((v) => v / 2 + 3));
@@ -530,8 +538,12 @@ export class Objects {
     const l = this.live.get(id);
     if (!l) return;
     this.group.remove(l.holder);
-    l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
-    l.blobs?.geometry.dispose();
+    const dispose = () => {
+      l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
+      l.blobs?.geometry.dispose();
+    };
+    // a departing object stays drawn (out of picking and the reflections) until its effect is over
+    if (!this.fx?.retire(l.rec, l.holder, l.body, l.blobs, l.model.root, dispose)) dispose();
     this.live.delete(id);
     this.regrow.delete(id);
     if (ITEMS[l.rec.item].canopy || ITEMS[l.rec.item].grid) this.touch(l.rec.x, l.rec.z, Math.max(ROOM_MAX + 2.5, ...Objects.dims(l.rec.item, 0, l.rec).map((v) => v / 2 + 3)));
@@ -569,6 +581,20 @@ export class Objects {
     m.position.set(rec.x, 0, rec.z);
     const g = blobGeo(rec, this.world);
     if (g && g !== m.geometry) { m.geometry.dispose(); m.geometry = g; }
+  }
+
+  /** Ride on settling land: each object shows the offset of the tile it stands on (null: all back in place). */
+  rideLand(offset: Float32Array | null) {
+    for (const { rec, holder } of this.live.values()) {
+      const [tx, tz] = this.world.tileAt(rec.x, rec.z);
+      holder.position.y = offset && this.world.inBounds(tx, tz) ? offset[this.world.idx(tx, tz)] : 0;
+    }
+  }
+
+  /** Tuning: play an object's arrival (or departure) effect again without changing anything. */
+  replayFx(id: number, out: boolean) {
+    const l = this.live.get(id);
+    if (l && this.fx) this.fx.replay(l.rec, l.body, l.blobs, l.model.root, out);
   }
 
   /** Temporarily hide objects (the one being moved, plants a building would sweep away). */

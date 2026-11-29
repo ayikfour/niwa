@@ -39,7 +39,7 @@ export class Grass {
   /** Tufts in each mesh, in quad order for recolouring. */
   private quads: Tuft[][] = Array.from({ length: CHUNKS * CHUNKS }, () => []);
   private tuftCount = 0;
-  private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide });
+  private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide, settle: true });
 
   params: GrassParams = { ...DEFAULT_GRASS };
   private snow = 0;
