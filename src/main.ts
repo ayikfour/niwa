@@ -9,19 +9,18 @@ import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
 import type { Tuning } from './ui/lookPanel';
 import type { Look } from './render/look';
-import { createBuildMenu } from './ui/buildMenu';
 import { ThumbClient } from './render/thumbClient';
 import { readSave, writeSave } from './world/save';
 import { ITEMS, type ItemId } from './objects/catalog';
 import { History } from './tools/history';
-import { BRUSH, Tools } from './tools/tools';
+import { Tools } from './tools/tools';
 import { STROKE } from './tools/gridStroke';
 import { Objects, type Rec } from './world/objects';
 import type { Threshold } from './world/pathNet';
 import { loadStarter, starterLand } from './world/starterScene';
 import { Editor } from './world/edit';
 import { bridgeStudy } from './world/bridgeStudy';
-import { BridgeKind, bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
+import { bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
 import { markTiles, tileRegions, type TileRect } from './world/regions';
 import { Features, lanternPaper } from './world/features';
 import { shojiPaper } from './objects/house/houseMesh';
@@ -40,9 +39,7 @@ import { Precip } from './world/precip';
 import { MIRROR, ReflectMap, mirroredTrees, type MirroredSolid } from './world/reflectMap';
 import { WaterLife } from './world/waterLife';
 import { glassMat } from './objects/build';
-import { createClockPanel } from './ui/clockPanel';
-import { createCursorHint } from './ui/cursorHint';
-import { addBrushFilter } from './ui/icons';
+import { createShell } from './ui/shell';
 import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
 import { DIRS, dirIndex, HALF, HN, K, N, Surface, World } from './world/world';
@@ -491,32 +488,16 @@ const history = new History(objects, world, () => { worldDirty = true; landQuiet
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
-addBrushFilter();
 const hud = createHud();
-/** The active tool's keys, beside the cursor. */
-const hint = createCursorHint(renderer.domElement);
 let thumbs: ThumbClient | null = null;
 /** Performance stats: development builds only (production leaves the timing queries out too). */
 const stats = import.meta.env.DEV ? new Stats(renderer) : null;
 
-// ---------- build menu ----------
-const buildMenu = createBuildMenu({
-  select: (t) => tools.setTool(t === tools.tool ? null : t),
-  undo: () => history.undo(),
-  redo: () => history.redo(),
-  reset: () => {
-    // a total reset: empty, flat meadow. One undo step brings everything back.
-    tools.setTool(null); tools.selected = null; tools.selectedBridge = null;
-    history.do({ add: [], remove: objects.records, world: { before: world.snapshot(), after: new World().snapshot() } });
-    saveNow();
-  },
-  thumbs: (canvases) => (thumbs ??= new ThumbClient(renderer)).render(base, SEASONS[season], rig.elev, canvases),
-  cancelThumbs: () => thumbs?.cancel(),
-}, hint);
+// ---------- the interface (made once the clock and the season handlers exist, further down) ----------
+let shell: ReturnType<typeof createShell> | null = null;
 const syncToolbar = () => {
   U.uEditorGrid.value = tools.tool || tools.selected || tools.selectedBridge ? 1 : 0;
-  buildMenu.update(tools.tool, tools.rot, tools.brush, BRUSH[tools.brush], history.canUndo, history.canRedo,
-    tools.selected ? ITEMS[tools.selected.item].label : tools.selectedBridge ? (world.bridgeKind[world.idx(...tools.selectedBridge)] === BridgeKind.Stone ? 'Stone slab bridge' : 'Wooden bridge') : null, tools.selected ? tools.selected.item : null);
+  shell?.sync();
   renderer.domElement.classList.toggle('tool', tools.tool !== null);
 };
 /** Trees were placed, moved or removed: refresh the shade under their crowns, then the ground, paths and grass there. */
@@ -526,7 +507,7 @@ function refreshShade() {
   ecology.refresh(areas); terrain.retint(areas); features.repaintPaths(areas, true); grass.rebuildAreas(areas);
 }
 tools.onChange = syncToolbar; history.onChange = () => {
-  if (tools.tool) hint.placed(tools.tool !== 'delete');
+  shell?.changed();
   tools.validateSelection();
   syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); refreshAround();
   if (mirrorKey() !== waterSaw) refreshWaterLife();
@@ -562,7 +543,7 @@ setInterval(saveNow, 30000); // keeps the time of day roughly where it was
 // ---------- tuning panel ----------
 /** The tuned look changed: redraw thumbnails once the sliders settle. */
 let thumbTimer = 0, thumbLook = '';
-function invalidateThumbs() { clearTimeout(thumbTimer); thumbTimer = window.setTimeout(() => buildMenu.invalidate(), 300); }
+function invalidateThumbs() { clearTimeout(thumbTimer); thumbTimer = window.setTimeout(() => shell?.invalidateThumbs(), 300); }
 let base: Tuning = { ...DEFAULT_LOOK } as Tuning;
 let compareLook: Look | null = null;
 /** Applies the Look panel's values (development builds; production keeps the defaults). */
@@ -591,7 +572,7 @@ if (saved?.meta.weather) {
 /** How wet the ground is: soaks in while it rains, dries slowly after. */
 let wet = weather.rain;
 const OVERCAST_TINT = new THREE.Vector3(0.84, 0.88, 0.95), oneV = new THREE.Vector3(1, 1, 1), tmpV = new THREE.Vector3();
-function setWeather(k: WeatherKind) { weatherChosen = null; weather.set(k); clockPanel.setWeather(k); scheduleSave(); }
+function setWeather(k: WeatherKind) { weatherChosen = null; weather.set(k); shell?.setWeather(k); scheduleSave(); }
 /** The chosen weather while another is previewed from the weather list (null: not previewing). */
 let weatherChosen: WeatherKind | null = null;
 function previewWeather(k: WeatherKind | null) {
@@ -629,7 +610,7 @@ function setSeason(s: SeasonName) {
   if (s === season) return;
   season = s;
   fx.setSeason(s);
-  clockPanel.setSeason(s);
+  shell?.setSeason(s);
   scheduleSave();
 }
 /** Crossfade to a season without choosing it (or back to the chosen one). */
@@ -638,13 +619,23 @@ function previewSeason(s: SeasonName | null) {
   previewS = s && s !== season ? s : null;
   if ((previewS ?? season) !== shown) { fadeFrom = cur; fadeT = 0; }
 }
-const clockPanel = createClockPanel(clock, {
-  season: setSeason, letChange: (on) => { letChange = on; }, previewSeason, changed: scheduleSave,
-  weather: setWeather, autoWeather: (on) => { weather.auto = on; }, previewWeather,
+shell = createShell({
+  tools, history, clock,
+  scene: { season: setSeason, letChange: (on) => { letChange = on; }, previewSeason, changed: scheduleSave,
+    weather: setWeather, autoWeather: (on) => { weather.auto = on; }, previewWeather },
+  thumbs: (canvases) => (thumbs ??= new ThumbClient(renderer)).render(base, SEASONS[season], rig.elev, canvases),
+  cancelThumbs: () => thumbs?.cancel(),
+  toScreen: (p) => rig.toScreen(p),
+  reset: () => {
+    // a total reset: empty, flat meadow. One undo step brings everything back.
+    tools.setTool(null); tools.selected = null; tools.selectedBridge = null;
+    history.do({ add: [], remove: objects.records, world: { before: world.snapshot(), after: new World().snapshot() } });
+    saveNow();
+  },
 });
-clockPanel.setWeather(weather.kind); clockPanel.setAutoWeather(weather.auto);
+shell.setWeather(weather.kind); shell.setAutoWeather(weather.auto);
 clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_ORDER[(SEASON_ORDER.indexOf(season) + 1) % 4]); };
-clockPanel.setSeason(season); clockPanel.setLetChange(letChange);
+shell.setSeason(season); shell.setLetChange(letChange); syncToolbar();
 applySeason(cur); // the starting (possibly saved) season, everywhere
 
 const sky = createSky();
@@ -678,7 +669,7 @@ if (import.meta.env.DEV) {
     panel = createLookPanel(applyTuning,
       () => { for (const kit of Object.values(worldPanels ?? {})) kit.resetValues(); },
       reference => { compareLook = reference; },
-      period => { clock.hour = PERIOD_HOURS[period]; clock.playing = false; clockPanel.sync(); scheduleSave(); });
+      period => { clock.hour = PERIOD_HOURS[period]; clock.playing = false; shell?.syncClock(); scheduleSave(); });
     rig.onZoom = (z) => { panel?.setZoom(z); };
     worldPanels = createWorldPanels(applyWorldTuning, (action) => {
       // replay on the selected object, else the one nearest the middle of the view
@@ -739,26 +730,21 @@ addEventListener('keydown', (e) => {
   const el = e.target as HTMLElement;
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable) return;
   const k = e.key.toLowerCase();
-  if (k === 'escape') {
-    // close the keys list or an open season / weather list, then (with nothing to cancel) the build menu
-    if (hud.closeHelp() || clockPanel.close()) return;
-    if (!tools.tool && !tools.selected && !tools.selectedBridge && buildMenu.open) { buildMenu.setOpen(false); return; }
-  }
+  // the interface first: the shortcuts sheet takes every key while it shows, Escape closes the menu or panel
+  // first, B opens Build, ? the shortcuts, number keys pick in Build
+  if (shell?.key(e)) return;
   if (tools.key(e)) return;
   if (e.key === '`' && import.meta.env.DEV) { hud.toggleStats(); return; }
-  if (e.key === '?') { hud.toggleHelp(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (k === 'b') { buildMenu.setOpen(!buildMenu.open); return; }
   if (k === 't' && panel) { panel.toggle(); return; }
-  if (/^[1-9]$/.test(k) && buildMenu.pick(+k)) return;
   keys.add(k);
-  if (k === 'p') clockPanel.togglePlay();
+  if (k === 'p') shell?.togglePlay();
   if (k === 'q') rig.rotate(-1);
   if (k === 'e') rig.rotate(1);
   if (k === '=' || k === '+') rig.setZoom(rig.zoom + 1);
   if (k === '-') rig.setZoom(rig.zoom - 1);
 });
-addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+addEventListener('keyup', (e) => { keys.delete(e.key.toLowerCase()); shell?.keyup(e); });
 addEventListener('blur', () => keys.clear());
 
 // ---------- loop ----------
@@ -775,13 +761,13 @@ function frame(now: number) {
   rig.update(dt);
   post.mat.uniforms.uFogInvVP.value.multiplyMatrices(rig.renderCam.matrixWorld, rig.renderCam.projectionMatrixInverse);
   const h0 = clock.hour, d0 = clock.day;
-  clock.update(dt); clockPanel.update();
-  if (weather.update(dt, Math.max(0, (clock.day - d0) * 24 + clock.hour - h0), season)) { clockPanel.setWeather(weather.kind); scheduleSave(); }
+  clock.update(dt); shell?.update();
+  if (weather.update(dt, Math.max(0, (clock.day - d0) * 24 + clock.hour - h0), season)) { shell?.setWeather(weather.kind); scheduleSave(); }
   if (fadeT < 1) {
     fadeT = Math.min(1, fadeT + dt / 1.0);
     cur = blendSeason(fadeFrom, SEASONS[previewS ?? season], THREE.MathUtils.smoothstep(fadeT, 0, 1));
     applySeason(cur);
-    if (fadeT === 1) buildMenu.invalidate();
+    if (fadeT === 1) shell?.invalidateThumbs();
   }
   const thumbStart = performance.now();
   stats?.beginRender(); // include fallback previews; worker GPU work has its own context
@@ -930,4 +916,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

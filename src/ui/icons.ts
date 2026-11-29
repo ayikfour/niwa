@@ -1,15 +1,21 @@
-/**
- * The ensō: a single brushstroke circle drawn around whatever is chosen (it draws itself in when its parent
- * gets `.on`). The roughening filter is added to the page once.
- */
-export const ENSO = '<svg class="enso" viewBox="0 0 60 60" aria-hidden="true"><path pathLength="1" d="M27 7C13 9 5 21 7 34c2 13 15 21 28 19 13-2 21-14 18-28C51 14 41 6 30 6.5"/><path pathLength="1" d="M31 5.5C46 7 55 18 53.5 31"/></svg>';
-let filterAdded = false;
-export function addBrushFilter() {
-  if (filterAdded) return;
-  filterAdded = true;
-  document.body.insertAdjacentHTML('beforeend',
-    '<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="brush-rough"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="1" seed="4"/><feDisplacementMap in="SourceGraphic" scale="2.4"/></filter></svg>');
-}
+const line = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+
+/** The interface's line icons (one weight, one size). */
+export const ICON = {
+  plus: line('<path d="M12 5.5v13M5.5 12h13"/>'),
+  undo: line('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
+  redo: line('<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>'),
+  more: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>',
+  erase: line('<path d="m7 21-3.6-3.6a2 2 0 0 1 0-2.8L13.6 4.4a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8L9 21"/><path d="M21 21H7"/><path d="m8.5 9.5 6 6"/>'),
+  keys: line('<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/>'),
+  reset: line('<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5"/>'),
+  hint: line('<path d="M5 4l5.5 15 2.2-6.3L19 10.5z"/>'),
+  play: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.8v12.4c0 .8.9 1.3 1.6.8l9.4-6.2a1 1 0 0 0 0-1.6L9.6 5c-.7-.5-1.6 0-1.6.8z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1.2"/><rect x="13.5" y="5" width="4" height="14" rx="1.2"/></svg>',
+  check: line('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
+  rotate: line('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4v5h-5"/>'),
+  dice: line('<rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M9 9h.01M15 15h.01M15 9h.01M9 15h.01"/>'),
+} as const;
 
 let seq = 0;
 /**
@@ -23,27 +29,4 @@ export function hanko(): string {
     + `<linearGradient id="${id}g" gradientTransform="rotate(${a} .5 .5)"><stop offset="0" stop-color="#c43f28" stop-opacity=".98"/><stop offset="1" stop-color="#b8361f" stop-opacity=".88"/></linearGradient>`
     + `<mask id="${id}m"><rect width="60" height="60" fill="#fff"/><rect x="9" y="9" width="42" height="42" rx="3" fill="none" stroke="#000" stroke-width="1.6"/><text x="30" y="40.5" text-anchor="middle" font-family="Shippori Mincho, serif" font-weight="800" font-size="29" fill="#000">置</text></mask>`
     + `</defs><g filter="url(#${id})"><rect x="4" y="4" width="52" height="52" rx="5" fill="url(#${id}g)" mask="url(#${id}m)"/></g></svg>`;
-}
-
-const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-/** Replay a one-shot CSS animation class on an element. */
-export function replay(el: Element, cls: string, ms = 600) {
-  if (reduced()) return;
-  el.classList.remove(cls); void (el as HTMLElement).offsetWidth; el.classList.add(cls);
-  setTimeout(() => el.classList.remove(cls), ms);
-}
-/** A small burst of particles from the middle of an element (petals, sparks, drops, flakes). */
-export function burst(host: HTMLElement, kind: 'petal' | 'ray' | 'drop' | 'flake', color?: string) {
-  if (reduced()) return;
-  for (let i = 0; i < 9; i++) {
-    const p = document.createElement('i');
-    p.className = `fx ${kind}`;
-    if (color) p.style.setProperty('--c', color);
-    const falls = kind === 'drop' || kind === 'flake';
-    const a = falls ? Math.PI / 2 + (Math.random() - 0.5) * 1.2 : (Math.PI * 2 * i) / 9, r = 24 + Math.random() * 18;
-    p.style.setProperty('--dx', `${Math.cos(a) * r}px`); p.style.setProperty('--dy', `${Math.sin(a) * r}px`);
-    p.style.animationDelay = `${Math.random() * 120}ms`;
-    host.append(p);
-    setTimeout(() => p.remove(), 1100);
-  }
 }

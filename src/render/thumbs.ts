@@ -24,9 +24,10 @@ type ThumbCanvas = HTMLCanvasElement | OffscreenCanvas;
 interface PendingRead { id: ThumbId; canvas: ThumbCanvas; buffer: WebGLBuffer; sync: WebGLSync; generation: number }
 
 /**
- * Build-menu thumbnails, rendered by the game's own pipeline (toon light, outlines, grading, palette lock):
- * each item stands on a little diorama cut from the corner of a scratch island, so it shows the real cliff
- * edge. Everything outside the diorama is clipped away and comes out transparent.
+ * Build-menu thumbnails, rendered by the game's own pipeline (toon light, outlines, grading, palette lock).
+ * Objects (trees, houses, lanterns…) are shown on their own, filling the frame, with nothing under them. The
+ * paths and the water and land tools are about the ground itself, so they stand on a little diorama cut from
+ * the corner of a scratch island, showing the real cliff edge. Everything outside it comes out transparent.
  */
 export class Thumbs {
   private scene = new THREE.Scene();
@@ -143,8 +144,11 @@ export class Thumbs {
 
   private one(id: ThumbId, look: Look, season: Season, elev: number, canvas: ThumbCanvas) {
     const W = this.world, item = id in ITEMS ? ITEMS[id as ItemId] : null;
+    // an object stands alone: no ground, water or paths in its picture
+    this.terrain.group.visible = this.water.group.visible = this.features.group.visible = !item;
+    if (item) { this.object(id, item, look, season, elev, canvas); return; }
     // the diorama: an rw × rd patch of tiles in the island's far corner (its +x / +z cliffs face the camera)
-    const [rw, rd] = item ? (item.grid ? (item.grid[0] > 1 ? [item.grid[0] + 1, item.grid[1] + 1] : [2, 2]) : item.habitat === 'water' ? [4, 4] : item.habitat ? [3, 3] : item.canopy ? [2, 2] : [1, 1]) : id === 'water' || LAND_TOOLS.has(id) ? [4, 4] : [3, 3];
+    const [rw, rd] = id === 'water' || LAND_TOOLS.has(id) ? [4, 4] : [3, 3];
     const x0 = N - rw, z0 = N - rd;
     W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.bridgeKind.fill(0); W.hint.fill(-1); W.hill.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));
@@ -164,12 +168,6 @@ export class Thumbs {
       for (const [lx, lz] of [[0, 1], [1, 1], [2, 1]]) set(lx, lz, (i) => { W.fence[i] = 1; });
     } else if (id === 'water') {
       for (const [lx, lz] of [[1, 1], [2, 1], [1, 2], [2, 2]]) set(lx, lz, (i) => { W.surf[i] = Surface.Water; });
-    } else if (item?.shore) {
-      for (let lx = 0; lx < rw; lx++) set(lx, rd - 1, i => { W.surf[i] = Surface.Water; });
-    } else if (item?.habitat === 'water') {
-      for (const [lx, lz] of [[1, 1], [2, 1], [1, 2], [2, 2]]) set(lx, lz, i => { W.surf[i] = Surface.Water; });
-    } else if (item?.habitat === 'shore') {
-      for (let lx = 0; lx < rw; lx++) set(lx, rd - 1, i => { W.surf[i] = Surface.Water; });
     } else if (id === 'raise') { // a little two-step hill
       for (const [lx, lz, lv] of [[1, 1, 1], [2, 1, 1], [1, 2, 1], [2, 2, 2]]) set(lx, lz, (i) => { W.h[i] = lv; });
     }
@@ -189,37 +187,20 @@ export class Thumbs {
       const bite = id === 'removeLand' ? [[2, 2], [3, 2], [2, 3], [3, 3]] : [[3, 3]];
       for (const [lx, lz] of bite) set(lx, lz, (i) => { W.land[i] = 0; });
     }
-    // items share the same plain patch: only rebuild the scratch land when it differs from the last one
-    // Plain item dioramas share one flat island; their visible footprint is set by clipping and camera.
-    const kind = item ? item.shore || item.habitat || 'item' : id;
-    const key = `${kind === 'item' ? kind : `${kind}:${rw}x${rd}`}:${season.ground}`;
+    // only rebuild the scratch land when it differs from the last one
+    const key = `${id}:${season.ground}`;
     if (key !== this.landKey) {
-      const wantsWater = id === 'water' || (id === 'bridge' || id === 'stoneBridge') || !!item?.shore || item?.habitat === 'water' || item?.habitat === 'shore';
-      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || (id === 'bridge' || id === 'stoneBridge') || id === 'fence';
-      const wasFirstPlain = !this.landKey && kind === 'item';
+      const wantsWater = id === 'water' || id === 'bridge' || id === 'stoneBridge';
+      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || id === 'bridge' || id === 'stoneBridge' || id === 'fence';
       this.landKey = key;
       if (wantsWater || this.hadWater) W.solveWater(PATCH);
-      if (wasFirstPlain) this.terrain.recolor(season.ground);
-      else this.terrain.build(season.ground);
+      this.terrain.build(season.ground);
       if (wantsWater || this.hadWater) this.water.build();
       if (wantsFeatures || this.hadFeatures) this.features.build();
       this.hadWater = wantsWater; this.hadFeatures = wantsFeatures;
     }
 
-    // the item, standing in the middle of the patch
     const cx = x0 + rw / 2 - HALF, cz = z0 + rd / 2 - HALF;
-    let model: THREE.Object3D | null = null;
-    if (item) {
-      const m = item.build(makeRng(7), undefined, { seed: 7 });
-      const exemplar = id === 'ginkgo' || id === 'chrysanthemum' ? SEASONS.autumn
-        : id === 'camellia' ? SEASONS.winter : id === 'lotus' ? SEASONS.summer
-        : id === 'plum' || id === 'hydrangea' ? SEASONS.spring : season;
-      m.recolor(id === 'flowers' ? { ...season, flowers: true } : exemplar);
-      const waterY = item.habitat === 'water' ? W.waterAt(cx, cz) : NaN;
-      m.root.position.set(cx, Number.isFinite(waterY) ? waterY + 0.025 : 0, cz);
-      model = m.root;
-      this.scene.add(model);
-    }
 
     // clip everything outside the patch, and the cliff below a short skirt
     this.planes[0].constant = -(x0 - HALF); this.planes[1].constant = -(z0 - HALF);
@@ -228,20 +209,42 @@ export class Thumbs {
     for (let lz = 0; lz < rd; lz++) for (let lx = 0; lx < rw; lx++) lowest = Math.min(lowest, W.h[W.idx(x0 + lx, z0 + lz)]);
     this.planes[2].constant = SKIRT - lowest * LH;
 
-    // fit the camera around the patch and the item (default view: looking from +x +z)
+    // fit the camera around the patch (default view: looking from +x +z)
+    const box = new THREE.Box3(new THREE.Vector3(x0 - HALF, -SKIRT + lowest * LH, z0 - HALF), new THREE.Vector3(N - HALF, Math.max(0, ...W.h) * LH, N - HALF));
+    this.shoot(id, canvas, look, elev, new THREE.Vector3(cx, 0, cz), box, 1.01);
+  }
+
+  /** An object on its own, filling the frame (only what stands above its ground or its water shows). */
+  private object(id: ThumbId, item: (typeof ITEMS)[ItemId], look: Look, season: Season, elev: number, canvas: ThumbCanvas) {
+    const m = item.build(makeRng(7), undefined, { seed: 7 });
+    const exemplar = id === 'ginkgo' || id === 'chrysanthemum' ? SEASONS.autumn
+      : id === 'camellia' ? SEASONS.winter : id === 'lotus' ? SEASONS.summer
+      : id === 'plum' || id === 'hydrangea' ? SEASONS.spring : season;
+    m.recolor(id === 'flowers' ? { ...season, flowers: true } : exemplar);
+    const model = m.root;
+    this.scene.add(model);
+    // a water plant or stone sits just above the water line (its origin): the rest would be under water
+    const floor = item.habitat === 'water' ? -0.025 : 0;
+    this.planes[0].constant = 1e4; this.planes[1].constant = 1e4; this.planes[2].constant = -floor;
+    const box = new THREE.Box3().setFromObject(model);
+    box.min.y = Math.max(box.min.y, floor);
+    this.shoot(id, canvas, look, elev, box.getCenter(new THREE.Vector3()), box, 1.08);
+    this.scene.remove(model);
+    model.traverse(o => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
+  }
+
+  /** Frame `box` from the island's default view (from +x +z), light it like midday, render, and read the pixels back. */
+  private shoot(id: ThumbId, canvas: ThumbCanvas, look: Look, elev: number, center: THREE.Vector3, box: THREE.Box3, margin: number) {
     const az = Math.PI / 4, dir = new THREE.Vector3(Math.cos(elev) * Math.sin(az), Math.sin(elev), Math.cos(elev) * Math.cos(az));
-    const center = new THREE.Vector3(cx, 0, cz);
     this.cam.position.copy(center).addScaledVector(dir, 50); this.cam.up.set(0, 1, 0); this.cam.lookAt(center);
     this.cam.updateMatrixWorld();
-    const box = new THREE.Box3(new THREE.Vector3(x0 - HALF, -SKIRT + lowest * LH, z0 - HALF), new THREE.Vector3(N - HALF, Math.max(0, ...W.h) * LH, N - HALF));
-    if (model) box.union(new THREE.Box3().setFromObject(model));
     const inv = this.cam.matrixWorldInverse, p = new THREE.Vector3();
     let x1 = Infinity, x2 = -Infinity, y1 = Infinity, y2 = -Infinity;
     for (let k = 0; k < 8; k++) {
       p.set(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z).applyMatrix4(inv);
       x1 = Math.min(x1, p.x); x2 = Math.max(x2, p.x); y1 = Math.min(y1, p.y); y2 = Math.max(y2, p.y);
     }
-    const half = Math.max(x2 - x1, y2 - y1) / 2 * 1.01, mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+    const half = Math.max(x2 - x1, y2 - y1) / 2 * margin, mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
     Object.assign(this.cam, { left: mx - half, right: mx + half, top: my + half, bottom: my - half });
     this.cam.updateProjectionMatrix();
 
@@ -257,9 +260,5 @@ export class Thumbs {
     r.setRenderTarget(this.rt); r.setClearColor('#000000', 0); r.clear(); r.render(this.scene, this.cam);
     const art = this.post.renderArt(r);
     this.queueReadback(id, canvas, art);
-    if (model) {
-      this.scene.remove(model);
-      model.traverse(o => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
-    }
   }
 }

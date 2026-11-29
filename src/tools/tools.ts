@@ -84,6 +84,9 @@ export class Tools {
   private houseGizmo: HouseGizmo;
   selectedBridge: BridgeTile | null = null;
   private selectedBridgeSide?: number;
+  /** What the cursor is over (for the hint by the cursor): an object, or a bridge. */
+  hovered: Rec | null = null;
+  hoveredBridge = false;
   onChange?: () => void;
 
   private seed = newSeed();
@@ -114,7 +117,7 @@ export class Tools {
 
   constructor(
     private scene: THREE.Scene, private world: World,
-    private objects: Objects, private history: History, private rig: CameraRig, private el: HTMLElement, season: Season,
+    private objects: Objects, private history: History, private rig: CameraRig, readonly el: HTMLElement, season: Season,
     private features: Features,
   ) {
     this.season = season;
@@ -235,7 +238,9 @@ export class Tools {
     this.houseGizmo.update(house, house ? this.objects.modelOf(house.id) : undefined);
     const t = this.tool, hit = this.pointer ? this.groundHit() : null;
     if (!t) { this.updateHand(hit); return; }
-    if (!hit) { this.clearPreview(); return; }
+    if (!hit) { this.hovered = null; this.hoveredBridge = false; this.clearPreview(); return; }
+    // what a placement would land on (the hint says it's in the way)
+    if (t !== 'delete') { this.hovered = isWorldTool(t) ? null : this.objects.pick(this.ray, hit); this.hoveredBridge = false; }
 
     if (t === 'delete') { this.updateDelete(hit); return; }
 
@@ -565,6 +570,8 @@ export class Tools {
     // selection outline, else a soft hint on whatever the cursor is over
     const bridge = this.pickBridge();
     const hover = !this.selected && !this.selectedBridge && hit ? this.objects.pick(this.ray, hit) : null;
+    this.hovered = bridge ? null : hover ?? (hit && (this.selected || this.selectedBridge) ? this.objects.pick(this.ray, hit) : null);
+    this.hoveredBridge = !!bridge;
     this.el.classList.toggle('over-object', !!hover || !!bridge);
     if (this.selected) this.highlight(this.selected, SELECT);
     else if (this.selectedBridge) this.drawBridgeTiles(this.editor.bridgeTiles(...this.selectedBridge, this.selectedBridgeSide), SELECT);
@@ -643,7 +650,8 @@ export class Tools {
     this.onChange?.();
   }
 
-  private rotateSelected() {
+  /** Turn the selected thing a quarter (a building that no longer fits tries its other turns). */
+  rotateSelected() {
     const r = this.selected!;
     if (!ITEMS[r.item].rotates) return;
     if (this.grab) { this.grab.rot = (this.grab.rot + 1) % 4; return; }
@@ -662,7 +670,8 @@ export class Tools {
     }
   }
 
-  private deleteSelected() {
+  /** Erase the selected object or bridge (one undo step). */
+  deleteSelected() {
     if (this.selectedBridge) {
       const [x, z] = this.selectedBridge, before = this.world.snapshot();
       if (!this.editor.eraseBridge(x, z, this.selectedBridgeSide)) { this.showTip(`Can't remove here: ${this.editor.bridgeProblem}`); return; }
@@ -673,6 +682,35 @@ export class Tools {
     this.history.do({ add: [], remove: [this.selected!] });
     this.selected = null;
     this.onChange?.();
+  }
+
+  /** What's selected, for the dock: a resizable house or tree, a plain object, or a bridge. */
+  get selection(): { kind: 'house' | 'tree' | 'plain' | 'bridge'; label: string; item: ItemId | null; rotates: boolean } | null {
+    if (this.selectedBridge) {
+      const stone = this.world.bridgeKind[this.world.idx(...this.selectedBridge)] === BridgeKind.Stone;
+      return { kind: 'bridge', label: stone ? 'Stone slab bridge' : 'Wooden bridge', item: null, rotates: false };
+    }
+    const r = this.selected;
+    if (!r) return null;
+    const def = ITEMS[r.item];
+    return { kind: def.sized ? 'house' : def.adapts ? 'tree' : 'plain', label: def.label, item: r.item, rotates: !!def.rotates };
+  }
+  /** The selected house's handled block: storeys, frontage and depth, and their ranges. */
+  houseSize() { return this.selected && ITEMS[this.selected.item].sized ? this.houseGizmo.size(this.selected) : null; }
+  /** Show the selected house resized (as far as it fits); `commit` keeps it as one undo step. Returns the size it got. */
+  resizeHouse(kind: 'h' | 'w' | 'd', n: number, commit = false) {
+    const r = this.selected;
+    if (!r || !ITEMS[r.item].sized) return null;
+    const got = this.houseGizmo.previewSize(r, kind, n);
+    if (commit) this.houseGizmo.commitPreview();
+    return got;
+  }
+  /** Stretch the selected tree live; `commit` keeps it as one undo step. */
+  reshapeTree(shape: { h?: number; s?: number }, commit = false) {
+    const r = this.selected;
+    if (!r || !ITEMS[r.item].adapts || ITEMS[r.item].sized) return;
+    const next = { h: shape.h ?? r.h, s: shape.s ?? r.s };
+    if (commit) this.gizmo.commitShape(r, next); else this.gizmo.preview(r, next);
   }
 
   /** After undo/redo the selected record may be gone or replaced. */
@@ -755,6 +793,7 @@ export class Tools {
   private updateDelete(hit: THREE.Vector3) {
     this.showGhost(null);
     const bridge = this.pickBridge();
+    this.hoveredBridge = !!bridge; if (bridge) this.hovered = null;
     if (this.brush > 0) {
       this.eraseWithBrush(bridge?.tile ?? [...this.world.tileAt(hit.x, hit.z)], bridge?.side, !bridge);
       return;
@@ -772,6 +811,7 @@ export class Tools {
       return;
     }
     const target = this.objects.pick(this.ray, hit);
+    this.hovered = target; this.hoveredBridge = false;
     if (target && this.stroke && this.canEraseTile(...this.world.tileAt(hit.x, hit.z))) {
       this.objects.remove(target.id); this.stroke.remove.push(target); this.hideOverlay(); return;
     }
@@ -862,6 +902,9 @@ export class Tools {
 
   // ---------- picking & preview ----------
   /** Ground point under the cursor (nudged into the tile whose top or side was hit). Also aims this.ray. */
+  /** The ground under the pointer, or null off the island. */
+  get pointerGround() { return this.groundHit(); }
+
   private groundHit() {
     if (!this.pointer) return null;
     this.rig.ray(this.pointer.x, this.pointer.y, this.ray);

@@ -1,71 +1,66 @@
+import type { Vector2, Vector3 } from 'three';
 import { hanko } from './icons';
 
-/** Placements with one tool before its keys fold away (they come back when the cursor rests). */
-const LEARN_AFTER = 3;
-const IDLE_MS = 1200;
-const STORE = 'niwa:learned';
-
-/** One part of a hint: "R: rotate" shows R as a key; anything without a colon is plain text. */
-const part = (p: string) => {
-  const i = p.indexOf(': ');
-  return i < 0 ? `<span>${p}</span>` : `<span><kbd>${p.slice(0, i)}</kbd>${p.slice(i + 2)}</span>`;
-};
+const STORE = 'niwa:hints';
 
 /**
- * The hint for the active tool rides beside the cursor while it is over the island, instead of sitting at the
- * bottom of the screen. After a few uses of a tool its keys fold away to just the name, and they come back
- * whenever the cursor rests. A placement leaves a carved 置 hanko pressed on the ground for a moment.
+ * The hint by the cursor: one short line on glass while the cursor is over the island. What you're over and what a
+ * press does there ("Stone lantern · click to select", "Drag to plant a grove"). The keys live in the dock, not
+ * here. It can be switched off (More), and the choice is remembered. Placing a single object leaves a carved 置
+ * hanko pressed on the ground for a moment; it's pinned to that spot in the world, so it stays put as the view pans.
  */
-export function createCursorHint(canvas: HTMLElement) {
+export function createCursorHint(canvas: HTMLElement, toScreen: (p: Vector3) => Vector2) {
   const el = document.createElement('div');
-  el.className = 'cursor-hint sw';
-  el.innerHTML = '<b></b><span class="keys"></span>';
-  el.hidden = true;
+  el.className = 'tag glass';
   document.body.append(el);
-  const name = el.querySelector('b')!, keys = el.querySelector<HTMLElement>('.keys')!;
 
-  let learned: Record<string, number> = {};
-  try { learned = JSON.parse(localStorage.getItem(STORE) ?? '{}'); } catch { /* storage unavailable */ }
-  let key = '', text = false, over = false, idle: number | undefined;
-  let pointer: { x: number; y: number } | null = null, lastUp = -1e9;
+  let on = true;
+  try { on = localStorage.getItem(STORE) !== '0'; } catch { /* storage unavailable */ }
+  let html = '', over = false, pointer: { x: number; y: number } | null = null, lastUp = -1e9;
+  const seals: { el: HTMLElement; at: Vector3 }[] = [];
+  const pin = (s: { el: HTMLElement; at: Vector3 }) => {
+    const q = toScreen(s.at);
+    s.el.style.left = `${q.x}px`; s.el.style.top = `${q.y}px`;
+  };
 
-  const show = () => { el.hidden = !(text && over && pointer); };
-  canvas.addEventListener('pointermove', (e) => {
-    pointer = { x: e.clientX, y: e.clientY }; over = true;
+  const place = () => {
+    if (!pointer) return;
     // beside the cursor, flipping to its left near the right edge of the screen
-    const w = el.offsetWidth, x = e.clientX + 22 + w > innerWidth - 8 ? e.clientX - 22 - w : e.clientX + 22;
-    el.style.transform = `translate(${x}px, ${e.clientY - 36}px)`;
-    el.classList.remove('idle'); clearTimeout(idle);
-    idle = window.setTimeout(() => el.classList.add('idle'), IDLE_MS);
-    show();
-  });
+    const w = el.offsetWidth, x = pointer.x + 18 + w > innerWidth - 8 ? pointer.x - 18 - w : pointer.x + 18;
+    el.style.transform = `translate(${x}px, ${pointer.y + 22}px)`;
+  };
+  const show = () => { el.classList.toggle('show', on && over && !!pointer && !!html); };
+  canvas.addEventListener('pointermove', (e) => { pointer = { x: e.clientX, y: e.clientY }; over = true; place(); show(); });
   canvas.addEventListener('pointerleave', () => { over = false; show(); });
   // a press or release on the island just now (placements happen on either, depending on the tool)
   canvas.addEventListener('pointerdown', () => { lastUp = performance.now(); });
   canvas.addEventListener('pointerup', () => { lastUp = performance.now(); });
 
   return {
-    /** The active tool's hint: a key to count its uses by, its name, and parts like "R: rotate". Empty hides it. */
-    set(k: string, label: string, parts: string[]) {
-      key = k; text = !!label;
-      name.textContent = label;
-      keys.innerHTML = parts.map(part).join('');
-      el.classList.toggle('learned', (learned[k] ?? 0) >= LEARN_AFTER);
+    get enabled() { return on; },
+    /** Switch the hint on or off (remembered). */
+    setEnabled(v: boolean) {
+      on = v; show();
+      try { localStorage.setItem(STORE, v ? '1' : '0'); } catch { /* ignore */ }
+    },
+    /** The line to show (HTML; empty hides it). */
+    set(next: string) {
+      if (next !== html) { html = next; el.innerHTML = next; place(); }
       show();
     },
-    /** The active tool was just used (call on each history change); `seal` stamps the ground where it happened. */
-    placed(stamp = true) {
-      if (!key || !pointer || performance.now() - lastUp > 400) return; // undo, redo and keys aren't placements
-      learned[key] = (learned[key] ?? 0) + 1;
-      try { localStorage.setItem(STORE, JSON.stringify(learned)); } catch { /* ignore */ }
-      el.classList.toggle('learned', learned[key] >= LEARN_AFTER);
-      if (!stamp || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      const seal = document.createElement('span');
-      seal.className = 'ground-seal'; seal.innerHTML = hanko();
-      seal.style.setProperty('--r', `${(Math.random() - 0.5) * 18}deg`);
-      seal.style.left = `${pointer.x}px`; seal.style.top = `${pointer.y}px`;
-      document.body.append(seal);
-      setTimeout(() => seal.remove(), 1600);
+    /** A single object was just placed at `at` (a point on the ground): press the seal there. */
+    placed(at: Vector3 | null) {
+      if (!at || !pointer || performance.now() - lastUp > 400) return; // undo, redo and keys aren't placements
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const el = document.createElement('span');
+      el.className = 'ground-seal'; el.innerHTML = hanko();
+      el.style.setProperty('--r', `${(Math.random() - 0.5) * 18}deg`);
+      const s = { el, at: at.clone() };
+      seals.push(s); pin(s);
+      document.body.append(el);
+      setTimeout(() => { el.remove(); seals.splice(seals.indexOf(s), 1); }, 1600);
     },
+    /** Every frame: keep the seals on their spots as the view moves. */
+    track() { seals.forEach(pin); },
   };
 }
