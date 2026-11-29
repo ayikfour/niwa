@@ -11,11 +11,16 @@ import { DEPTH, DIRS, GN, HALF, K2, N, World } from './world';
  */
 const fallMat = new THREE.ShaderMaterial({
   side: THREE.DoubleSide,
-  uniforms: { uTime: U.uTime, uPPU: U.uPPU, uDeep: U.uWaterDeep, uMid: U.uWaterMid, uLight: U.uWaterShallow, uFoam: U.uFoamColor, uIce: U.uIce, uTint: U.uTint },
-  vertexShader: `attribute float aAlong; attribute float aTop; attribute vec2 aEdge; attribute float aRim; attribute float aStyle; attribute float aHeight; attribute float aLayer; attribute float aDensity; attribute vec2 aGap;
+  uniforms: { uTime: U.uTime, uPPU: U.uPPU, uDeep: U.uWaterDeep, uMid: U.uWaterMid, uLight: U.uWaterShallow, uFoam: U.uFoamColor, uIce: U.uIce, uTint: U.uTint,
+    uSettleMap: U.uSettleMap, uSettleOn: U.uSettleOn, uSettleSpan: U.uSettleSpan },
+  vertexShader: `uniform sampler2D uSettleMap; uniform float uSettleOn; uniform vec2 uSettleSpan; attribute float aAlong; attribute float aTop; attribute vec2 aEdge; attribute float aRim; attribute float aStyle; attribute float aHeight; attribute float aLayer; attribute float aDensity; attribute vec2 aGap;
     varying vec2 vGap; varying vec3 vW; varying float vAlong; varying float vTop; varying vec2 vEdge; varying float vRim; varying float vStyle; varying float vHeight; varying float vLayer; varying float vDensity;
     void main(){ vAlong = aAlong; vTop = aTop; vEdge = aEdge; vRim = aRim; vStyle = aStyle; vHeight = aHeight; vLayer = aLayer; vDensity = aDensity; vGap = aGap;
-      vW = (modelMatrix * vec4(position, 1.0)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.0); }`,
+      vW = (modelMatrix * vec4(position, 1.0)).xyz;
+      // rides land rising into place (as the water surface does; see toonMat's settle), drawn moved while its
+      // pattern keeps to where it will stand
+      vec3 at = vW; if (uSettleOn > 0.5) at.y += min(texture2D(uSettleMap, (vW.xz + uSettleSpan.x) / uSettleSpan.y).r, 0.0);
+      gl_Position = projectionMatrix * viewMatrix * vec4(at, 1.0); }`,
   fragmentShader: `${NOISE} varying vec3 vW; varying float vAlong; varying float vTop; varying vec2 vEdge; varying float vRim; varying float vStyle; varying float vHeight; varying float vLayer; varying float vDensity; varying vec2 vGap;
     uniform float uTime; uniform float uPPU; uniform vec3 uDeep; uniform vec3 uMid; uniform vec3 uLight; uniform vec3 uFoam; uniform float uIce; uniform vec3 uTint;
     void main(){
@@ -130,7 +135,7 @@ export function brinkOffset(W: World, x: number, z: number, dx: number, dz: numb
   return at;
 }
 /** The rock buttresses splitting falls: wet dark stone, mossy where water doesn't run over the top. */
-const ROCK_MAT = toonMat({ vertexColors: true, flat: true, side: THREE.DoubleSide });
+const ROCK_MAT = toonMat({ vertexColors: true, flat: true, side: THREE.DoubleSide, settle: 'rising' });
 const ROCK_WET = new THREE.Color('#3d4443'), ROCK_FACE = new THREE.Color('#545b58'), ROCK_MOSS = new THREE.Color('#506b3c');
 
 /** A rock in a fall: `t` its centre along the edge, `w` its half-width; `depth` how far below the lip it juts out
@@ -296,7 +301,7 @@ const SURFACE_CHUNK = 6, SURFACE_COLS = Math.ceil(N / SURFACE_CHUNK);
 /** Water surfaces, and waterfalls wherever water pours over a drop or the island edge. */
 export class Water {
   readonly group = new THREE.Group();
-  private readonly mat = toonMat({ water: true });
+  private readonly mat = toonMat({ water: true, settle: 'rising' });
   private readonly surfaces = new Map<number, THREE.Mesh>();
   private fallMesh: THREE.Mesh | null = null;
   private falls: Fall[] = [];

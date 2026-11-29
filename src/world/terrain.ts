@@ -31,8 +31,9 @@ const ROCK_BOTTOM = new THREE.Color('#2b3549'), ROCK_PAD = new THREE.Color('#826
 const WET_ROCK = new THREE.Color('#3f4f47'), WET_MOSS = new THREE.Color('#4f6e3c');
 /** Earth faces beside falling or running water: dark, with moss. */
 const WET_EARTH = new THREE.Color('#3b5733');
-const cliffMat = toonMat({ vertexColors: true, side: THREE.DoubleSide });
-const screeMat = toonMat({ vertexColors: true, flat: true });
+// (the island's walls and the rocks along its rims ride settling land with the ground they edge)
+const cliffMat = toonMat({ vertexColors: true, side: THREE.DoubleSide, settle: true });
+const screeMat = toonMat({ vertexColors: true, flat: true, settle: true });
 /** Cliffs at least this many levels high shed a few loose rocks at their foot. */
 const SCREE_MIN = 2;
 /** Edge walls and scree are built in square chunks of this many tiles. */
@@ -279,7 +280,7 @@ export class Terrain {
     if (this.region) this.world.updatePlateau(...this.region);
     else this.world.updatePlateau();
     this.top?.geometry.dispose();
-    this.morph.clear(); this.offset.fill(0); this.offsetMap.needsUpdate = true;
+    this.morph.clear(); this.spread.clear(); this.offset.fill(0); this.offsetMap.needsUpdate = true;
     for (const chunk of this.chunks.values()) this.disposeChunk(chunk);
     this.chunks.clear();
     this.group.clear();
@@ -551,6 +552,28 @@ export class Terrain {
     }
   }
 
+  /** Empty tiles beside settling land that took its offset last time (so the walls over the edge ride along). */
+  private spread = new Set<number>();
+  /**
+   * The island's walls and rim rocks stand over the edge, on tiles with no land: give each empty tile beside
+   * settling land that land's offset (the largest, where several meet), so they move with the ground they edge.
+   */
+  private spreadOffsets() {
+    for (const t of this.spread) this.offset[t] = 0;
+    this.spread.clear();
+    const W = this.world;
+    for (const tile of this.morph.keys()) {
+      const o = this.offset[tile], tx = tile % N, tz = Math.floor(tile / N);
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const x = tx + dx, z = tz + dz;
+        if (!W.inBounds(x, z) || W.hasLand(x, z)) continue;
+        const n = W.idx(x, z);
+        if (!this.spread.has(n) || Math.abs(o) > Math.abs(this.offset[n])) this.offset[n] = o;
+        this.spread.add(n);
+      }
+    }
+  }
+
   /** Is any land still settling? */
   get settling() { return this.morph.size > 0; }
 
@@ -569,6 +592,7 @@ export class Terrain {
       c.addUpdateRange(tile * per * 3, per * 3);
       if (m.t >= m.dur) { this.morph.delete(tile); this.offset[tile] = 0; }
     }
+    this.spreadOffsets();
     p.needsUpdate = true; n.needsUpdate = true; c.needsUpdate = true;
     this.offsetMap.needsUpdate = true;
     return this.morph.size > 0;

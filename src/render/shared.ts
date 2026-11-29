@@ -407,8 +407,12 @@ export interface ToonOpts {
   clumps?: boolean;
   /** With clumps: sprinkle the season's accent colour as flecks. */
   accent?: boolean;
-  /** Rides on settling land (uSettleMap), sampled where each vertex (a billboard: its anchor) stands: grass, paths. */
-  settle?: boolean;
+  /**
+   * Rides on settling land (uSettleMap), sampled where each vertex (a billboard: its anchor) stands: grass, paths.
+   * 'rising': only on land coming up into place (water: where the ground sinks, water at its new level is simply
+   * uncovered as the ground goes down, as if it flowed in; lifted with the old ground it would stand above it).
+   */
+  settle?: boolean | 'rising';
   /** Sway in the wind like a tree crown (clumps always do): branches that carry a crown. */
   sway?: boolean;
   /**
@@ -464,7 +468,8 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
     if (settle) vs = 'uniform sampler2D uSettleMap;\nuniform float uSettleOn;\nuniform vec2 uSettleSpan;\n' + vs.replace('#include <project_vertex>',
       `if (uSettleOn > 0.5) { vec2 at = (modelMatrix * vec4(${billboard ? 'position' : 'transformed'}, 1.0)).xz;
-    transformed.y += texture2D(uSettleMap, (at + uSettleSpan.x) / uSettleSpan.y).r; }
+    float rise = texture2D(uSettleMap, (at + uSettleSpan.x) / uSettleSpan.y).r;
+    transformed.y += ${settle === 'rising' ? 'min(rise, 0.0)' : 'rise'}; }
   #include <project_vertex>`);
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
