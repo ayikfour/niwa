@@ -859,9 +859,10 @@ export class Features {
    */
   private buildStairs(b: Batch) {
     const W = this.world, T = TUNE.paths, rise = LH / 4;
-    const blocks = [texMat('stone', '#a8a89d'), texMat('stone', '#9c9c91')], riserStone = texMat('stone', '#878a80');
-    const rock = texMat('stone', '#9a998c'), mossy = texMat('stone', '#87936f'), log = texMat('bark', '#7a5c43'), grain = colMat('#b48d5e'), stake = texMat('bark', '#5e4634');
-    const tread = this.treadMat ??= toonMat({ map: this.paths.tex, pathCodes: PX, pathFallback: T.dirtMid, snowMix: 0.5, ground: true });
+    // (all ride settling land with the ground they're laid on)
+    const blocks = [texMat('stone', '#a8a89d', true), texMat('stone', '#9c9c91', true)], riserStone = texMat('stone', '#878a80', true);
+    const rock = texMat('stone', '#9a998c', true), mossy = texMat('stone', '#87936f', true), log = texMat('bark', '#7a5c43', true), grain = colMat('#b48d5e', true), stake = texMat('bark', '#5e4634', true);
+    const tread = this.treadMat ??= toonMat({ map: this.paths.tex, pathCodes: PX, pathFallback: T.dirtMid, snowMix: 0.5, ground: true, settle: true });
     const eco = this.ecology, cond: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
     for (const s of W.flights) {
       // the flight's own frame: f along it from the edge (downhill), c across from its middle
@@ -1247,7 +1248,7 @@ export class Features {
   /** Fence posts on tiles; two rails to each neighbouring post on the same level (4-way). */
   /** A flat step stone (kutsunugi-ishi) where a path meets a building's front. */
   private buildDoorStones(b: Batch) {
-    const W = this.world, mat = texMat('stone', '#b8b7aa');
+    const W = this.world, mat = texMat('stone', '#b8b7aa', true);
     for (const list of this.net.doors) for (const dr of list) {
       const x = dr.x / P - HALF - dr.dx * 0.19, z = dr.z / P - HALF - dr.dz * 0.19, y = W.groundAt(x, z);
       const along = 0.48 + 0.08 * (hash3(Math.round(x * 8), Math.round(z * 8), 0, 603) - 0.5), deep = 0.27, h = 0.08;
@@ -1256,7 +1257,7 @@ export class Features {
   }
 
   private buildFences(b: Batch) {
-    const W = this.world, wood = colMat('#667c55'), cap = colMat('#3f5143');
+    const W = this.world, wood = colMat('#667c55', true), cap = colMat('#3f5143', true);
     for (let tz = 0; tz < N; tz++) for (let tx = 0; tx < N; tx++) {
       if (!W.hasFence(tx, tz)) continue;
       const x = tx - HALF + 0.5, z = tz - HALF + 0.5, y = W.groundAt(x, z);

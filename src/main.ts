@@ -262,6 +262,8 @@ function mirrorKey() {
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
 const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
+/** The next land refresh replays an undo or redo (its settling, falling land and dust are quieter). */
+let landQuiet = false;
 type Rect = [number, number, number, number];
 const grow = (r: TileRect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
 const worldBox = (r: TileRect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[3] + 1 - HALF] as const;
@@ -274,6 +276,7 @@ function refreshEdits() { if (refreshLand()) waterLifeDirty = true; }
 /** Refresh what an edit changed; true when the ground, water or bridges did (what the water mirrors and carries). */
 function refreshLand(): boolean {
   worldDirty = false;
+  const replay = landQuiet; landQuiet = false; // (once per refresh, whether or not the ground moved)
   const was = drawn, now = landState();
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
   let fenceChanged = false, bridgeChanged = false, pinned = false, onlyPinned = true;
@@ -394,8 +397,11 @@ function refreshLand(): boolean {
     ecology.refresh(ecoAreas);
     for (const area of ecoAreas) objects.reconsider(worldBox(area));
   }
+  const quiet = fx.quiet;
+  fx.quiet = quiet || replay;
   terrain.settleTime = fx.landTime; terrain.riseFrom = TUNE.fx.landRise;
   terrain.updateHeights(updatedAreas, outlines, pinned);
+  fx.quiet = quiet;
   if (!stroking) terrain.retint(ecoAreas);
   if (wet) {
     // the surface is redrawn where the ground or water changed, and also where only the current did
@@ -468,7 +474,8 @@ function catchUp() {
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
 if (BRIDGE_STUDY && ['raised', 'underpass', 'underpass-edge', 'underpass-wide', 'junction', 'junction-wood', 'staggered-raised', 'staggered-ends'].includes(studyArgs.get('bridges') ?? '')) rig.target.y = 1.5;
 if (BRIDGE_STUDY && studyArgs.get('bridges') === 'staggered-ends') rig.setZoom(3);
-const history = new History(objects, world, () => { worldDirty = true; }, (on) => { fx.quiet = on; });
+// (land an undo or redo changed settles quieter too, when the refresh comes round)
+const history = new History(objects, world, () => { worldDirty = true; landQuiet ||= fx.quiet; }, (on) => { fx.quiet = on; });
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
