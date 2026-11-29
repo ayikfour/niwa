@@ -102,6 +102,14 @@ export class TreeGizmo {
     });
   }
 
+  /** Stretch the tree live without keeping it (a slider being dragged). */
+  preview(rec: Rec, shape: Shape) { this.modelOf(rec.id)?.reshape?.({ h: shape.h ?? 1, s: shape.s ?? 1 }); }
+  /** Keep a new height and spread as one undoable step. */
+  commitShape(rec: Rec, shape: Shape) {
+    if ((shape.h ?? 1) === (rec.h ?? 1) && (shape.s ?? 1) === (rec.s ?? 1)) return;
+    this.commit(rec, shape);
+  }
+
   /** Let go of a held handle without keeping the change (Escape). */
   cancel() {
     const d = this.drag;

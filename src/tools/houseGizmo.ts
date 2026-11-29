@@ -106,6 +106,44 @@ export class HouseGizmo {
     h.addEventListener('pointercancel', (e) => end(e, true));
   }
 
+  /** The handled block's storeys, frontage and depth, with the ranges a house allows. */
+  size(rec: Rec) {
+    const f = frameOf(rec), b = f.bs[this.rec?.id === rec.id ? this.block : 0] ?? f.bs[0], sized = ITEMS[rec.item].sized!;
+    return { h: b.h, w: b.w, d: b.d, storeys: sized.storeys, side: sized.side };
+  }
+
+  /**
+   * Show the house with its handled block's storeys (h), frontage (w) or depth (d) set to `want`, as far as it fits
+   * (frontage and depth grow tile by tile on the far side and stop at the last that fits). Returns the size it got.
+   */
+  previewSize(rec: Rec, kind: 'h' | 'w' | 'd', want: number) {
+    if (this.drag) return null;
+    if (this.rec?.id !== rec.id) { this.rec = rec; this.block = 0; }
+    const sized = ITEMS[rec.item].sized!, f = frameOf(rec), b = f.bs[this.block] ?? f.bs[0];
+    if (kind === 'h') {
+      const n = Math.max(sized.storeys[0], Math.min(sized.storeys[1], want));
+      const next = n === b.h ? null : this.resized(rec, { ...b, h: n });
+      this.candidate = next ?? null;
+      return next ? n : b.h;
+    }
+    const n0 = kind === 'w' ? b.w : b.d, target = Math.max(sized.side[0], Math.min(sized.side[1], want));
+    let best: { rec: Rec; clears: Rec[] } | null = null, got = n0;
+    for (let n = n0 + Math.sign(target - n0); target !== n0; n += Math.sign(target - n0)) {
+      const next = this.resized(rec, kind === 'w' ? { ...b, w: n } : { ...b, d: n });
+      if (!next) break;
+      best = next; got = n;
+      if (n === target) break;
+    }
+    this.candidate = best;
+    return got;
+  }
+  /** Keep the previewed size as one undoable step (or drop a preview that changes nothing). */
+  commitPreview() {
+    const c = this.candidate, from = this.rec;
+    this.candidate = null;
+    if (c && from && c.rec !== from) this.commit(from, c.rec, c.clears);
+  }
+
   /** The house `r` with its handled block made `b`, where it fits and stays in one piece. */
   private resized(r: Rec, b: Block) {
     const f = frameOf(r), blocks = f.bs.map((o, k) => (k === this.block ? b : o));
