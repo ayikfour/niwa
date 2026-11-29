@@ -69,6 +69,7 @@ const EFFECTS = {
   feel: {
     speed: [X.speed, 0.25, 3, 0.05], slowMotion: [X.slowMotion, 0.05, 1, 0.05],
     damping: [X.damping, 0.4, 0.99, 0.01], undoTime: [X.undoTime, 0.2, 1, 0.05],
+    reducedMotion: X.reducedMotion, fadeTime: [X.fadeTime, 0.05, 1, 0.01],
   },
   building: {
     buildingIn: [X.buildingIn, 0.1, 0.8, 0.01], buildingDrop: [X.buildingDrop, 0, 1.5, 0.05], buildingSquash: [X.buildingSquash, 0, 0.12, 0.005],
@@ -151,5 +152,5 @@ export function createWorldPanels(onChange: (groups: Set<TuneGroup>, grass: Gras
     return kit;
   };
   return { nature: mount('Nature', 'niwa-nature-1', NATURE), world: mount('World', 'niwa-world-1', WORLD), buildings: mount('Buildings', 'niwa-buildings-1', BUILDINGS),
-    effects: mount('Effects', 'niwa-effects-2', EFFECTS, onFx) };
+    effects: mount('Effects', 'niwa-effects-3', EFFECTS, onFx) };
 }

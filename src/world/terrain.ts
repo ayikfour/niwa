@@ -453,8 +453,10 @@ export class Terrain {
             for (let k = 0; k < per; k++) before[k] = P[(v0 + k) * 3 + 1];
             beforeN = (g.attributes.normal.array as Float32Array).slice(v0 * 3, (v0 + per) * 3);
             beforeC = (g.attributes.color.array as Float32Array).slice(v0 * 3, (v0 + per) * 3);
-            if (!hasLand) { this.morph.delete(tile); this.onDrop?.(tx, tz, this.patchOf(tile), this.top.material as THREE.Material); }
           }
+          // land removed here: its patch as it stood goes to the edit effects (even when nothing settles, as with
+          // reduced motion, where it dithers away; while loading the effects let it go)
+          if (wasLand && !hasLand) { this.morph.delete(tile); if (this.onDrop) this.onDrop(tx, tz, this.patchOf(tile), this.top.material as THREE.Material); }
           for (let v = v0; v < v0 + per; v++) {
             const local = v - v0, i = local % (SUB + 1), j = Math.floor(local / (SUB + 1));
             let x = P[v * 3], z = P[v * 3 + 2];

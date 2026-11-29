@@ -36,7 +36,14 @@ const MAX_PUFFS = 640;
 
 const easeIn = (u: number) => u * u;
 
-const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** Reduced motion (the system setting, or TUNE.fx.reducedMotion to try it): nothing moves, things dither in and out. */
+const motionQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+const reduced = () => F.reducedMotion || !!motionQuery?.matches;
+/**
+ * A dissolve band this wide makes the cut the same everywhere on an object: with the cut at `y + f·FADE_BAND`,
+ * about a share f of it shows (give or take its ragged cells), so it dithers in or out evenly without moving.
+ */
+const FADE_BAND = 1000;
 
 /** Dust: soft round puffs that dither away, tinted by the time of day like the chimney smoke. */
 const dustMat = new THREE.ShaderMaterial({
@@ -57,7 +64,7 @@ const dustMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false,
 });
 
-const DUST = new THREE.Color(0.72, 0.66, 0.56), MOTE = new THREE.Color(0.9, 0.86, 0.78), SPRAY = new THREE.Color(0.85, 0.9, 0.92);
+const DUST = new THREE.Color(0.72, 0.66, 0.56), MOTE = new THREE.Color(0.9, 0.86, 0.78), FOAM = new THREE.Color(0.95, 0.97, 1), SPRAY = new THREE.Color(0.85, 0.9, 0.92);
 /** What a tree drops as it goes, by season. */
 const LEAF: Record<SeasonName, THREE.Color[]> = {
   spring: [new THREE.Color(0.96, 0.78, 0.82), new THREE.Color(0.98, 0.88, 0.9)],
@@ -126,7 +133,7 @@ function dissolve(body: THREE.Group) {
     if (mesh.castShadow) mesh.customDepthMaterial = copy(mesh.customDepthMaterial ?? depthBase);
   });
   return {
-    cut,
+    cut, band,
     restore: () => {
       for (const { mesh, material, depth } of swapped) { mesh.material = material; mesh.customDepthMaterial = depth; }
       for (const c of copies.values()) c.dispose();
@@ -142,6 +149,8 @@ function dissolve(body: THREE.Group) {
 interface Chunk {
   mesh: THREE.Mesh; t: number; dur: number; cut: { value: number }; restore: () => void;
   box: THREE.Box3; turf: THREE.Color; owed: number;
+  /** Reduced motion: it only dithers away, evenly, with no crumbs. */
+  fade: boolean;
 }
 const SOIL = new THREE.Color(0.5, 0.42, 0.32), SOIL_DARK = new THREE.Color(0.36, 0.3, 0.23);
 
@@ -211,8 +220,50 @@ export class Fx {
   /** Effects running now (arrivals and departures). */
   get active() { return this.runs.size + this.leaving.length; }
 
-  private get live() { return this.enabled && !reduced() && this.active < MAX_ACTIVE; }
   private time(s: number) { return Math.max(0.02, (this.quiet ? s * F.undoTime : s) / Math.max(0.1, F.speed)); }
+
+  // ---------- for the reflections ----------
+  /**
+   * Run `fn` (tracing the reflections) with every arriving object at rest, so the water mirrors where it will stand,
+   * not its first frame (a building still in the air, a tree a sliver of its height).
+   */
+  atRest<T>(fn: () => T): T {
+    const saved = [...this.runs.values()].map((r) => ({ r, p: r.body.position.clone(), q: r.body.quaternion.clone(), s: r.body.scale.clone() }));
+    for (const { r } of saved) { r.body.position.set(0, 0, 0); r.body.quaternion.identity(); r.body.scale.set(1, 1, 1); }
+    try { return fn(); } finally { for (const { r, p, q, s } of saved) { r.body.position.copy(p); r.body.quaternion.copy(q); r.body.scale.copy(s); } }
+  }
+  /** Objects still dissolving away: the water keeps mirroring them until they're gone. */
+  leavingSolids() { return this.leaving.map((r) => ({ root: r.body as THREE.Object3D, item: (r.holder!.userData.rec as Rec).item })); }
+
+  // ---------- for the other edit effects (world/bridgeFx) ----------
+  /** Are the player's edits playing effects (not while loading)? */
+  get playing() { return this.enabled; }
+  /** Reduced motion: nothing moves, things only dither in and out. */
+  get calm() { return reduced(); }
+  /** A tuned time, faster for an undo or redo. */
+  seconds(s: number) { return this.time(s); }
+  /**
+   * Something big meeting the water over the area x0..x1, z0..z1 (at surface height y): droplets thrown up all
+   * across it and white foam puffing out at the surface.
+   */
+  splashOver(x0: number, z0: number, x1: number, z1: number, y: number) {
+    const area = Math.max(0.25, (x1 - x0) * (z1 - z0)), drops = this.dust(26 * area), foam = this.dust(10 * area);
+    const at = () => [x0 + Math.random() * (x1 - x0), z0 + Math.random() * (z1 - z0)];
+    for (let i = 0; i < drops; i++) {
+      const [x, z] = at(), a = Math.random() * Math.PI * 2, sp = 0.3 + Math.random() * 0.5;
+      this.emit(x, y + 0.03, z, Math.cos(a) * sp, 2.2 + Math.random() * 1.2, Math.sin(a) * sp, 0.6 + Math.random() * 0.25, 3 + Math.random() * 1.5, SPRAY, 1.2, 6);
+    }
+    for (let i = 0; i < foam; i++) {
+      const [x, z] = at(), a = Math.random() * Math.PI * 2, sp = 0.4 + Math.random() * 0.4;
+      this.emit(x, y + 0.04, z, Math.cos(a) * sp, 0.12, Math.sin(a) * sp, 0.45 + Math.random() * 0.2, 8 + Math.random() * 4, FOAM, 4);
+    }
+  }
+  /** A little dust where something comes down on the ground. */
+  puffAt(x: number, y: number, z: number, n: number) { this.crumbs(new THREE.Vector3(x, y, z), this.dust(n)); }
+  /** A pale mote shed by something dissolving away (scaled by TUNE.fx.motes). */
+  moteAt(x: number, y: number, z: number) { if (Math.random() < F.motes) this.mote(x, y, z); }
+  /** The times things come and go by, as a building does (faster for an undo or redo). */
+  get timing() { return { in: this.time(F.buildingIn), out: this.time(F.buildingOut) }; }
   private dust(n: number) { return Math.round((this.quiet ? n / 2 : n) * F.dust); }
 
   /**
@@ -227,11 +278,13 @@ export class Fx {
       this.leaving.splice(this.leaving.indexOf(gone), 1);
       this.free(gone);
     }
-    if (!this.live) return;
+    if (!this.enabled || this.active >= MAX_ACTIVE) return;
     const p = root.position.clone(), kind = kindOf(rec.item), def = ITEMS[rec.item];
     let run: Omit<Run, 'id' | 'body' | 'blobs' | 'p' | 't' | 'arrival' | 'started'> | null = null;
 
-    if (from) {
+    // reduced motion: a new thing dithers in where it stands; a moved or turned one is simply there
+    if (reduced()) { if (!from) run = this.fade(body, p, true); }
+    else if (from) {
       const moved = Math.hypot(rec.x - from.x, rec.z - from.z) > 1e-3, turned = rec.rot !== from.rot;
       if (moved) run = this.lift(rec, p, kind);
       else if (turned && def.rotates) {
@@ -257,11 +310,12 @@ export class Fx {
   retire(rec: Rec, holder: THREE.Group, body: THREE.Group, blobs: THREE.Mesh | null, root: THREE.Object3D, dispose: () => void) {
     const arriving = this.runs.get(rec.id);
     if (arriving) { this.runs.delete(rec.id); arriving.cleanup?.(); this.reset(arriving); }
-    if (!this.enabled || reduced() || this.active >= MAX_ACTIVE) return false;
+    if (!this.enabled || this.active >= MAX_ACTIVE) return false;
     const kind = kindOf(rec.item), p = root.position.clone();
     holder.userData.rec = rec;
     this.group.add(holder);
-    const run: Run = { id: rec.id, body, blobs, p, t: 0, holder, dispose, arrival: false, started: false, ...this.leave(rec, p, kind, body) };
+    const how = reduced() ? this.fade(body, p, false) : this.leave(rec, p, kind, body);
+    const run: Run = { id: rec.id, body, blobs, p, t: 0, holder, dispose, arrival: false, started: false, ...how };
     this.leaving.push(run);
     return true;
   }
@@ -282,18 +336,19 @@ export class Fx {
 
   /** A tile of land was removed: its patch of ground (as it stood) dissolves in place and crumbles into the void. */
   drop(patch: THREE.BufferGeometry, material: THREE.Material) {
-    if (!this.enabled || reduced() || this.chunks.length >= 64) { patch.dispose(); return; }
+    if (!this.enabled || this.chunks.length >= 64) { patch.dispose(); return; }
     const mesh = new THREE.Mesh(patch, material), box = patch.boundingBox!.clone();
     mesh.castShadow = true;
     const holder = new THREE.Group();
     holder.add(mesh);
-    const d = dissolve(holder);
+    const d = dissolve(holder), fade = reduced();
+    if (fade) d.band.value = FADE_BAND;
     this.group.add(holder);
     // the turf's own colour (as tinted on the island), for the green crumbs
     const col = patch.attributes.color as THREE.BufferAttribute, turf = new THREE.Color();
     for (let i = 0; i < col.count; i += 7) turf.r += col.getX(i), turf.g += col.getY(i), turf.b += col.getZ(i);
     turf.multiplyScalar(1 / Math.ceil(col.count / 7));
-    this.chunks.push({ mesh, t: 0, dur: this.time(F.landOut), cut: d.cut, box, turf, owed: 0,
+    this.chunks.push({ mesh, t: 0, dur: this.time(fade ? F.fadeTime : F.landOut), cut: d.cut, box, turf, owed: 0, fade,
       restore: () => { this.group.remove(holder); d.restore(); patch.dispose(); } });
   }
 
@@ -303,6 +358,7 @@ export class Fx {
     this.chunks = this.chunks.filter((k) => {
       k.t += dt;
       const u = Math.min(1, k.t / k.dur), e = u * u * (3 - 2 * u), b = k.box, h = b.max.y - b.min.y;
+      if (k.fade) { k.cut.value = b.min.y + (1.35 - 1.7 * u) * FADE_BAND; return u < 1 || (k.restore(), false); }
       k.cut.value = b.max.y + band * 1.4 - (h + 2.8 * band) * e;
       // crumbs shed while it goes, most at first; each drops from where the ground still was
       k.owed += F.landCrumble * 34 * (1.4 - u) * dt * (this.quiet ? 0.5 : 1);
@@ -324,13 +380,28 @@ export class Fx {
     const prev = this.runs.get(rec.id);
     if (prev) this.finish(prev);
     const p = root.position.clone(), kind = kindOf(rec.item);
-    const run = out ? this.leave(rec, p, kind, body) : this.place(rec, p, kind);
+    const run = reduced() ? this.fade(body, p, !out) : out ? this.leave(rec, p, kind, body) : this.place(rec, p, kind);
     const next: Run = { ...run, id: rec.id, body, blobs, p, t: 0, arrival: true, started: false };
     this.runs.set(rec.id, next);
     this.apply(next, 0);
   }
 
   // ---------- the motions ----------
+
+  /**
+   * Reduced motion: the object dithers in (or out) evenly where it stands, nothing moving; its ground blob
+   * comes and goes with it.
+   */
+  private fade(body: THREE.Group, p: THREE.Vector3, appear: boolean) {
+    const d = dissolve(body);
+    d.band.value = FADE_BAND;
+    const shown = (u: number) => appear ? -0.35 + 1.7 * u : 1.35 - 1.7 * u;
+    d.cut.value = p.y + shown(0) * FADE_BAND;
+    return { dur: this.time(F.fadeTime), bursts: [] as Burst[], cleanup: d.restore, pose: (u: number, o: Pose) => {
+      d.cut.value = p.y + shown(u) * FADE_BAND;
+      o.blob = Math.min(1, Math.max(0.001, shown(u)));
+    } };
+  }
 
   /** Arrivals: a building or stone drops in and settles, a tree or plant grows up, a water plant bobs up. */
   private place(rec: Rec, p: THREE.Vector3, kind: Kind) {
@@ -410,6 +481,7 @@ export class Fx {
   // ---------- dust ----------
 
   private emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number, color: THREE.Color, drag = 4, fall = 0) {
+    if (reduced()) return; // (dust and crumbs move: none with reduced motion)
     if (this.puffs.length >= MAX_PUFFS) this.puffs.shift();
     this.puffs.push({ x, y, z, vx, vy, vz, drag, fall, age: 0, life: life * F.dustLife, size: size * F.dustSize, color });
   }
@@ -511,7 +583,8 @@ export class Fx {
       return false;
     };
     for (const r of [...this.runs.values()]) if (step(r)) this.finish(r);
-    this.leaving = this.leaving.filter((r) => { if (!step(r)) return true; this.free(r); return false; });
+    // (a departure over: what the water mirrors changes too)
+    this.leaving = this.leaving.filter((r) => { if (!step(r)) return true; this.free(r); this.version++; return false; });
     if (this.chunks.length) this.crumble(dt);
     if (this.settledArrivals && !this.runs.size) { this.settledArrivals = false; this.version++; }
 

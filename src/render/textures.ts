@@ -433,6 +433,8 @@ const MATS: Record<string, THREE.Material> = {};
 /** Bark keeps most of its warmth in shade (see shadowHue); everything else takes the full cool shadow. */
 const SHADOW_HUE: Partial<Record<TexName, number>> = { bark: 0.25 };
 /** `settle`: rides settling land after an edit (fences, stairs, door stones; see toonMat), a separate material. */
-export const texMat = (name: TexName, color = '#ffffff', settle = false) =>
-  (MATS[name + color + (settle ? '~' : '')] ||= toonMat({ map: TEX[name], color, flat: true, shadowHue: SHADOW_HUE[name] ?? 1, settle }));
-export const colMat = (color: string, settle = false) => (MATS[color + (settle ? '~' : '')] ||= toonMat({ color, flat: true, settle }));
+type Settle = boolean | 'smooth' | 'bridge';
+const settleKey = (settle: Settle) => settle ? `~${settle}` : '';
+export const texMat = (name: TexName, color = '#ffffff', settle: Settle = false) =>
+  (MATS[name + color + settleKey(settle)] ||= toonMat({ map: TEX[name], color, flat: true, shadowHue: SHADOW_HUE[name] ?? 1, settle }));
+export const colMat = (color: string, settle: Settle = false) => (MATS[color + settleKey(settle)] ||= toonMat({ color, flat: true, settle }));

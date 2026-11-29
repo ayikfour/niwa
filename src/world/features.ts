@@ -1,5 +1,6 @@
 import { rgb, TUNE } from '../tune';
 import * as THREE from 'three';
+import type { BridgeFx } from './bridgeFx';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash3, PPU, toonMat } from '../render/shared';
 import { boxGeo, colMat, texMat } from '../render/textures';
@@ -604,11 +605,12 @@ export class Features {
     const key = this.propKey(), props = repaint === true || !ground || ground.length > 0 || key !== this.propsKey;
     for (const o of [...this.group.children]) {
       if (o === this.pathGroup || (o === this.propGroup && !props)) continue;
+      // (the bridges are freed by rebuildBridges, which may keep the old ones a moment as they come apart)
+      if (o === this.bridgeGroup || o === this.supportGroup || o === this.stoneBridgeGroup) { this.group.remove(o); continue; }
       o.traverse((m) => { if ((m as THREE.Mesh).geometry) (m as THREE.Mesh).geometry.dispose(); });
       if (o === this.propGroup) this.propGroup.clear();
       this.group.remove(o);
     }
-    this.bridgeGroup.clear(); this.supportGroup.clear(); this.stoneBridgeGroup.clear();
     this.bodies = undefined;
     if (repaint === true) this.paint();
     else if (repaint) for (const area of repaint) this.paint(area);
@@ -739,25 +741,40 @@ export class Features {
   bridgeVersion = 0;
   private bridgeSig = '';
 
+  /** Bridges building and coming apart (set by main once the edit effects exist). */
+  bridgeFx?: BridgeFx;
+  /** The decks as last built (to tell which came and went), with their profiles. */
+  private builtBridge?: Uint8Array;
+  private builtKind?: Uint8Array;
+
   rebuildBridges() {
     this.clearBridgePreview();
-    for (const mesh of this.bridgeGroup.children) (mesh as THREE.Mesh).geometry.dispose();
-    this.bridgeGroup.clear();
+    const W = this.world, oldProfiles = this.bridgeElevations;
+    const old = [this.bridgeGroup, this.supportGroup, this.stoneBridgeGroup].flatMap((g) => g.children as THREE.Mesh[]);
+    this.bridgeGroup.clear(); this.supportGroup.clear(); this.stoneBridgeGroup.clear();
     const bridges = new Batch();
     const profiles = this.bridgeElevations = bridgeProfiles(this.world);
     this.lamps = [];
     this.buildBridges(bridges, this.world, profiles, undefined, this.lamps);
     bridges.into(this.bridgeGroup);
-    for (const mesh of this.supportGroup.children) (mesh as THREE.Mesh).geometry.dispose();
-    this.supportGroup.clear();
     const supports = new Batch();
     this.buildBridgeSupports(supports, this.world, profiles);
     supports.into(this.supportGroup);
-    for (const mesh of this.stoneBridgeGroup.children) (mesh as THREE.Mesh).geometry.dispose();
-    this.stoneBridgeGroup.clear();
     const stone = new Batch();
     this.stoneLayout = this.buildStoneBridges(stone, this.world, profiles);
     stone.into(this.stoneBridgeGroup);
+    // their shadows build and come apart with them
+    if (this.bridgeFx) for (const g of [this.bridgeGroup, this.supportGroup, this.stoneBridgeGroup]) for (const m of g.children) (m as THREE.Mesh).customDepthMaterial = this.bridgeFx.depth;
+    // which decks came and went since the last build: they build themselves, or come apart (keeping the old meshes)
+    const added = new Set<number>(), removed = new Set<number>(), was = this.builtBridge, wasKind = this.builtKind;
+    if (was && wasKind) for (let i = 0; i < W.bridge.length; i++) {
+      const before = !!was[i], now = !!W.bridge[i], kind = before && now && wasKind[i] !== W.bridgeKind[i];
+      if (now && (!before || kind)) added.add(i);
+      if (before && (!now || kind)) removed.add(i);
+    }
+    const kept = was && wasKind && this.bridgeFx?.changed(added, removed, profiles, { bridge: was, profiles: oldProfiles, meshes: old });
+    if (!kept) for (const mesh of old) mesh.geometry.dispose();
+    this.builtBridge = W.bridge.slice(); this.builtKind = W.bridgeKind.slice();
     // a cheap fingerprint of the geometry: edits near water rebuild the bridges, usually to the same shape
     let count = 0, sum = 0;
     for (const g of [this.bridgeGroup, this.supportGroup, this.stoneBridgeGroup]) g.traverse((o) => {
@@ -964,12 +981,14 @@ export class Features {
   }
 
   /** Deck strips and rails share the same edges, including the openings at bends and branches. */
+  // (bridges, their supports and stone bridges ride settling land, blended between tiles: a deck eases from the
+  // bank that stays to the bank that moves; and they come and go as buildings do: see world/bridgeFx)
   private buildBridges(batch: Batch, W: World, profiles: ReadonlyMap<number, DeckProfile>, preview?: BridgePlan, lamps?: THREE.Vector3[]) {
-    const timber = [texMat('planks', '#a88b69'), colMat(BRIDGE_RED), colMat(BRIDGE_DARK)] as const;
-    const highlight = preview ? [texMat('planks', '#d9bb87'), colMat('#be8150'), colMat('#644637')] as const : timber;
-    const sill = texMat('planks', '#977451'), draftSill = preview ? texMat('planks', '#bd9b6b') : sill;
+    const timber = [texMat('planks', '#a88b69', 'bridge'), colMat(BRIDGE_RED, 'bridge'), colMat(BRIDGE_DARK, 'bridge')] as const;
+    const highlight = preview ? [texMat('planks', '#d9bb87', 'bridge'), colMat('#be8150', 'bridge'), colMat('#644637', 'bridge')] as const : timber;
+    const sill = texMat('planks', '#977451', 'bridge'), draftSill = preview ? texMat('planks', '#bd9b6b', 'bridge') : sill;
     let [deck, rail, cap] = timber;
-    const bronze = colMat('#6f6640'), iron = colMat('#2b2927');
+    const bronze = colMat('#6f6640', 'bridge'), iron = colMat('#2b2927', 'bridge');
     const strip = (mat: THREE.Material, alongX: boolean, x: number, z: number, y: number,
       length: number, width: number, thickness: number, rise: number) => {
       const geometry = boxGeo(alongX ? length : width, thickness, alongX ? width : length);
@@ -1079,10 +1098,10 @@ export class Features {
   private buildStoneBridges(batch: Batch, W: World, profiles: ReadonlyMap<number, DeckProfile>, preview?: BridgePlan) {
     // Use the same conservative path footprint as placement validation, including paths still queued for paint.
     const layout = stoneBridgeLayout(W, profiles);
-    const stones = ['#b3b4a6', '#a6aa9c', '#c0beae'].map(c => texMat('slab', c));
-    const draft = texMat('slab', '#d2cbb0'), pierStone = texMat('stone', '#92958a'), moss = texMat('stone', '#87936f');
+    const stones = ['#b3b4a6', '#a6aa9c', '#c0beae'].map(c => texMat('slab', c, 'bridge'));
+    const draft = texMat('slab', '#d2cbb0', 'bridge'), pierStone = texMat('stone', '#92958a', 'bridge'), moss = texMat('stone', '#87936f', 'bridge');
     const conditions: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
-    const bed = texMat('slab', '#888e84');
+    const bed = texMat('slab', '#888e84', 'bridge');
     for (const slab of layout.slabs) {
       const changed = preview && slab.tiles.some(tile => preview.has(W.idx(...tile)));
       batch.add(changed ? draft : bed, stoneSlabGeometry(slab));
@@ -1091,7 +1110,7 @@ export class Features {
       const changed = preview && slab.tiles.some(tile => preview.has(W.idx(...tile)));
       batch.add(changed ? draft : stones[Math.min(2, Math.floor(slab.seed * 3))], stoneSlabGeometry(slab, 0.04));
     }
-    const wall = texMat('stone', '#d0cebd'), coping = ['#b5b7a5', '#bec0ae', '#c7c6b4'].map(c => texMat('slab', c));
+    const wall = texMat('stone', '#d0cebd', 'bridge'), coping = ['#b5b7a5', '#bec0ae', '#c7c6b4'].map(c => texMat('slab', c, 'bridge'));
     for (const block of layout.blocks) {
       const changed = preview && block.tiles.some(tile => preview.has(W.idx(...tile)));
       const mat = block.role === 'wall' ? wall : coping[Math.min(2, Math.floor(block.seed * 3))];
@@ -1109,8 +1128,8 @@ export class Features {
         }
       }
     }
-    const masonry = texMat('stone', '#c7c6b6');
-    const ring = ['#b9b7a4', '#aaa997', '#c5c0ad'].map(c => texMat('slab', c));
+    const masonry = texMat('stone', '#c7c6b6', 'bridge');
+    const ring = ['#b9b7a4', '#aaa997', '#c5c0ad'].map(c => texMat('slab', c, 'bridge'));
     for (const arch of layout.arches) {
       batch.add(preview ? draft : masonry, stoneArchGeometry(arch));
       for (let i = 0; i < (arch.stones ?? ARCH_STONES); i++) batch.add(preview ? draft : ring[i % ring.length], stoneArchRingGeometry(arch, i));
@@ -1159,8 +1178,8 @@ export class Features {
     const { towers, stringers, abutments, arches } = bridgeSupports(W, profiles, (x, z, radius) => this.pathOccupies(x, z, radius, W));
     // The same lacquer as the railings: vermilion posts and ties, deeper red braces, and the railing caps'
     // dark brown for the beams under the deck. Iron bands at the post feet; pale cut stone.
-    const post = colMat(BRIDGE_RED), brace = colMat('#86392c'), capWood = colMat(BRIDGE_DARK), iron = colMat('#2b2927');
-    const stone = texMat('stone', '#928876'), plinthStone = texMat('stone', '#b8b1a1'), pierStone = texMat('stone', '#a29a89');
+    const post = colMat(BRIDGE_RED, 'bridge'), brace = colMat('#86392c', 'bridge'), capWood = colMat(BRIDGE_DARK, 'bridge'), iron = colMat('#2b2927', 'bridge');
+    const stone = texMat('stone', '#928876', 'bridge'), plinthStone = texMat('stone', '#b8b1a1', 'bridge'), pierStone = texMat('stone', '#a29a89', 'bridge');
     const up = new THREE.Vector3(0, 1, 0);
     /** A square timber from a to b, optionally run past both ends. */
     const beam = (material: THREE.Material, a: Point, b: Point, size: number, extend = 0) => {

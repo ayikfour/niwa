@@ -1,11 +1,10 @@
 import { TUNE } from '../tune';
 
 /**
- * The gentle settle every edit effect moves by: an under-damped spring, normalised so it starts at 0 and is
- * within 2% of rest at the end of the effect. Damping comes from TUNE.fx (0.75 overshoots by about 2.8%).
+ * The settle every edit effect moves by: an under-damped spring, normalised so it starts at 0 and is within 2% of
+ * rest at the end of the effect. Damping comes from TUNE.fx (0.75 overshoots by about 2.8%, 0.52 by about 15%).
  */
 const F = TUNE.fx;
-// An under-damped spring (damping 0.75 overshoots by about 2.8%) tuned to be within 2% of rest by the end.
 const zeta = () => Math.min(0.99, Math.max(0.3, F.damping));
 /** Step response 0 → 1 over a normalised time u (0..1), settling at 1. */
 export function settle(u: number) {

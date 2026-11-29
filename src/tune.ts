@@ -111,14 +111,17 @@ export const TUNE = {
   /** Edit effects (world/fx.ts): read when each effect starts. Times are seconds, heights tiles, angles degrees. */
   fx: {
     /** Divides every effect's time (2 = twice as fast). */
-    speed: 1,
+    speed: 0.8,
     /** Only for looking at them: multiplies the effects' clock (0.1 = ten times slower). */
     slowMotion: 1,
-    /** The settle spring's damping: 1 never overshoots, lower overshoots more (0.75 ≈ 3%). */
-    damping: 0.75,
+    /** The settle spring's damping: 1 never overshoots, lower overshoots more (0.75 ≈ 3%, 0.52 ≈ 15%). */
+    damping: 0.52,
     /** Undo and redo replay at this share of the time, with half the dust. */
     undoTime: 0.6,
-    buildingIn: 0.3, buildingDrop: 0.35, buildingSquash: 0.03,
+    /** Reduced motion (on by itself with the system setting; this forces it, to try it): things only dither in and out, over fadeTime. */
+    reducedMotion: false, fadeTime: 0.25,
+    /** Buildings coming and going (bridges too: they drop in and dissolve away the same way). */
+    buildingIn: 0.49, buildingDrop: 1.45, buildingSquash: 0.085,
     buildingOut: 0.55,
     treeIn: 0.38, treeOut: 0.45,
     smallIn: 0.2, smallDrop: 0.2, smallOut: 0.25,
@@ -129,7 +132,7 @@ export const TUNE = {
     plantIn: 0.16, plantStagger: 0.06,
     move: 0.22, moveLift: 0.15, turn: 0.22,
     /** Dust: how many puffs, how big, how long they last (1 = as designed). */
-    dust: 1, dustSize: 1, dustLife: 1,
+    dust: 2.1, dustSize: 1, dustLife: 1,
   },
 };
 

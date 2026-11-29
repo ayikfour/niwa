@@ -33,6 +33,7 @@ import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from
 import { Clock, PERIOD_HOURS, skyAt, createSky } from './world/sky';
 import { Ambient } from './world/ambient';
 import { Fx } from './world/fx';
+import { BridgeFx } from './world/bridgeFx';
 import { SnowMap } from './world/snowMap';
 import { Weather, type WeatherKind } from './world/weather';
 import { Precip } from './world/precip';
@@ -106,6 +107,9 @@ else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
 else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
 // (the paths' first build waits until they know the buildings' doors and the growing conditions, further down)
 const water = new Water(world), features = new Features(world, true, false), ambient = new Ambient(world);
+const bridgeFx = features.bridgeFx = new BridgeFx(world, fx); // (from here on, bridges that come and go play)
+scene.add(bridgeFx.group);
+bridgeFx.onIdle = () => { waterLifeDirty = true; }; // (done building: the water mirrors it now)
 // what lives on the water, and the heights its reflections are traced over
 const life = new WaterLife(world), reflectMap = new ReflectMap();
 let waterSaw = '', waterLifeDirty = false;
@@ -239,15 +243,21 @@ function refreshWorld() {
 /** Re-read the water, banks and trees for the reflections and the life on the water. */
 function refreshWaterLife() {
   const records = objects.records, trees = mirroredTrees(objects.models().map(({ rec, crown }) => ({ ...rec, crown })), (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
-  // buildings, lanterns and basins, and the bridges with their supports, mirror too (trees go in as crowns)
-  const solids: MirroredSolid[] = [{ root: features.bridgeGroup, kind: MIRROR.bridge }, { root: features.supportGroup, kind: MIRROR.bridge }, { root: features.stoneBridgeGroup, kind: MIRROR.stone }];
-  for (const { rec, root } of objects.models()) {
-    const def = ITEMS[rec.item];
-    if (def.canopy || def.habitat) continue; // trees are crowns; water and shore plants lie too low to matter
-    solids.push({ root, kind: rec.item === 'torii' ? MIRROR.bridge : def.category === 'Decor' ? MIRROR.stone : def.category === 'Nature' ? MIRROR.plant : MIRROR.building });
+  // buildings, lanterns and basins, and the bridges with their supports, mirror too (trees go in as crowns); what's
+  // still going away (dissolving objects, a bridge's ghost) stays mirrored until it's gone
+  const solids: MirroredSolid[] = [{ root: features.bridgeGroup, kind: MIRROR.bridge }, { root: features.supportGroup, kind: MIRROR.bridge }, { root: features.stoneBridgeGroup, kind: MIRROR.stone }, { root: bridgeFx.group, kind: MIRROR.bridge }];
+  const kindOf = (item: keyof typeof ITEMS) => {
+    const def = ITEMS[item];
+    return def.canopy || def.habitat ? null // trees are crowns; water and shore plants lie too low to matter
+      : item === 'torii' ? MIRROR.bridge : def.category === 'Decor' ? MIRROR.stone : def.category === 'Nature' ? MIRROR.plant : MIRROR.building;
+  };
+  for (const { rec, root } of [...objects.models(), ...fx.leavingSolids().map(({ root, item }) => ({ rec: { item }, root }))]) {
+    const kind = kindOf(rec.item);
+    if (kind !== null) solids.push({ root, kind });
   }
   const models = objects.models();
-  reflectMap.build(world, trees, solids, `${features.bridgeVersion}|${fx.version}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';'));
+  // (traced with arriving objects at rest: the water shows where they'll stand, not their first frame)
+  fx.atRest(() => reflectMap.build(world, trees, solids, `${features.bridgeVersion}|${bridgeFx.version}|${fx.version}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';')));
   life.build(trees);
   // wakes form around bridge posts and stepping stones standing in running water
   life.setPosts([...features.wetPosts, ...records.filter((r) => r.item === 'steppingStone')]);
@@ -275,8 +285,13 @@ const waterIn = (r: TileRect) => { for (let z = r[1]; z <= r[3]; z++) for (let x
 function refreshEdits() { if (refreshLand()) waterLifeDirty = true; }
 /** Refresh what an edit changed; true when the ground, water or bridges did (what the water mirrors and carries). */
 function refreshLand(): boolean {
+  // an undo or redo's land (and bridges) replay quieter: once per refresh, whether or not the ground moved
+  const quiet = fx.quiet;
+  fx.quiet = quiet || landQuiet; landQuiet = false;
+  try { return refreshLandNow(); } finally { fx.quiet = quiet; }
+}
+function refreshLandNow(): boolean {
   worldDirty = false;
-  const replay = landQuiet; landQuiet = false; // (once per refresh, whether or not the ground moved)
   const was = drawn, now = landState();
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
   let fenceChanged = false, bridgeChanged = false, pinned = false, onlyPinned = true;
@@ -397,11 +412,8 @@ function refreshLand(): boolean {
     ecology.refresh(ecoAreas);
     for (const area of ecoAreas) objects.reconsider(worldBox(area));
   }
-  const quiet = fx.quiet;
-  fx.quiet = quiet || replay;
   terrain.settleTime = fx.landTime; terrain.riseFrom = TUNE.fx.landRise;
   terrain.updateHeights(updatedAreas, outlines, pinned);
-  fx.quiet = quiet;
   if (!stroking) terrain.retint(ecoAreas);
   if (wet) {
     // the surface is redrawn where the ground or water changed, and also where only the current did
@@ -802,6 +814,7 @@ function frame(now: number) {
   if (wasSettling && !settling) { fx.version++; waterLifeDirty = true; }
   const fxSettled = fx.version;
   fx.update(dt, rig.k);
+  bridgeFx.update(dt);
   if (fx.version !== fxSettled) waterLifeDirty = true; // placed things came to rest: the reflections trace them where they stand
   if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); refreshDoors(); } // a tree or house rebuilt to suit its place
   const t1 = performance.now();
@@ -917,4 +930,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { fx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, buildMenu, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });

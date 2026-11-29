@@ -85,6 +85,11 @@ export const U = {
   // land settling after an edit (world/terrain): per tile, how far its ground shows from where it now is; what
   // stands on the ground (grass) rides along. uSettleSpan: (half the canvas, its tiles) to map world xz to the map.
   uSettleMap: { value: null as THREE.Texture | null }, uSettleOn: { value: 0 }, uSettleSpan: { value: new THREE.Vector2(24, 48) },
+  // bridges coming and going (world/bridgeFx), the way buildings do: per tile, when it started and which way (uBuildA:
+  // start, 1 arriving / 11 leaving), and its deck and water heights (uBuildB), on the effects' own clock
+  uBuildA: { value: null as THREE.Texture | null }, uBuildB: { value: null as THREE.Texture | null }, uBuildOn: { value: 0 },
+  uBuildClock: { value: 0 }, uBuildIn: { value: 0.3 }, uBuildOut: { value: 0.55 }, uBuildDrop: { value: 0.35 },
+  uBuildSquash: { value: 0.03 }, uBuildBand: { value: 0.35 }, uBuildCalm: { value: 0 }, uBuildDamp: { value: 0.75 },
 };
 
 export const NOISE = `
@@ -400,6 +405,86 @@ const ROCK_BODY = `
 }`;
 
 export type Billboard = 'sphere' | 'upright' | null;
+export type Settle = boolean | 'rising' | 'smooth' | 'bridge';
+
+// ---------- settling land and building bridges (vertex chunks shared by toonMat and the bridges' shadow pass) ----------
+export const SETTLE_HEAD = 'uniform sampler2D uSettleMap;\nuniform float uSettleOn;\nuniform vec2 uSettleSpan;\n';
+/** Move `transformed` by the land's settle offset where `at` (an expression for the local position) stands. */
+export function settleBody(settle: Settle, at: string) {
+  const smooth = settle === 'smooth' || settle === 'bridge';
+  return `if (uSettleOn > 0.5) { vec2 at = (modelMatrix * vec4(${at}, 1.0)).xz;
+    ${smooth ? `vec2 g = at + uSettleSpan.x - 0.5, gi = floor(g), gf = g - gi;
+    float s00 = texture2D(uSettleMap, (gi + 0.5) / uSettleSpan.y).r, s10 = texture2D(uSettleMap, (gi + vec2(1.5, 0.5)) / uSettleSpan.y).r;
+    float s01 = texture2D(uSettleMap, (gi + vec2(0.5, 1.5)) / uSettleSpan.y).r, s11 = texture2D(uSettleMap, (gi + 1.5) / uSettleSpan.y).r;
+    float rise = mix(mix(s00, s10, gf.x), mix(s01, s11, gf.x), gf.y);` : 'float rise = texture2D(uSettleMap, (at + uSettleSpan.x) / uSettleSpan.y).r;'}
+    transformed.y += ${settle === 'rising' ? 'min(rise, 0.0)' : 'rise'}; }`;
+}
+
+export const BUILD_VS_HEAD = `uniform sampler2D uBuildA; uniform sampler2D uBuildB; uniform float uBuildOn; uniform float uBuildClock;
+uniform float uBuildIn; uniform float uBuildOut; uniform float uBuildDrop; uniform float uBuildSquash; uniform float uBuildBand;
+uniform float uBuildCalm; uniform float uBuildDamp; varying float vBuildShow; varying float vBuildCut; varying vec3 vBuildPos;
+// the edit effects' settle (world/settle.ts, with TUNE.fx.damping): one squash that eases back
+float buildPulse(float u) { if (u <= 0.0 || u >= 1.0) return 0.0;
+  float z = clamp(uBuildDamp, 0.3, 0.99), zd = sqrt(1.0 - z * z), w = 4.0 / z, peak = atan(zd / z) / (w * zd);
+  return exp(-z * w * u) * sin(w * zd * u) / (exp(-z * w * peak) * sin(w * zd * peak)); }
+`;
+/**
+ * A bridge coming and going as a building does (world/fx), by its tiles in uBuildA/B. Arriving, it drops in from
+ * uBuildDrop above, lands halfway through and settles with a slight squash about its deck. Leaving (BRIDGE_GHOST: the
+ * old meshes kept a moment, drawing only the tiles that went), it dithers away from the top down (vBuildCut: the edge,
+ * done per pixel). With reduced motion it only dithers in or out (vBuildShow: 0 hidden, 1 shown).
+ */
+export const BUILD_VS_BODY = `
+  vBuildShow = 1.0; vBuildCut = 1e6;
+  if (uBuildOn > 0.5) {
+    vec3 bw = (modelMatrix * vec4(transformed, 1.0)).xyz;
+    vec2 buv = (floor(bw.xz + uSettleSpan.x) + 0.5) / uSettleSpan.y;
+    vec4 ba = texture2D(uBuildA, buv), bb = texture2D(uBuildB, buv);
+    #ifdef BRIDGE_GHOST
+    if (ba.y > 10.5) {
+      float u = clamp((uBuildClock - ba.x) / uBuildOut, 0.0, 1.0), e = u * u * (3.0 - 2.0 * u);
+      // from just over its rails down to the water (or just under the deck, on a bank)
+      float top = bb.x + 0.95, bottom = min(bb.y > -50.0 ? bb.y : bb.x - 0.3, bb.x - 0.3);
+      if (uBuildCalm > 0.5) vBuildShow = 1.0 - u;
+      else vBuildCut = top + uBuildBand * 1.4 - (top - bottom + 2.8 * uBuildBand) * e;
+    } else vBuildShow = 0.0;
+    #else
+    if (ba.y > 0.5 && ba.y < 10.5) {
+      float u = (uBuildClock - ba.x) / uBuildIn;
+      if (uBuildCalm > 0.5) vBuildShow = clamp(u, 0.0, 1.0);
+      else if (u < 0.5) transformed.y += uBuildDrop * (1.0 - (u / 0.5) * (u / 0.5));
+      else transformed.y += (bb.x - bw.y) * buildPulse((u - 0.5) / 0.5) * uBuildSquash;
+    }
+    #endif
+  }
+  vBuildPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`;
+export const BUILD_FS_HEAD = `varying float vBuildShow; varying float vBuildCut; varying vec3 vBuildPos; uniform float uBuildBand;
+float buildBayer(vec2 p){ ivec2 q = ivec2(mod(p, 4.0)); int i = q.x + q.y * 4;
+  float m[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.); return m[i] / 16.0; }
+float buildHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+`;
+/** (the same ragged, dithered edge as objects dissolving away: see world/fx) */
+export const BUILD_FS_BODY = `
+  if (vBuildCut < 1e5) {
+    vec3 c = floor(vBuildPos * 7.0);
+    float n = buildHash(c.xz + c.y * vec2(13.1, 7.7)) - 0.5;
+    if (buildBayer(gl_FragCoord.xy) >= clamp((vBuildCut - vBuildPos.y + n * uBuildBand * 0.7) / uBuildBand, 0.0, 1.0)) discard;
+  }
+  if (vBuildShow < 0.999 && buildBayer(gl_FragCoord.xy) >= vBuildShow) discard;`;
+
+/** The shadow pass for bridges: it settles and builds the same way, so the shadow comes and goes with the bridge. */
+export function bridgeDepthMaterial(ghost = false) {
+  const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, U);
+    s.vertexShader = (ghost ? '#define BRIDGE_GHOST\n' : '') + SETTLE_HEAD + BUILD_VS_HEAD + s.vertexShader.replace('#include <project_vertex>',
+      settleBody('bridge', 'transformed') + BUILD_VS_BODY + '\n  #include <project_vertex>');
+    s.fragmentShader = BUILD_FS_HEAD + s.fragmentShader.replace('void main() {', 'void main() {' + BUILD_FS_BODY);
+  };
+  m.customProgramCacheKey = () => `bridge-depth-${ghost}`;
+  return m;
+}
+
 export interface ToonOpts {
   color?: string; map?: THREE.Texture | null; alphaTest?: number; vertexColors?: boolean;
   billboard?: Billboard; flat?: boolean; ditherScale?: number; side?: THREE.Side; water?: boolean;
@@ -411,8 +496,11 @@ export interface ToonOpts {
    * Rides on settling land (uSettleMap), sampled where each vertex (a billboard: its anchor) stands: grass, paths.
    * 'rising': only on land coming up into place (water: where the ground sinks, water at its new level is simply
    * uncovered as the ground goes down, as if it flowed in; lifted with the old ground it would stand above it).
+   * 'smooth': blended between tile centres, for what spans tiles that don't settle themselves (a bridge's deck
+   * eases from the bank that stays to the bank that moves, instead of jumping at the tile edge).
+   * 'bridge': smooth, and builds itself (and comes apart) by the bridge build clock (see BUILD_VS_BODY).
    */
-  settle?: boolean | 'rising';
+  settle?: Settle;
   /** Sway in the wind like a tree crown (clumps always do): branches that carry a crown. */
   sway?: boolean;
   /**
@@ -466,13 +554,11 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (clumps || sway) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
-    if (settle) vs = 'uniform sampler2D uSettleMap;\nuniform float uSettleOn;\nuniform vec2 uSettleSpan;\n' + vs.replace('#include <project_vertex>',
-      `if (uSettleOn > 0.5) { vec2 at = (modelMatrix * vec4(${billboard ? 'position' : 'transformed'}, 1.0)).xz;
-    float rise = texture2D(uSettleMap, (at + uSettleSpan.x) / uSettleSpan.y).r;
-    transformed.y += ${settle === 'rising' ? 'min(rise, 0.0)' : 'rise'}; }
-  #include <project_vertex>`);
+    if (settle) vs = SETTLE_HEAD + (settle === 'bridge' ? BUILD_VS_HEAD : '') + vs.replace('#include <project_vertex>',
+      settleBody(settle, billboard ? 'position' : 'transformed') + (settle === 'bridge' ? BUILD_VS_BODY : '') + '\n  #include <project_vertex>');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
+    if (settle === 'bridge') fs = BUILD_FS_HEAD + fs.replace('void main() {', 'void main() {' + BUILD_FS_BODY);
     const shadowSample = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
     fs = fs.replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(shadowSample, `mix(1.0, ${shadowSample}, uShadowStrength)`));
     if (pathCodes) fs = fs.replace('#include <map_fragment>', '#include <map_fragment>\n  pathCode = sampledDiffuseColor.a < 0.5 ? 0.0 : floor((1.0 - sampledDiffuseColor.a) * 255.0 + 0.5);' +
