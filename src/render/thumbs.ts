@@ -7,7 +7,7 @@ import { SEASONS, type Season } from '../world/seasons';
 import { Terrain } from '../world/terrain';
 import { Water } from '../world/water';
 import { Features } from '../world/features';
-import { HALF, LH, N, Surface, World } from '../world/world';
+import { CANAL, CANAL_STONE, HALF, LH, N, Surface, World } from '../world/world';
 import { applyLook, createPost, type Look } from './post';
 import { makeRng, U } from './shared';
 
@@ -150,11 +150,20 @@ export class Thumbs {
     // the diorama: an rw × rd patch of tiles in the island's far corner (its +x / +z cliffs face the camera)
     const [rw, rd] = id === 'water' || LAND_TOOLS.has(id) ? [4, 4] : [3, 3];
     const x0 = N - rw, z0 = N - rd;
-    W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.bridgeKind.fill(0); W.hint.fill(-1); W.hill.fill(0);
+    W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.bridgeKind.fill(0); W.hint.fill(-1); W.hill.fill(0); W.bund.fill(0); W.canal.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));
     if (id === 'paddy') {
       // two terraces, the back one a step up, so its stone wall shows
       for (const [lx, lz, lv] of [[0, 0, 1], [1, 0, 1], [2, 0, 1], [0, 1, 0], [1, 1, 0], [2, 1, 0], [0, 2, 0], [1, 2, 0], [2, 2, 0]]) set(lx, lz, (i) => { W.surf[i] = Surface.Paddy; W.h[i] = lv; });
+    } else if (id === 'aze') {
+      // one field, a bund raised across it from side to side
+      for (let lz = 0; lz < 3; lz++) for (let lx = 0; lx < 3; lx++) set(lx, lz, (i) => { W.surf[i] = Surface.Paddy; });
+      for (let lx = 0; lx < 3; lx++) set(lx, 0, (i) => { W.bund[i] |= 2; });
+    } else if (id === 'canal' || id === 'stoneCanal') {
+      // a pond at the back, a field across the front, and the canal between them taking the water down to its gate
+      for (const lx of [0, 1]) set(lx, 0, (i) => { W.surf[i] = Surface.Water; });
+      for (let lx = 0; lx < 3; lx++) set(lx, 2, (i) => { W.surf[i] = Surface.Paddy; });
+      set(1, 1, (i) => { W.canal[i] = CANAL | (id === 'stoneCanal' ? CANAL_STONE : 0); });
     } else if (id === 'gravel') {
       for (const [lx, lz] of [[0, 1], [1, 1], [0, 2], [1, 2], [2, 2]]) set(lx, lz, (i) => { W.surf[i] = Surface.Gravel; });
     } else if (id === 'dirtPath' || id === 'stonePath') {
@@ -190,8 +199,8 @@ export class Thumbs {
     // only rebuild the scratch land when it differs from the last one
     const key = `${id}:${season.ground}`;
     if (key !== this.landKey) {
-      const wantsWater = id === 'water' || id === 'bridge' || id === 'stoneBridge';
-      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || id === 'bridge' || id === 'stoneBridge' || id === 'fence';
+      const wantsWater = id === 'water' || id === 'bridge' || id === 'stoneBridge' || id === 'canal' || id === 'stoneCanal';
+      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || id === 'aze' || id === 'canal' || id === 'stoneCanal' || id === 'bridge' || id === 'stoneBridge' || id === 'fence';
       this.landKey = key;
       if (wantsWater || this.hadWater) W.solveWater(PATCH);
       this.terrain.build(season.ground);

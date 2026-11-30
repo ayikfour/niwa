@@ -621,10 +621,11 @@ export class Terrain {
       // Sandstone blocks along a dry rim, and slabs through the turf beside it.
       for (const block of rimBlocks(W, tx, tz)) parts.push(blockGeometry(block));
       for (const slab of rimSlabs(W, tx, tz)) parts.push(slabGeometry(slab));
-      // Ishigaki: under each rice terrace, its step down is a dry-stone wall.
+      // Ishigaki: under each rice terrace, its step down is a dry-stone wall (down to water as well: a field above a
+      // river or pond stands on a stone-faced bank)
       if (W.isPaddy(tx, tz)) DIRS.forEach(([dx, dz], d) => {
         const nx = tx + dx, nz = tz + dz;
-        if (!W.hasLand(nx, nz) || W.isWater(nx, nz) || W.level(tx, tz) - W.level(nx, nz) < 1) return;
+        if (!W.hasLand(nx, nz) || W.level(tx, tz) - W.level(nx, nz) < 1) return;
         stoneWall(W, parts, tx, tz, d, false);
       });
       // Gogan: where water stands high above dry land (two levels or more, or one beside a path, a terrace, gravel

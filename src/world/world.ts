@@ -44,6 +44,8 @@ export function vnoise(x: number, y: number, salt: number) {
 /** Gravel: raked white gravel (karesansui); Paddy: a rice field (tanada on a slope). Both painted by area, neither a path. */
 export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3, Gravel = 4, Paddy = 5 }
 /** Neighbour directions; a tile's `flow` is an index into this list (-1 = still water / none). */
+/** World.canal bits: a canal runs here, it's stone-lined, it runs on toward +x, toward +z. */
+export const CANAL = 1, CANAL_STONE = 2, CANAL_X = 4, CANAL_Z = 8;
 export const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 export const dirIndex = (dx: number, dz: number) => DIRS.findIndex(([x, z]) => x === dx && z === dz);
 
@@ -65,7 +67,7 @@ export interface StairFlight {
   /** From the top: where each tread starts (from the edge), its depth, and its height. */
   treads: { f: number; len: number; y: number }[];
 }
-export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array }
+export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array; bund?: Uint8Array; canal?: Uint8Array }
 
 /** A change of current smaller than this (in either component) isn't worth redrawing the water for. */
 const FLOW_SAME = 0.03;
@@ -85,6 +87,17 @@ export class World {
   readonly bridgeKind = new Uint8Array(N * N);
   /** 1 where a fence post stands; rails join posts on neighbouring tiles at the same level. */
   readonly fence = new Uint8Array(N * N);
+  /**
+   * Bunds (aze) the player raised inside rice fields, on tile edges: bit 1 the edge on a tile's +x side, bit 2 the
+   * edge on its +z side. One divides a field in two where it runs between two paddy tiles on one level.
+   */
+  readonly bund = new Uint8Array(N * N);
+  /**
+   * Irrigation canals the player drew, per tile: CANAL where one runs, CANAL_STONE when it's stone-lined, and a bit
+   * for each way it runs on, toward +x (CANAL_X) and toward +z (CANAL_Z): a canal joins only the tiles it was drawn
+   * through, so two can run side by side.
+   */
+  readonly canal = new Uint8Array(N * N);
   /** 1 under buildings (kept by Objects): the plateau stays an exact, flat pad there. Not part of the land's undo. */
   readonly pinned = new Uint8Array(N * N);
   /** Hill height offsets on the HN × HN sample grid (see K). */
@@ -280,6 +293,27 @@ export class World {
     return this.isWater(x, z) && !this.hasLand(x + DIRS[d][0], z + DIRS[d][1]);
   }
   hasFence(x: number, z: number) { return this.inBounds(x, z) && this.fence[this.idx(x, z)] === 1; }
+  /** The bund bit (and the tile holding it) for the edge between two side-by-side tiles; null if they aren't. */
+  bundEdge(x: number, z: number, nx: number, nz: number): [number, number] | null {
+    const dx = nx - x, dz = nz - z;
+    if (Math.abs(dx) + Math.abs(dz) !== 1) return null;
+    const [ox, oz] = dx < 0 || dz < 0 ? [nx, nz] : [x, z];
+    return this.inBounds(ox, oz) ? [this.idx(ox, oz), dx ? 1 : 2] : null;
+  }
+  /** Does a bund stand between these two side-by-side tiles? */
+  bundBetween(x: number, z: number, nx: number, nz: number) { const e = this.bundEdge(x, z, nx, nz); return !!e && (this.bund[e[0]] & e[1]) > 0; }
+  /** Does an irrigation canal run on this tile? */
+  isCanal(x: number, z: number) { return this.hasLand(x, z) && (this.canal[this.idx(x, z)] & CANAL) > 0; }
+  /** The bit (and the tile holding it) joining a canal across the edge between two side-by-side tiles; null if they aren't. */
+  canalEdge(x: number, z: number, nx: number, nz: number): [number, number] | null {
+    const e = this.bundEdge(x, z, nx, nz);
+    return e && [e[0], e[1] === 1 ? CANAL_X : CANAL_Z];
+  }
+  /** Does a canal run on from one tile to its neighbour (both canal, joined as drawn)? */
+  canalJoined(x: number, z: number, nx: number, nz: number) {
+    const e = this.canalEdge(x, z, nx, nz);
+    return !!e && (this.canal[e[0]] & e[1]) > 0 && this.isCanal(x, z) && this.isCanal(nx, nz);
+  }
   /** Plateau height of the tile (its level, without hills; the bank height for water tiles). */
   topY(x: number, z: number) { return this.level(x, z) * LH; }
   /** Hill offset at a world position (bilinear between samples). */
@@ -329,6 +363,8 @@ export class World {
   }
   /** Water surface at a point, or NaN where there's none (bilinear; any dry corner makes it dry). */
   waterAt(wx: number, wz: number) { return this.field(this.ws, wx, wz); }
+  /** Which way the water runs at a point (its length the speed; 0 where it's still or dry). */
+  flowAt(wx: number, wz: number): [number, number] { return [this.field(this.wfx, wx, wz), this.field(this.wfz, wx, wz)]; }
   /** The soft wet mask at a point (0 dry … 1 open water; the shore is around 0.4). */
   wetAt(wx: number, wz: number) { return this.field(this.wmask, wx, wz); }
   /** Steepness of the ground at a point: rise per unit (0 = flat; ~1.2 and up reads as a cliff face). */
@@ -699,18 +735,20 @@ export class World {
   }
 
   snapshot(): Snap {
-    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice() };
+    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice(), bund: this.bund.slice(), canal: this.canal.slice() };
   }
   restore(s: Snap) {
     this.h.set(s.h); this.land.set(s.land); this.surf.set(s.surf); this.flow.set(s.flow);
     this.bridge.set(s.bridge); this.bridgeKind.set(s.bridgeKind ?? new Uint8Array(N * N)); this.fence.set(s.fence); this.hint.set(s.hint);
     if (s.hill) this.hill.set(s.hill); else this.hill.fill(0);
+    if (s.bund) this.bund.set(s.bund); else this.bund.fill(0);
+    if (s.canal) this.canal.set(s.canal); else this.canal.fill(0);
   }
 
   /** Copy the current terrain and water for a bridge draft. Its banks can then
    * be reshaped locally while the editor and its picking surfaces stay live. */
   copyBridgeTerrain(source: World) {
-    for (const field of ['h', 'land', 'surf', 'bridge', 'bridgeKind', 'fence', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
+    for (const field of ['h', 'land', 'surf', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
       'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve'] as const) this[field].set(source[field]);
     this.waterBox = source.waterBox ? [...source.waterBox] : null;
     this.settleCache = null; // its water arrays are now another world's: work all of it out next time
@@ -765,7 +803,7 @@ export class World {
     return dirty;
   }
   static same(a: Snap, b: Snap) {
-    return (Object.keys(a) as (keyof Snap)[]).every((k) => a[k].every((v, i) => v === b[k][i]));
+    return (Object.keys(a) as (keyof Snap)[]).every((k) => { const x = a[k], y = b[k]; return !x || !y ? !x === !y : x.every((v, i) => v === y[i]); });
   }
 
   /** The starter landscape: a two-step hill at the back left and a low plateau at the back right. */

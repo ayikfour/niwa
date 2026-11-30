@@ -17,18 +17,21 @@ import type { Season } from '../world/seasons';
 import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
 
-export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'paddy' | 'bridge' | 'stoneBridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
+export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'paddy' | 'aze' | 'canal' | 'stoneCanal' | 'bridge' | 'stoneBridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
 /** null = the default hand: click to select, drag an object to move it, drag the ground to pan. */
 export type ToolId = ItemId | WorldTool | 'delete' | null;
 export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'Water & land'; hint: string }[] = [
-  { id: 'dirtPath', label: 'Dirt path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · Shift: force straight' },
-  { id: 'stonePath', label: 'Stone path', category: 'Paths', hint: 'Drag: lay path · crossing water makes stone slabs · Shift: force straight' },
+  { id: 'dirtPath', label: 'Dirt path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · hold Shift: lock to one axis' },
+  { id: 'stonePath', label: 'Stone path', category: 'Paths', hint: 'Drag: lay path · crossing water makes stone slabs · hold Shift: lock to one axis' },
   { id: 'gravel', label: 'Raked gravel', category: 'Paths', hint: 'Click or drag: lay raked gravel · rocks and lanterns in it get raked rings · [ ]: brush size' },
   { id: 'bridge', label: 'Wooden bridge', category: 'Paths', hint: 'Drag between banks or decks · Click waypoints for bends · Shift: add a waypoint on land' },
   { id: 'stoneBridge', label: 'Stone slab bridge', category: 'Paths', hint: 'Drag between gentle banks · Click waypoints for bends · Stone piers need ground or a riverbed' },
-  { id: 'fence', label: 'Fence', category: 'Paths', hint: 'Drag across tiles: posts, joined by rails · Shift: force straight' },
+  { id: 'fence', label: 'Fence', category: 'Paths', hint: 'Drag across tiles: posts, joined by rails · hold Shift: lock to one axis' },
   { id: 'water', label: 'Water', category: 'Water & land', hint: 'Click or drag: paint water · it runs downhill and pours over drops · [ ]: width' },
   { id: 'paddy', label: 'Rice terrace', category: 'Water & land', hint: 'Click or drag: lay rice paddies · on stepped ground each step gets a stone wall · [ ]: brush size' },
+  { id: 'aze', label: 'Rice bund', category: 'Water & land', hint: 'Drag along the grid lines in a rice field: raise a bund (aze) to divide it · start on a bund to take it away · hold Shift: lock to one axis' },
+  { id: 'canal', label: 'Irrigation canal', category: 'Water & land', hint: 'Drag from a river or pond: dig a canal · where it ends at a rice field it gets a gate · a path across it gets a plank bridge · hold Shift: lock to one axis' },
+  { id: 'stoneCanal', label: 'Stone canal', category: 'Water & land', hint: 'Drag from a river or pond: dig a stone-lined canal · where it ends at a rice field it gets a gate · a path across it gets a plank bridge · hold Shift: lock to one axis' },
   { id: 'raise', label: 'Raise', category: 'Water & land', hint: 'Click or drag: raise the ground one step · [ ]: brush size' },
   { id: 'lower', label: 'Lower', category: 'Water & land', hint: 'Click or drag: dig the ground down one step · [ ]: brush size' },
   { id: 'flatten', label: 'Flatten', category: 'Water & land', hint: 'Click or drag: return ground to the default level · [ ]: brush size' },
@@ -57,6 +60,8 @@ function overlayMat() {
 
 /** `h`, `s`: a house's storeys and frontage (see Rec). */
 interface Spot { item: ItemId; x: number; z: number; rot: number; h?: number; s?: number; b?: number[] }
+/** The placement ghost: its model, what it was built for, and its tintable copies of the model's materials (by original). */
+interface Ghost { model: Model; key: string; mats: { m: THREE.MeshBasicMaterial; base: THREE.Color }[]; copies: Map<THREE.Material, THREE.MeshBasicMaterial> }
 interface Grab { rec: Rec; offX: number; offZ: number; sx: number; sy: number; moving: boolean; rot: number }
 interface BridgeGrab {
   tile: BridgeTile; side?: number; x: number; z: number; y: number; sx: number; sy: number; dx: number; dz: number; moving: boolean;
@@ -101,12 +106,14 @@ export class Tools {
   /** A land edit in progress: the land before it, plants it swept away, and per-tool state. */
   private wstroke: { before: Snap; removed: Rec[]; grid: GridStroke; prev?: [number, number]; target?: number;
     bridgeStart?: BridgeTile; bridgeEnd?: BridgeTile; pathBridge?: BridgeTile[]; pathGround?: number;
-    emptyLevel?: number; erasedTiles?: Set<number> } | null = null;
+    emptyLevel?: number; erasedTiles?: Set<number>;
+    /** Rice bund strokes: raising bunds, or (begun on one) taking them away. */
+    azeOn?: boolean } | null = null;
   private shift = false;
   private readonly editor: Editor;
   /** Called whenever the land changes (terrain, water, paths, fences need rebuilding). */
   onWorld?: () => void;
-  private ghost: { model: Model; key: string; mats: { m: THREE.MeshBasicMaterial; base: THREE.Color }[] } | null = null;
+  private ghost: Ghost | null = null;
   private season: Season;
 
   private readonly overlay = new THREE.Group();
@@ -154,8 +161,13 @@ export class Tools {
     el.addEventListener('pointermove', (e) => { this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey; });
     el.addEventListener('pointerleave', () => { if (!this.down && !this.grab && !this.bridgeGrab) this.pointer = null; });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Shift held (straight strokes: a path, fence or bund locks to one axis): read on the press and as the key goes
+    // down or up, not only when the pointer moves, so it holds from a stroke's first step and can be pressed mid-drag
+    const shiftKey = (e: KeyboardEvent) => { if (e.key === 'Shift') this.shift = e.type === 'keydown'; };
+    addEventListener('keydown', shiftKey); addEventListener('keyup', shiftKey);
+    addEventListener('blur', () => { this.shift = false; });
     el.addEventListener('pointerdown', (e) => {
-      this.pointer = { x: e.clientX, y: e.clientY };
+      this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey;
       if (e.button === 2) { this.deleteOnce(); return; }
       if (e.button !== 0) return;
       if (!this.tool) { this.press(e); return; }
@@ -248,7 +260,7 @@ export class Tools {
 
     const def = ITEMS[t];
     if (def.grid) {
-      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot), spot: Spot = { item: t, x, z, rot: this.rot };
+      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot), spot: Spot = { item: t, x, z, rot: this.facing(t, x, z) };
       this.showTip('');
       this.preview(spot, this.seed);
       return;
@@ -259,6 +271,13 @@ export class Tools {
     if (this.down && this.stroke && this.lastDab && this.lastDab.distanceTo(new THREE.Vector2(hit.x, hit.z)) > this.spacing()) this.dab(hit.x, hit.z);
     if (r === 0) this.preview({ item: t, x: hit.x, z: hit.z, rot: this.rot }, this.seed);
     else { this.showGhost(null); this.drawTiles([], VALID); this.drawRing(hit, r, VALID); }
+  }
+
+  /** The turn to place a grid item at: a waterwheel turns to face the water beside its tile (keeping the chosen turn when that works). */
+  private facing(t: ItemId, x: number, z: number) {
+    if (ITEMS[t].shore !== 'wheel') return this.rot;
+    for (let k = 0; k < 4; k++) if (this.objects.check(t, x, z, (this.rot + k) % 4).ok) return (this.rot + k) % 4;
+    return this.rot;
   }
 
   /** Ghost + footprint for a spot; hides the plants a building there would sweep away. Returns validity. */
@@ -310,6 +329,15 @@ export class Tools {
       }
       return;
     }
+    if (t === 'aze') {
+      // the stretch of grid line under the cursor: white where a bund can rise, red where one would be taken away,
+      // nothing outside a field
+      const u = hit.x + HALF, v = hit.z + HALF, iu = Math.round(u), iv = Math.round(v);
+      const [a, b]: [number, number][] = Math.abs(u - iu) < Math.abs(v - iv) ? [[iu, Math.floor(v)], [iu, Math.floor(v) + 1]] : [[Math.floor(u), iv], [Math.floor(u) + 1, iv]];
+      const has = this.editor.hasBund(a, b);
+      this.drawEdges(has || this.editor.canBund(a, b) ? [[a, b, has && !this.wstroke?.azeOn ? INVALID : VALID]] : []);
+      return;
+    }
     if (t === 'water' || t === 'gravel' || t === 'paddy' || t === 'raise' || t === 'lower' || t === 'flatten' || t === 'removeLand' || t === 'restoreLand') {
       // the brush footprint: blue where water goes, red on buildings
       const tiles = t === 'water' ? this.editor.brushTiles(tx, tz, this.brush)
@@ -317,7 +345,9 @@ export class Tools {
       this.drawTileList(tiles.map(([x, z]) => [x, z, this.objects.blocksLand(x, z) ? INVALID : t === 'water' ? WATER : VALID]));
       return;
     }
-    const ok = W.inBounds(tx, tz) && !this.objects.blocksLand(tx, tz) && !(t === 'fence' && W.isWater(tx, tz));
+    const canal = t === 'canal' || t === 'stoneCanal';
+    const ok = W.inBounds(tx, tz) && !this.objects.blocksLand(tx, tz) && !(t === 'fence' && W.isWater(tx, tz)) &&
+      !(canal && (W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPaddy(tx, tz) || W.isGravel(tx, tz) || !!W.bridge[W.idx(tx, tz)]));
     const trail = this.wstroke?.pathBridge;
     this.drawTiles(trail && trail.length > 1 ? trail : [[tx, tz]], ok ? VALID : INVALID);
   }
@@ -343,7 +373,7 @@ export class Tools {
   private beginWorld(t: WorldTool, hit: THREE.Vector3) {
     const [tx, tz] = this.world.tileAt(hit.x, hit.z), before = this.world.snapshot();
     // paths and fences lock onto straight runs; water and terrain follow the trail freely
-    this.wstroke = { before, removed: [], grid: new GridStroke(t === 'dirtPath' || t === 'stonePath' || t === 'fence'),
+    this.wstroke = { before, removed: [], grid: new GridStroke(t === 'dirtPath' || t === 'stonePath' || t === 'fence' || t === 'aze' || t === 'canal' || t === 'stoneCanal'),
       bridgeStart: isBridgeTool(t) ? this.bridgeWaypoints.at(-1) ?? [tx, tz] : undefined,
       pathBridge: t === 'dirtPath' || t === 'stonePath' ? [] : undefined,
       emptyLevel: isBridgeTool(t) ? this.world.level(tx, tz) : undefined };
@@ -357,7 +387,20 @@ export class Tools {
     if (isBridgeTool(t)) { w.bridgeEnd = this.bridgeTarget(w.bridgeStart!, hit); return; }
     let changed = false;
     const sweep = (r: Rec[] | null) => { if (r) { changed = true; w.removed.push(...r); } };
-    {
+    if (t === 'aze') {
+      // the stroke walks the grid's corners (a cell of the shifted grid is the corner nearest the cursor); each step
+      // from one corner to the next is a stretch of grid line, between two tiles
+      for (const { x, z } of w.grid.feed(hit.x + 0.5, hit.z + 0.5, this.shift)) {
+        const p = w.prev;
+        w.prev = [x, z];
+        if (!p) continue;
+        for (const [a, b] of [[p, [x, p[1]]], [[x, p[1]], [x, z]]] as [[number, number], [number, number]][]) {
+          if (a[0] === b[0] && a[1] === b[1]) continue;
+          w.azeOn ??= !E.hasBund(a, b);
+          if (E.bund(a, b, w.azeOn)) changed = true;
+        }
+      }
+    } else {
       for (const { x, z } of w.grid.feed(hit.x, hit.z, this.shift)) {
         if (t === 'water') {
           // the drag direction is remembered on both tiles of the step: it settles flat-ground ties
@@ -374,6 +417,11 @@ export class Tools {
           const W = this.world, p = w.prev;
           if (p && Math.abs(p[0] - x) + Math.abs(p[1] - z) === 1 && W.isPath(x, z) && W.isPath(p[0], p[1]) && Math.abs(W.level(x, z) - W.level(p[0], p[1])) >= 2)
             this.showTip('Too steep for steps: climb one level at a time');
+          w.prev = [x, z];
+        }
+        else if (t === 'canal' || t === 'stoneCanal') {
+          // each tile joins the one the stroke came from (when that's a canal too)
+          sweep(E.canal(x, z, t === 'stoneCanal', w.prev));
           w.prev = [x, z];
         }
         else if (t === 'fence') sweep(E.fence(x, z));
@@ -838,10 +886,10 @@ export class Tools {
     if (isWorldTool(t)) { this.beginWorld(t, hit); return; }
     const def = ITEMS[t];
     if (def.grid) {
-      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot);
-      const c = this.objects.check(t, x, z, this.rot);
+      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot), rot = this.facing(t, x, z);
+      const c = this.objects.check(t, x, z, rot);
       if (!c.ok) return;
-      this.history.do({ add: [this.objects.rec(t, x, z, this.rot, this.seed)], remove: c.clears });
+      this.history.do({ add: [this.objects.rec(t, x, z, rot, this.seed)], remove: c.clears });
       this.seed = newSeed();
       return;
     }
@@ -981,25 +1029,34 @@ export class Tools {
     if (!this.ghost) {
       const model = ITEMS[r.item].build(makeRng(seed), site, { h: r.h, s: r.s, b: r.b, seed });
       model.recolor(this.season);
-      const mats: { m: THREE.MeshBasicMaterial; base: THREE.Color }[] = [], copies = new Map<THREE.Material, THREE.MeshBasicMaterial>();
-      model.root.traverse((o) => {
-        o.castShadow = false; o.raycast = () => {};
-        const mesh = o as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        const src = mesh.material as THREE.MeshBasicMaterial;
-        let c = copies.get(src);
-        if (!c) {
-          c = src.clone();
-          c.onBeforeCompile = src.onBeforeCompile; c.customProgramCacheKey = src.customProgramCacheKey;
-          copies.set(src, c); mats.push({ m: c, base: c.color.clone() });
-        }
-        mesh.material = c;
-      });
       this.scene.add(model.root);
-      this.ghost = { model, key, mats };
+      this.ghost = { model, key, mats: [], copies: new Map() };
     }
-    for (const { m, base } of this.ghost.mats) { m.color.copy(base); if (!ok) m.color.multiply(GHOST_BAD); }
+    // (placing it may rebuild parts of it to suit the spot, a waterwheel's frame to the water: ghost those too)
     this.objects.place(this.ghost.model.root, r);
+    this.ghostify(this.ghost);
+    for (const { m, base } of this.ghost.mats) { m.color.copy(base); if (!ok) m.color.multiply(GHOST_BAD); }
+  }
+  /**
+   * Make a ghost's parts a ghost's: no shadows, never picked, each material a copy it can tint (red where it can't
+   * go). A material with no colour of its own (a shader's water) is left shared and untinted.
+   */
+  private ghostify(g: Ghost) {
+    const own = new Set<THREE.Material>(g.copies.values());
+    g.model.root.traverse((o) => {
+      o.castShadow = false; o.raycast = () => {};
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const src = mesh.material as THREE.MeshBasicMaterial;
+      if (own.has(src) || !(src.color instanceof THREE.Color)) return;
+      let c = g.copies.get(src);
+      if (!c) {
+        c = src.clone();
+        c.onBeforeCompile = src.onBeforeCompile; c.customProgramCacheKey = src.customProgramCacheKey;
+        g.copies.set(src, c); g.mats.push({ m: c, base: c.color.clone() }); own.add(c);
+      }
+      mesh.material = c;
+    });
   }
 
   private highlight(rec: Rec, color: THREE.Color) {
@@ -1020,6 +1077,20 @@ export class Tools {
       const inside = this.world.inBounds(t[0], t[1]);
       m.scale.setScalar(1);
       m.position.set(t[0] - HALF + 0.5, inside ? this.world.topY(t[0], t[1]) + this.world.hillRange(t[0], t[1], t[0], t[1])[1] + 0.01 : 0.01, t[1] - HALF + 0.5);
+    });
+  }
+
+  /** Stretches of grid line (between two neighbouring corners), as thin bars over the ground beside them. */
+  private drawEdges(list: [[number, number], [number, number], THREE.Color][]) {
+    this.tiles.forEach((m, i) => {
+      const e = list[i];
+      m.visible = !!e;
+      if (!e) return;
+      const [[ax, az], [bx, bz], color] = e, mat = m.material as THREE.MeshBasicMaterial, along = ax !== bx;
+      mat.color.copy(color); mat.opacity = color === INVALID ? 0.6 : 0.5;
+      const tx = Math.min(ax, bx), tz = Math.min(az, bz), y = this.world.inBounds(tx, tz) ? this.world.topY(tx, tz) + this.world.hillRange(tx, tz, tx, tz)[1] + 0.02 : 0.02;
+      m.scale.set(along ? 1 : 0.14, 1, along ? 0.14 : 1);
+      m.position.set((ax + bx) / 2 - HALF, y, (az + bz) / 2 - HALF);
     });
   }
 

@@ -25,7 +25,7 @@ const jitter = (v: number, a: number) => Math.max(0, Math.min(255, Math.round(v 
 // ---------- billboard atlas 128×48 ----------
 // leaf clusters (16×16, top row: no longer used since trees became solid, but still drawn so the seeded
 // drawing of every later cell stays the same), short tufts / flowers / sprouts (8×8), tall grass & reeds (8×16)
-export const ATW = 128, ATH = 48;
+export const ATW = 128, ATH = 64;
 export const atlas = pixelCanvas(ATW, ATH, (put) => {
   for (let v = 0; v < 4; v++) {
     const ox = v * 16, blobs = Array.from({ length: 3 + (v % 2) }, () => [4.5 + rand() * 7, 4.5 + rand() * 7, 3 + rand() * 1.8]);
@@ -102,6 +102,8 @@ export const atlas = pixelCanvas(ATW, ATH, (put) => {
     put(ox + 3, 36, 224, 199, 110); put(ox + 4, 36, 232, 220, 169);
   }
   drawGroundCover(put);
+  drawRice(put);
+  drawSpiderLily(put);
 });
 
 /**
@@ -226,6 +228,45 @@ function drawGroundCover(put: Put) {
     for (const [x, y] of [[2, 39], [4, 38], [2, 37], [4, 36], [3, 35], [3, 34]]) col(ox, x, y, c);
   });
 }
+/**
+ * A hill of rice (8×16, bottom row): one shape for every hill, so a field reads as planted. Green, a tall fan of
+ * blades (knee-high against the grass), lit on one side; ripe, the same with its heads bowed over to both sides.
+ * Grey, tinted by the season (see Grass).
+ */
+function drawRice(put: Put) {
+  // blades from the foot (x) to the tip (x, height): the middle ones upright, the outer ones leaning out
+  const blades = [[3, 0, 7], [3, 1, 9], [3, 3, 10], [4, 4, 10], [4, 6, 9], [4, 7, 7], [3, 2, 8], [4, 5, 8]];
+  [16, 24].forEach((ox, v) => {
+    for (let x = 2; x <= 5; x++) for (let y = 13; y <= 15; y++) put(ox + x, y + 48, 118, 118, 118); // the dense foot
+    for (const [bx, tx, h] of blades) for (let k = 0; k < h; k++) {
+      const f = k / (h - 1), x = Math.round(bx + (tx - bx) * f * f), y = 63 - k;
+      const s = Math.round(126 + 92 * f + (x < 4 ? 12 : -8));
+      put(ox + x, y, s, s, s);
+    }
+    // ripe: each outer blade's head bows over and hangs a few grains down its outer side
+    if (v) for (const [, tx, h] of blades) {
+      if (Math.abs(tx - 3.5) < 2) continue;
+      const side = tx < 4 ? -1 : 1, top = 63 - h + 1;
+      for (let k = 0; k < 3; k++) { const s = 236 - k * 10, x = Math.max(0, Math.min(7, tx + (k ? side : 0))); put(ox + x, top + k, s, s, s); }
+    }
+  });
+}
+/**
+ * Higanbana (red spider lily, 8×16, bottom row, in its own colours): a bare stem, no leaves, topped by a crimson
+ * umbel of curled-back petals and long stamens arching out; two of them a little apart.
+ */
+function drawSpiderLily(put: Put) {
+  const STEM = [84, 128, 58], STEM_LIT = [112, 156, 70], RED = [238, 50, 46], DARK = [184, 30, 36], LIT = [255, 118, 96];
+  [32, 40].forEach((ox, v) => {
+    const sx = v ? 4 : 3, top = v ? 54 : 52, p = (x: number, y: number, c: number[]) => { if (x >= 0 && x < 8) put(ox + x, y, c[0], c[1], c[2]); };
+    for (let y = top + 2; y <= 63; y++) p(sx, y, y < top + 5 ? STEM_LIT : STEM);
+    // the umbel: a dark heart, red petals round it curling back, lit on top
+    for (const [dx, dy, c] of [[-1, 1, DARK], [0, 1, DARK], [1, 1, DARK], [-2, 0, RED], [-1, 0, RED], [0, 0, LIT], [1, 0, RED], [2, 0, RED],
+      [-1, -1, LIT], [0, -1, RED], [1, -1, LIT], [-2, 1, RED], [2, 1, DARK], [-3, 0, DARK], [3, 0, RED], [0, 2, DARK]] as [number, number, number[]][]) p(sx + dx, top + dy, c);
+    // the stamens arching up and out past the petals
+    for (const [dx, dy] of [[-3, -1], [-3, -2], [3, -1], [3, -2], [-1, -2], [1, -3], [0, -2]]) p(sx + dx, top + dy, dy < -1 && Math.abs(dx) === 3 ? LIT : RED);
+  });
+}
 /** UV rect [u0, v0, u1, v1] of an atlas cell given in pixels. */
 export const cell = (x: number, y: number, w: number, h: number): [number, number, number, number] => [x / ATW, 1 - (y + h) / ATH, (x + w) / ATW, 1 - y / ATH];
 export const CELLS = {
@@ -249,6 +290,11 @@ export const CELLS = {
    * end to end, and the strand's tips. */
   vines: [96, 104].map(x => cell(x, 0, 8, 16)),
   vineTips: [112, 120].map(x => cell(x, 0, 8, 16)),
+  /** A hill of rice: green (summer), and ripe with bowed heads (autumn). */
+  rice: cell(16, 48, 8, 16),
+  riceRipe: cell(24, 48, 8, 16),
+  /** Red spider lilies (higanbana), in their own colours. */
+  lilies: [cell(32, 48, 8, 16), cell(40, 48, 8, 16)],
 };
 
 // ---------- texture helpers ----------

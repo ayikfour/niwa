@@ -16,6 +16,11 @@ import { tileRegions, type TileRect } from './regions';
 import { buildPathNet, SEG, type PathNet, type Threshold } from './pathNet';
 import type { Conditions, Ecology } from './ecology';
 import { DIRS, HALF, K2, LH, N, Surface, World } from './world';
+import { gateGroup, spillMesh } from './paddySpill';
+import { buildCanalNet, canalGroup, paintCanals, type CanalFeed, type CanalNet } from './canal';
+import { rackGroup } from './paddyRacks';
+import { BED, bedOrigin, covered, HOOP, hoopStart, narukoGroup, nursery, nurseryGroup, strawGroup } from './paddyProps';
+import { BUND, canalSide, fieldShape, harvested, HARVEST_COLORS, hillOrigin, hillPitch, hillStands, PADDY_COLORS, paddyPlan, paddySheen, PATH_WATER, type PaddyPhase, type PaddyPlan } from './paddy';
 
 // ---------- path painting ----------
 // One texel per art pixel; noise scales and edge widths are in 16-px units times S, so paths keep the same
@@ -107,47 +112,141 @@ function paintGravel(W: World, tx: number, tz: number, put: (px: number, pz: num
   }
 }
 
-/** A rice field's look by season: 0 flooded with seedlings (spring), 1 green rice (summer), 2 gold (autumn), 3 stubble (winter). */
-export type PaddyPhase = 0 | 1 | 2 | 3;
-const PADDY: Record<PaddyPhase, { base: number[]; row: number[]; fleck: number[]; bund: number[] }> = {
-  0: { base: [96, 132, 146], row: [102, 150, 72], fleck: [140, 172, 182], bund: [96, 134, 64] },
-  1: { base: [86, 134, 60], row: [64, 104, 46], fleck: [128, 172, 84], bund: [88, 126, 58] },
-  2: { base: [196, 158, 70], row: [158, 122, 52], fleck: [224, 192, 106], bund: [146, 138, 70] },
-  3: { base: [116, 96, 70], row: [160, 136, 98], fleck: [104, 122, 128], bund: [118, 106, 80] },
-};
-
 /**
- * A rice paddy, one tile of it, in its season: flooded and mirror-bright with rows of seedlings in spring, rows of
- * green rice in summer, gold in autumn, wet stubble with puddles in winter. Rows run along the long side of its
- * field; a grass bund (aze) rings the field wherever it meets other ground or a paddy on another level.
+ * A rice paddy, one tile of it, in its season. It reads as a crop by its order and as a paddy by its water: hills
+ * exactly on a grid in unbroken rows along their plot's long side, flat colours under one broad sheen (never
+ * speckle), and the water showing between the rows. Flooded and bright with the sky, seedlings in rows, in spring;
+ * rows of green rice over sky-blue water in summer; gold over damp mud in autumn; stubble on wet mud with puddles
+ * in winter. A raised grass bund (aze) rings each plot, its inner face dropping in shadow to a dark wet lip and a
+ * band of open water; between two plots of one field the bund is shared (half on either side). Its water is marked
+ * (PATH_WATER) for the path material to mirror the sky and what stands around in. Where a terrace steps down to
+ * the next plot, a notch (mizuguchi) breaks both bunds, framed by two stones: water runs through it in spring and
+ * summer (foaming where it lands below), and it stands dry once the fields are drained.
  */
-function paintPaddy(W: World, tx: number, tz: number, put: (px: number, pz: number, c: number[]) => void, alongX: boolean, phase: PaddyPhase) {
-  const C = PADDY[phase], lv = W.level(tx, tz);
-  const open = (dx: number, dz: number) => !W.isPaddy(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) !== lv;
+function paintPaddy(W: World, tx: number, tz: number, put: (px: number, pz: number, c: number[], code?: number) => void, plan: PaddyPlan, season: PaddyPhase) {
+  const t = tz * N + tx, me = plan.plot[t], lv = W.level(tx, tz), alongX = plan.alongX[t] === 1;
+  // a plot harvested in autumn looks like the winter's stubble, in the autumn's colours
+  const cut = harvested(plan, me, season), phase: PaddyPhase = cut ? 3 : season, C = cut ? HARVEST_COLORS : PADDY_COLORS[phase];
+  const tone = plan.tone[me] ?? 0, pitch = hillPitch(P), origin = hillOrigin(plan, me, alongX, P);
+  // each plot a little apart: greener or yellower, a touch lighter or darker
+  const shift = (c: number[]) => [c[0] * (1 + 0.04 * tone) + 5 * tone, c[1] * (1 + 0.04 * tone) + 2 * tone, c[2] * (1 + 0.04 * tone) - 3 * tone];
+  const lit = shift(C.lit), mid = shift(C.mid), dark = shift(C.dark), litMid = mixC(mid, lit, 0.5), darkMid = mixC(mid, dark, 0.5);
+  const BW = BUND.outer * S, LIP = BW + BUND.lip * S, shape = fieldShape(W, plan, tx, tz, P);
+  // the notches in this tile's edges: which side, where along it, and whether the water comes in (from above)
+  const notches: [number, number, number, boolean][] = [];
+  DIRS.forEach(([dx, dz], s) => { const at = plan.notch.get(t * 4 + s); if (at !== undefined) notches.push([s, dx, at * P, W.level(tx + dx, tz + dz) > lv]); });
+  const wet = phase <= 1, WATER = wet ? PATH_WATER : 0, FOAM = [214, 228, 230], STONE = [132, 130, 120];
+  // the intake from the river or pond beside, if this tile has it: which side, and where along it
+  // (a canal's gate cuts through a plain bund; a river's through the broad bank)
+  const BANK = BUND.bank * S, TRACK = [146, 126, 94];
+  // (a nursery plot in spring is sown in beds, not planted in rows)
+  const sown = phase === 0 && nursery(plan, me), bedO = sown ? bedOrigin(plan, me, alongX, P) : 0, bedP = (BED.bed + BED.walk) * S;
+  const sheetStart = sown ? hoopStart(plan, me, alongX, P) : 0;
+  const gates: [number, number, number, number][] = [];
+  DIRS.forEach(([dx, dz], s) => { const at = plan.intake.get(t * 4 + s); if (at !== undefined) gates.push([s, dx, at * P, canalSide(W, tx, tz, tx + dx, tz + dz) ? BW : BANK]); });
+  // hill size (half across the row, half along it): seedlings stand apart; grown hills join into unbroken rows
+  const grow = phase === 0 ? 0.9 + 0.15 * tone : 1;
+  const ra = [0.85, 1.1, 1.2, 0.5][phase] * S * grow, rl = [0.8, 1.6, 1.6, 0.55][phase] * S * grow;
   for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
-    const px = tx * P + i, pz = tz * P + j;
-    let edge = Infinity;
-    if (open(-1, 0)) edge = Math.min(edge, i + 0.5); if (open(1, 0)) edge = Math.min(edge, P - i - 0.5);
-    if (open(0, -1)) edge = Math.min(edge, j + 0.5); if (open(0, 1)) edge = Math.min(edge, P - j - 0.5);
-    for (const [dx, dz, cx, cz] of [[-1, -1, 0, 0], [1, -1, P, 0], [-1, 1, 0, P], [1, 1, P, P]]) if (open(dx, dz)) edge = Math.min(edge, Math.hypot(i + 0.5 - cx, j + 0.5 - cz));
-    edge += (vnoise(px / (4 * S), pz / (4 * S), 71) - 0.5) * 1.2 * S;
-    if (edge < 2.4 * S) { put(px, pz, edge > 1.7 * S ? C.bund.map((v) => v - 26) : hash3(px, pz, 0, 72) > 0.85 ? C.bund.map((v) => v + 14) : C.bund); continue; }
-    const row = alongX ? pz : px, plant = alongX ? px : pz, n = vnoise(px / (6 * S), pz / (6 * S), 73), h = hash3(px, pz, 0, 74);
-    let c = C.base;
-    if (phase === 0) {
-      if (n > 0.62) c = C.fleck; // the sky in the flooded field
-      if (row % Math.round(4 * S) < S && plant % Math.round(3 * S) < S) c = C.row;
-    } else if (phase === 3) {
-      if (n > 0.66) c = C.fleck; // puddles
-      else if (row % Math.round(3 * S) < S && plant % Math.round(2 * S) < S) c = C.row;
-    } else {
-      if (row % Math.round(3 * S) < 0.8 * S) c = C.row;
-      else if (h > 0.93) c = C.fleck;
+    const px = tx * P + i, pz = tz * P + j, x = i + 0.5, z = j + 0.5;
+    // how far into the field (art pixels), measured from the bund's outer foot; outside it, the ground shows
+    const h = hash3(px, pz, 0, 72), dith = (px ^ pz) & 1 ? 0.04 : -0.04;
+    // the intake: a channel cut through the bank from the river to the field, open water beyond the gate (mid-bank)
+    // all year, and inside it while the fields are flooded; mud where it's let dry
+    let fed = false;
+    for (const [side, dx, at, reach] of gates) {
+      const off = Math.abs((dx ? z : x) - at), from = shape.from(side, x, z);
+      if (off >= 1.6 * S || from >= reach + BUND.lip * S + 0.4 * S) continue;
+      fed = true;
+      if (off >= 1.1 * S) { if (from >= -0.5 * S) put(px, pz, from < reach ? C.lip : C.bund.map((v) => v * 0.8)); else fed = false; }
+      else if (from < reach / 2 || wet) put(px, pz, from > reach - 1.5 * S && wet && h > 0.55 ? C.glint : C.ground, PATH_WATER);
+      else put(px, pz, C.lip);
+      break;
     }
-    put(px, pz, c);
+    if (fed) continue;
+    const e = shape.depth(x, z);
+    if (e < 0) continue;
+    // a notch through the bund: a stone either side, the water running through (white where it falls in below)
+    let notched = false;
+    for (const [side, dx, at, inflow] of notches) {
+      const dist = shape.side(side, x, z), off = Math.abs((dx ? z : x) - at);
+      if (dist >= LIP + 0.4 * S || off >= 1.7 * S) continue;
+      notched = true;
+      if (off > 1.0 * S && dist < BW) put(px, pz, dist < BW / 2 === off < 1.35 * S ? STONE : STONE.map((v) => v * 0.76));
+      else if (!wet) put(px, pz, C.lip);
+      else if (inflow && dist < LIP && h > 0.3 + 0.12 * dist / S) put(px, pz, FOAM, WATER); // churned white, settling as it spreads
+      else put(px, pz, h > 0.6 ? C.glint : C.ground, WATER);
+      break;
+    }
+    if (notched) continue;
+    if (e < BW) {
+      // a raised grass ridge: its outer foot, a crown of grass mottled light and dark like the meadow (a few bright
+      // blades, clover flowers in spring, fallen red petals under the spider lilies in autumn), and the inner face
+      // dropping in shadow. A bund shared by two plots (its middle on the tile's edge) has a broken earth track worn
+      // down its middle, and a broad bank against water one along its crown.
+      const shared = shape.inner(x, z), face = e > BW - 0.9 * S, foot = !shared && e < 0.6 * S;
+      const m = vnoise(px / (2.2 * S), pz / (2.2 * S), 77) + (h - 0.5) * 0.3;
+      let c = face ? C.bund.map((v) => v * 0.7) : foot ? C.bund.map((v) => v * 0.86)
+        : m < 0.36 ? C.bund.map((v, q) => v * 0.9 - (q === 1 ? 0 : 4)) : m > 0.7 ? C.bund.map((v, q) => v * 1.14 + (q === 2 ? 0 : 6)) : C.bund.map((v) => v * 1.03);
+      if (!face && !foot) {
+        if (h > 0.94) c = c.map((v) => v + 16);
+        else if (season === 0 && h < 0.035) c = [226, 228, 214];
+        else if (season === 2 && h < 0.05 && vnoise(px / (9 * S), pz / (9 * S), 78) > 0.62) c = [204, 54, 46];
+      }
+      const wear = vnoise((px + pz) / (3.5 * S), (px - pz) / (40 * S), 79);
+      if (shared && e < 0.75 * S && wear > 0.28 && h < 0.92) c = h < 0.15 ? TRACK.map((v) => v - 16) : wear > 0.6 ? TRACK : mixC(TRACK, C.bund, 0.4);
+      if (Math.abs(e - BW * 0.45) < 0.45 * S && h < 0.85 && shape.bank(x, z)) c = h < 0.12 ? TRACK.map((v) => v - 14) : TRACK;
+      put(px, pz, c); continue;
+    }
+    if (e < LIP) { put(px, pz, C.lip); continue; } // the wet foot of the bund
+    if (sown) {
+      // a nursery plot in spring: long beds sown thick with seedlings, walkways of water between them and round them
+      const across = (alongX ? pz : px) + 0.5 - bedO, f = across - Math.floor(across / bedP) * bedP;
+      if (e < LIP + BUND.water * S || f < BED.walk * S) { put(px, pz, h > 0.72 ? C.glint : C.ground, PATH_WATER); continue; }
+      const n = vnoise(px / (1.6 * S), pz / (1.6 * S), 81) + (h - 0.5) * 0.5;
+      let c = f < (BED.walk + 0.8) * S ? SEED_DARK : n > 0.66 ? SEED_LIT : n < 0.34 ? SEED_DARK : SEED;
+      if (covered(plan, me, Math.floor(across / bedP))) {
+        // a sheet over the hoops: the seedlings pale and soft through it, a hoop's line across it every so often, its
+        // edges along the bed a shade darker where it's pinned down
+        const along = (alongX ? px : pz) + 0.5 - sheetStart, rib = Math.abs((along / (HOOP * P)) % 1 - 0.5) * HOOP * P < 0.75;
+        c = mixC(c, SHEET, 0.5);
+        if (rib) c = mixC(c, SHEET_RIB, 0.6);
+        else if (f < (BED.walk + 0.9) * S || f > (BED.walk + BED.bed - 0.9) * S) c = mixC(c, SHEET_RIB, 0.35);
+        else if (h > 0.93) c = mixC(c, SHEET, 0.5); // a glint on the sheet
+      }
+      put(px, pz, c);
+      continue;
+    }
+    // the nearest hill: its row, then the hills along it (exactly on the grid)
+    const across = (alongX ? pz + 0.5 : px + 0.5) - origin.across, along = (alongX ? px + 0.5 : pz + 0.5) - origin.along;
+    const r = Math.floor(across / pitch.row), da = (across - (r + 0.5) * pitch.row) / ra, k = Math.floor(along / pitch.plant);
+    let dl = Infinity, kq = k;
+    for (let q = k - 1; q <= k + 1; q++) { const l = Math.abs(along - (q + 0.5) * pitch.plant) / rl; if (l < dl) { dl = l; kq = q; } }
+    const d = Math.hypot(da, dl), hc = origin.across + (r + 0.5) * pitch.row, hl = origin.along + (kq + 0.5) * pitch.plant;
+    const stands = e >= LIP && hillStands(W, plan, me, alongX ? hl : hc, alongX ? hc : hl, P);
+    if (stands && d < 1) {
+      // the row's lit side, its body and its shaded side, the body lighter or darker under the sheen
+      const sheen = paddySheen(px, pz, P) + dith;
+      let c = da < -0.4 ? lit : da > 0.45 ? dark : sheen > 0.6 ? litMid : sheen < 0.4 ? darkMid : mid;
+      if (phase === 2 && da < 0 && sheen > 0.5) c = lit; // ripe heads catching the light
+      put(px, pz, c); continue;
+    }
+    // between the rows: the plants' shadow on their far side, then water with the sky in it, or mud
+    let c = C.ground, code = WATER;
+    const sky = vnoise(px / (14 * S), pz / (5 * S), 74) + (vnoise(px / (3 * S), pz / (3 * S), 75) - 0.5) * 0.25 + dith;
+    if (stands && da > 0 && da < 1.45 && phase !== 3) c = C.shadow;
+    else if (phase === 0) { if (sky > 0.62) c = C.glint; else if (sky < 0.3) c = C.shadow.map((v, q) => (v + C.ground[q]) / 2); }
+    else if (phase === 1 && sky > 0.7) c = C.glint;
+    else if (cut) { if (h > 0.93) c = h > 0.975 ? lit : mid; } // drying mud, straw strewn about
+    else if (phase === 3) { if (vnoise(px / (6 * S), pz / (6 * S), 73) > 0.66) { c = C.glint; code = PATH_WATER; } else if (h > 0.96) c = mid; }
+    put(px, pz, c, code);
   }
 }
 
+/** A nursery bed's seedlings: bright, thick and fine. */
+const SEED = [118, 170, 72], SEED_LIT = [154, 202, 96], SEED_DARK = [86, 138, 60];
+/** A nursery bed's sheet: pale, the seedlings showing through it, and the line of a hoop under it. */
+const SHEET = [214, 222, 208], SHEET_RIB = [150, 160, 138];
 /** Mud, dust and the sky in a puddle, for the conditions a path lies in. */
 const MUD = [86, 64, 46], DUST = [150, 126, 94], PUDDLE = [104, 122, 130], MOSS = [86, 104, 64], GROUT = [100, 106, 98];
 const mixC = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
@@ -206,7 +305,7 @@ export interface PathSurroundings {
  * centrelines, plus the gravel, the rice fields and the worn patches at bridge landings.
  */
 function paintPaths(W: World, layer: PathLayer, net: PathNet, r: TileRect = [0, 0, N - 1, N - 1], islands: readonly GravelIsland[] = [], phase: PaddyPhase = 0,
-  cond?: (x: number, z: number) => Conditions, only?: ReadonlySet<number>, bodies?: { gravel: Int8Array; paddy: Int8Array }, around?: PathSurroundings) {
+  cond?: (x: number, z: number) => Conditions, only?: ReadonlySet<number>, bodies?: { gravel: Int8Array; paddy: PaddyPlan }, around?: PathSurroundings, canals?: CanalNet) {
   const tx0 = Math.max(0, r[0]), tz0 = Math.max(0, r[1]), tx1 = Math.min(N - 1, r[2]), tz1 = Math.min(N - 1, r[3]);
   if (tx0 > tx1 || tz0 > tz1) return;
   const img = layer.img, data = img.data, G = net.seg;
@@ -214,7 +313,7 @@ function paintPaths(W: World, layer: PathLayer, net: PathNet, r: TileRect = [0, 
   if (only) for (const t of only) { const x = t % N, z = (t / N) | 0; for (let pz = z * P; pz < (z + 1) * P; pz++) data.fill(0, (pz * PX + x * P) * 4, (pz * PX + (x + 1) * P) * 4); }
   else for (let pz = tz0 * P; pz < (tz1 + 1) * P; pz++) data.fill(0, (pz * PX + tx0 * P) * 4, (pz * PX + (tx1 + 1) * P) * 4);
   const put = (px: number, pz: number, c: number[], code = 0) => { const i = (pz * PX + px) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255 - code; };
-  const worn = rgb(TUNE.paths.dirtMid), wornLight = rgb(TUNE.paths.dirtLight), axes = bodies?.gravel ?? bodyAxes(W, Surface.Gravel), rows = bodies?.paddy ?? bodyAxes(W, Surface.Paddy);
+  const worn = rgb(TUNE.paths.dirtMid), wornLight = rgb(TUNE.paths.dirtLight), axes = bodies?.gravel ?? bodyAxes(W, Surface.Gravel), plan = bodies?.paddy ?? paddyPlan(W);
   const T = TUNE.paths, dirtW = T.width * P, stoneW = Math.max(0.4, T.width) * P;
   const dark = rgb(T.dirtDark), midC = rgb(T.dirtMid), light = rgb(T.dirtLight), rut = dark.map((v) => v - 12);
   // junctions: where two chains meet, their union is rounded (a smooth minimum over this many pixels)
@@ -226,7 +325,7 @@ function paintPaths(W: World, layer: PathLayer, net: PathNet, r: TileRect = [0, 
   for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
     if (only && !only.has(tz * N + tx)) continue;
     if (W.isGravel(tx, tz)) { paintGravel(W, tx, tz, put, islands, axes[tz * N + tx] === 1); continue; }
-    if (W.isPaddy(tx, tz)) { paintPaddy(W, tx, tz, put, rows[tz * N + tx] === 1, phase); continue; }
+    if (W.isPaddy(tx, tz)) { paintPaddy(W, tx, tz, put, plan, phase); continue; }
     if (!W.hasLand(tx, tz) || W.isWater(tx, tz)) continue;
     const t = tz * N + tx, path = W.isPath(tx, tz), lv = W.level(tx, tz), mouths = bankMouths(W, tx, tz);
     // the curves cut a little into the grass tiles beside a path (never under a building or onto another surface)
@@ -416,6 +515,8 @@ function paintPaths(W: World, layer: PathLayer, net: PathNet, r: TileRect = [0, 
       }
     }
   }
+  // the canals, over it all (a canal crossing a path cuts through it)
+  paintCanals(W, canals ?? buildCanalNet(W, plan), [tx0, tz0, tx1, tz1], only, put, phase);
   layer.ctx.putImageData(img, 0, 0, tx0 * P, tz0 * P, (tx1 - tx0 + 1) * P, (tz1 - tz0 + 1) * P);
 }
 
@@ -534,8 +635,8 @@ export class Features {
   deferPaint = false;
   /** While set (a stroke is being drawn), the queue's catch-up (surface and grass for the curves) waits. */
   holdSettle = false;
-  /** Gravel and paddy bodies' long axes, as of the last build (painting tile by tile reuses them). */
-  private bodies?: { gravel: Int8Array; paddy: Int8Array };
+  /** Gravel bodies' long axes and the rice fields' layout, as of the last build (painting tile by tile reuses them). */
+  private bodies?: { gravel: Int8Array; paddy: PaddyPlan };
   focus: [number, number] = [0, 0];
   private queue = new Set<number>();
   /** Tiles painted since the queue last ran dry (their surface chunks and grass catch up then). */
@@ -552,13 +653,13 @@ export class Features {
     const start = performance.now(), [fx, fz] = this.focus;
     const order = [...this.queue].sort((a, b) => Math.hypot(a % N - fx, ((a / N) | 0) - fz) - Math.hypot(b % N - fx, ((b / N) | 0) - fz));
     const eco = this.ecology, c: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 }, cond = eco ? (x: number, z: number) => eco.sample(x, z, c) : undefined;
-    this.bodies ??= { gravel: bodyAxes(this.world, Surface.Gravel), paddy: bodyAxes(this.world, Surface.Paddy) };
+    this.bodies ??= { gravel: bodyAxes(this.world, Surface.Gravel), paddy: paddyPlan(this.world) };
     let x0 = N, z0 = N, x1 = -1, z1 = -1;
     // one tile at a time (from a few hundredths of a millisecond beside a path to a couple for stone), until the budget is spent
     for (const t of order) {
       this.queue.delete(t); this.settled.add(t);
       const x = t % N, z = (t / N) | 0;
-      paintPaths(this.world, this.paths, this.net, [x, z, x, z], this.gravelIslands?.() ?? [], this.paddyPhase, cond, undefined, this.bodies, this.around);
+      paintPaths(this.world, this.paths, this.net, [x, z, x, z], this.gravelIslands?.() ?? [], this.paddyPhase, cond, undefined, this.bodies, this.around, this.canals);
       x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
       if (performance.now() - start > budget) break;
     }
@@ -574,7 +675,7 @@ export class Features {
     for (const t of this.settled) {
       const x = t % N, z = (t / N) | 0;
       // (path tiles too: tufts stand on their unpainted ground, and on the turf edge, which waited for the paint)
-      if (W.hasLand(x, z) && (W.isPath(x, z) || (W.surface(x, z) === Surface.Grass && this.net.bins[t].length))) mask[t] = 1;
+      if (W.hasLand(x, z) && (W.isPath(x, z) || W.isCanal(x, z) || (W.surface(x, z) === Surface.Grass && (this.net.bins[t].length || this.canals.bins[t].length)))) mask[t] = 1;
     }
     this.settled.clear();
     const areas = tileRegions(mask), dirty = new Set<number>();
@@ -589,6 +690,7 @@ export class Features {
   constructor(private world: World, showGrid = false, build = true) {
     this.paths = makePathLayer(showGrid);
     this.net = buildPathNet(world, []);
+    this.canals = buildCanalNet(world, paddyPlan(world));
     if (build) this.build();
   }
 
@@ -600,6 +702,8 @@ export class Features {
   build(repaint: boolean | readonly TileRect[] = true, ground?: readonly TileRect[], changed?: readonly TileRect[]) {
     this.clearBridgePreview();
     this.net = buildPathNet(this.world, this.thresholds?.() ?? []);
+    const plan = paddyPlan(this.world);
+    this.canals = buildCanalNet(this.world, plan, this.canalFeeds?.() ?? []);
     // the stairs, door stones and fences are rebuilt only when they could have changed: the ground moved under
     // them, or their layout did (a stroke on open ground leaves them be)
     const key = this.propKey(), props = repaint === true || !ground || ground.length > 0 || key !== this.propsKey;
@@ -635,8 +739,51 @@ export class Features {
       b.into(this.propGroup);
       this.propsKey = key;
     }
-    this.group.add(this.propGroup, this.bridgeGroup, this.supportGroup, this.stoneBridgeGroup, this.bridgePreviewGroup);
+    this.buildSpills(plan);
+    this.group.add(this.propGroup, this.bridgeGroup, this.supportGroup, this.stoneBridgeGroup, this.bridgePreviewGroup, this.spillGroup, this.rackGroup, this.gateGroup, this.canalGroup, this.strawGroup, this.narukoGroup, this.nurseryGroup);
     this.rebuildBridges();
+  }
+
+  /** Water spilling down the rice terraces' walls through their notches (only while the fields hold water). */
+  private readonly spillGroup = new THREE.Group();
+  /** Racks of sheaves drying on the harvested plots (only in autumn). */
+  private readonly rackGroup = new THREE.Group();
+  /** The intake gates where fields take water in from a river or pond (their boards up or down by the season). */
+  private readonly gateGroup = new THREE.Group();
+  /** Straw stacked on the fields (winter), bird clappers strung over them (summer and autumn), nursery hoops (spring). */
+  private readonly strawGroup = new THREE.Group();
+  private readonly narukoGroup = new THREE.Group();
+  private readonly nurseryGroup = new THREE.Group();
+  private narukoSwing?: (t: number) => void;
+  /** Move what moves in the fields (the clappers in the wind), each frame. */
+  animate(t: number) { if (this.narukoGroup.visible) this.narukoSwing?.(t); }
+  private fieldsInSeason() {
+    const p = this.paddyPhase;
+    this.spillGroup.visible = p <= 1; // drained for the harvest and the winter
+    this.rackGroup.visible = p === 2;
+    this.strawGroup.visible = p === 3;
+    this.narukoGroup.visible = p === 1 || p === 2;
+    this.nurseryGroup.visible = p === 0;
+  }
+  /** The canals' weirs (and the water pouring down below them) and their plank bridges. */
+  private readonly canalGroup = new THREE.Group();
+  /** The canals as last laid out (their smooth lines, weirs and crossings). */
+  private canals!: CanalNet;
+  /** Where waterwheels' troughs pour out (set by the game): a canal starting there takes its water from them. */
+  canalFeeds?: () => CanalFeed[];
+  private buildSpills(plan: PaddyPlan) {
+    this.spillGroup.clear(); this.rackGroup.clear(); this.gateGroup.clear(); this.canalGroup.clear();
+    this.strawGroup.clear(); this.narukoGroup.clear(); this.nurseryGroup.clear();
+    this.strawGroup.add(strawGroup(this.world, plan));
+    const naruko = narukoGroup(this.world, plan);
+    this.narukoGroup.add(naruko.group); this.narukoSwing = naruko.animate;
+    this.nurseryGroup.add(nurseryGroup(this.world, plan));
+    this.canalGroup.add(canalGroup(this.world, this.canals));
+    const mesh = spillMesh(this.world, plan);
+    if (mesh) this.spillGroup.add(mesh);
+    this.rackGroup.add(rackGroup(this.world, plan));
+    this.gateGroup.add(gateGroup(this.world, plan, this.paddyPhase));
+    this.fieldsInSeason();
   }
 
   /** The stairs, door stones and fences, and what they were last built from. */
@@ -671,7 +818,7 @@ export class Features {
     }
     if (!area) { this.queue.clear(); this.settled.clear(); }
     const eco = this.ecology, c: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
-    paintPaths(this.world, this.paths, this.net, area, this.gravelIslands?.() ?? [], this.paddyPhase, eco ? (x, z) => eco.sample(x, z, c) : undefined, only, undefined, this.around);
+    paintPaths(this.world, this.paths, this.net, area, this.gravelIslands?.() ?? [], this.paddyPhase, eco ? (x, z) => eco.sample(x, z, c) : undefined, only, undefined, this.around, this.canals);
     this.upload(area);
   }
   /**
@@ -729,8 +876,12 @@ export class Features {
   setPaddyPhase(phase: PaddyPhase) {
     if (phase === this.paddyPhase) return;
     this.paddyPhase = phase;
+    this.fieldsInSeason();
+    this.gateGroup.traverse((m) => { if ((m as THREE.Mesh).geometry) (m as THREE.Mesh).geometry.dispose(); });
+    this.gateGroup.clear(); this.gateGroup.add(gateGroup(this.world, this.bodies?.paddy ?? paddyPlan(this.world), phase)); // boards up or down
     const W = this.world, mask = new Uint8Array(N * N);
-    for (let t = 0; t < N * N; t++) if (W.isPaddy(t % N, (t / N) | 0)) mask[t] = 1;
+    // (and the canals: their banks' grass turns with the fields')
+    for (let t = 0; t < N * N; t++) if (W.isPaddy(t % N, (t / N) | 0) || this.canals.bins[t].length) mask[t] = 1;
     for (const area of tileRegions(mask)) this.paint(area);
   }
 
@@ -839,8 +990,8 @@ export class Features {
     const W = this.world, pos: number[] = [], uv: number[] = [], idx: number[] = [];
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       const grass = W.hasLand(tx, tz) && W.surface(tx, tz) === Surface.Grass && !W.isWater(tx, tz);
-      if (!W.isPath(tx, tz) && !W.isGravel(tx, tz) && !W.isPaddy(tx, tz) && !(grass && (bankMouths(W, tx, tz).length ||
-        (!W.pinned[tz * N + tx] && this.net.bins[tz * N + tx].length && this.painted(tx, tz))))) continue;
+      if (!W.isPath(tx, tz) && !W.isGravel(tx, tz) && !W.isPaddy(tx, tz) && !W.isCanal(tx, tz) && !(grass && (bankMouths(W, tx, tz).length ||
+        (!W.pinned[tz * N + tx] && (this.net.bins[tz * N + tx].length || this.canals.bins[tz * N + tx].length) && this.painted(tx, tz))))) continue;
       // Follow the rendered cliff shoulder and bridge landing. A coarser, unwarped overlay can
       // cut across planks or stick out from the bank even when the ground itself fits the bridge.
       const x0 = tx - HALF, z0 = tz - HALF, b = pos.length / 3;

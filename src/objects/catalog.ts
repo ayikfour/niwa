@@ -9,6 +9,7 @@ import { HOME_SIZES, MODEL, planModel } from './house/plan';
 import * as V from './buildingModels';
 import * as N from './natureModels';
 import * as GM from './gardenModels';
+import * as FM from './fieldModels';
 import { sakura, type Shape, type Site } from './sakura';
 import { buildShrineStudy, SELECTED_SHRINE_NUMBERS, SHRINE_STUDIES } from './shrineStudies';
 
@@ -16,7 +17,7 @@ export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
 export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 export { HOME_SIZES };
 export type HomeId = `home${typeof HOME_SIZES[number][0]}x${typeof HOME_SIZES[number][1]}`;
-export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'waterwheelShed' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone';
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
 export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
@@ -38,8 +39,8 @@ export interface ItemDef {
   habitat?: 'water' | 'shore';
   /** R turns it in 90° steps. Foliage never turns (its leaf cards always face the camera). */
   rotates?: boolean;
-  /** A dry footprint needs water ahead: the wheel's corner or the landing's full front edge. */
-  shore?: 'wheel' | 'landing';
+  /** A dry footprint needs water ahead: the landing's full front edge, or (wheel) a waterwheel's reach of water off the bank, its surface near the bank's height. */
+  shore?: 'landing' | 'wheel';
   /** Every placement is a new design (procedural): V rolls another before placing. */
   varies?: boolean;
   /** Grows to suit where it stands (its neighbours, slope, water and the rim): built with a Site, regrown when that changes. */
@@ -105,11 +106,12 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   teaStall: { label: 'Roadside tea stall', category: 'Buildings', grid: [3, 2], radius: 1.45, density: 0, rotates: true, build: V.teaStall },
   fieldShelter: { label: 'Thatched field shelter', category: 'Buildings', grid: [3, 2], radius: 1.3, density: 0, rotates: true, build: V.fieldShelter },
   riceRack: { label: 'Rice drying rack', category: 'Buildings', grid: [3, 1], radius: 1.5, density: 0, rotates: true, build: V.riceRack },
-  waterwheelShed: { label: 'Waterwheel shed', category: 'Buildings', grid: [3, 2], radius: 1.5, density: 0, rotates: true, shore: 'wheel', build: V.waterwheelShed },
   pondLanding: { label: 'Pond landing', category: 'Buildings', grid: [2, 2], radius: 1.2, density: 0, rotates: true, shore: 'landing', build: V.pondLanding },
   lantern:   { label: 'Stone lantern', category: 'Decor', radius: 0.3, density: 0.08, rotates: true, build: B.lantern },
   tsukubai:  { label: 'Tsukubai basin', category: 'Decor', radius: 0.5, density: 0.05, rotates: true, build: GM.tsukubai },
   shishiOdoshi: { label: 'Shishi-odoshi', category: 'Decor', radius: 0.55, density: 0.05, rotates: true, build: GM.shishiOdoshi },
+  scarecrow: { label: 'Scarecrow', category: 'Decor', radius: 0.3, density: 0.04, rotates: true, varies: true, build: FM.scarecrow },
+  irrigationWheel: { label: 'Waterwheel', category: 'Decor', grid: [1, 1], radius: 0.5, density: 0, rotates: true, shore: 'wheel', build: FM.irrigationWheel },
   steppingStone: { label: 'Stepping stones', category: 'Decor', radius: 0.27, density: 0.6, habitat: 'water', build: GM.steppingStone },
   shrine2: shrineVariant(2),
   shrine3: shrineVariant(3),
