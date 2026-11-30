@@ -31,6 +31,8 @@ export type Size = Pick<Rec, 'h' | 's' | 'b'>;
 export interface Check { ok: boolean; clears: Rec[] }
 
 const tmpV = new THREE.Vector3();
+/** Night pools (world units): a stone lantern's, a lit window's, a doorway's spill; windows closer than WINDOW_MERGE share one. */
+const LANTERN_R = 4.2, WINDOW_R = 2.8, DOOR_R = 3, WINDOW_MERGE = 1.3;
 /** Most a building's footprint may rise and fall (world units) and still count as flat. */
 const FLAT_ENOUGH = 0.12;
 /** Most a house's ground may fall from its highest to its lowest (two level steps, and a little slope). */
@@ -650,22 +652,49 @@ export class Objects {
   }
 
   /**
-   * Night light sources in world space, written into `out` as (x, y, z, radius): lanterns throw a
-   * wide pool, windows a smaller one. Returns how many were written.
+   * Night light sources in world space, written into `out` as (x, y, z, radius), with `kinds` 1 for a lantern,
+   * 0 for windows and 2 for the light spilling from a doorway onto its path (window-coloured, no halo). Lanterns
+   * throw the widest pools, so a row of them along a path joins into one lit way. A house's neighbouring windows
+   * (the bays along one wall, on one floor) share a single wider pool: as bright, and far fewer lights for the
+   * shaders to loop over. Returns how many were written.
    */
   lights(out: THREE.Vector4[], kinds?: number[]) {
     let n = 0;
+    const shared = this.lightShare;
     for (const { rec, model, holder } of this.live.values()) {
       if (!holder.visible) continue;
+      const lantern = rec.item === 'lantern', first = n;
       for (const p of model.lights) {
-        if (n >= out.length) return n;
         const w = model.root.localToWorld(tmpV.copy(p));
-        if (kinds) kinds[n] = rec.item === 'lantern' ? 1 : 0;
-        out[n++].set(w.x, w.y, w.z, rec.item === 'lantern' ? 2.8 : 2.1);
+        let j = -1;
+        if (!lantern) for (let k = first; k < n; k++) {
+          const o = out[k];
+          if (Math.hypot(o.x - w.x, o.z - w.z) < WINDOW_MERGE && Math.abs(o.y - w.y) < 0.6) { j = k; break; }
+        }
+        if (j >= 0) {
+          const o = out[j], c = shared[j];
+          o.set((o.x * c + w.x) / (c + 1), (o.y * c + w.y) / (c + 1), (o.z * c + w.z) / (c + 1), WINDOW_R * Math.min(1.4, 1 + 0.12 * c));
+          shared[j] = c + 1;
+          continue;
+        }
+        if (n >= out.length) return n;
+        if (kinds) kinds[n] = lantern ? 1 : 0;
+        shared[n] = 1;
+        out[n++].set(w.x, w.y, w.z, lantern ? LANTERN_R : WINDOW_R);
+      }
+      // light from each doorway, a little in from where its path meets the house and at the height of the lintel
+      for (const d of model.doors ?? []) {
+        if (n >= out.length) return n;
+        const a = d.d * Math.PI / 2, w = model.root.localToWorld(tmpV.set(d.at.x - Math.sin(a) * 0.3, d.at.y + 0.9, d.at.z - Math.cos(a) * 0.3));
+        if (kinds) kinds[n] = 2;
+        shared[n] = 1;
+        out[n++].set(w.x, w.y, w.z, DOOR_R);
       }
     }
     return n;
   }
+  /** How many windows each light written by `lights` stands for. */
+  private readonly lightShare: number[] = [];
 
   /** World positions of chimney tops (for smoke). */
   chimneys(out: THREE.Vector3[] = []) {

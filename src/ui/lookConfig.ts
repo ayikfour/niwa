@@ -66,7 +66,8 @@ export const LOOK_CONFIG: DialConfig = {
   lanternsAndWindows: {
     _collapsed: true,
     lanternWarmth: [L.lanternWarmth, -1, 1, 0.01], lanternBrightness: [L.lanternBrightness, 0, 3, 0.01],
-    windowWarmth: [L.windowWarmth, -1, 1, 0.01], windowBrightness: [L.windowBrightness, 0, 3, 0.01], reset: reset('Reset lanterns & windows'),
+    windowWarmth: [L.windowWarmth, -1, 1, 0.01], windowBrightness: [L.windowBrightness, 0, 3, 0.01],
+    lampFalloff: [L.lampFalloff, 1, 4, 0.05], lampHue: [L.lampHue, 0, 1, 0.01], lampFacing: [L.lampFacing, 0, 1, 0.01], halo: [L.halo, 0, 2, 0.01], haloSize: [L.haloSize, 0.3, 3, 0.05], reset: reset('Reset lanterns & windows'),
   },
   colourGrading: {
     _collapsed: true,
@@ -114,6 +115,11 @@ export const LOOK_CONFIG: DialConfig = {
   edges: {
     _collapsed: true, edges: L.edges, edgeThreshold: [L.edgeThreshold, 0.05, 2, 0.01], rim: [L.rim, 0, 0.6, 0.01], rimColor: col(L.rimColor),
     outline: [L.outline, 0, 1, 0.01], topOutline: [L.topOutline, 0, 1, 0.01], outlineColor: col(L.outlineColor), reset: reset('Reset edges'),
+  },
+  lens: {
+    _collapsed: true, tiltShift: [L.tiltShift, 0, 12, 0.1], focusX: [L.focusX, -0.8, 0.8, 0.01], focusY: [L.focusY, -0.8, 0.8, 0.01],
+    focusSize: [L.focusSize, 0, 1.2, 0.01], focusSoftness: [L.focusSoftness, 0.05, 1.5, 0.01], focusRoundness: [L.focusRoundness, 0, 1, 0.01],
+    vignette: [L.vignette, 0, 1, 0.01], vignetteColor: col(L.vignetteColor), vignetteDesaturate: [L.vignetteDesaturate, 0, 1, 0.01], reset: reset('Reset lens'),
   },
   camera: { _collapsed: true, tilt: [30, 20, 60, 1], zoom: [2, 1, 4, 1], rotateTime: [0.35, 0.15, 1, 0.01], smoothRotation: false, reset: reset('Reset camera') },
   drawing: { _collapsed: true, lockAfter: [STROKE.lockAfter, 1, 8, 1], turnTolerance: [STROKE.turn, 0.5, 3, 0.05], reset: reset('Reset drawing') },
@@ -171,7 +177,22 @@ export function panelPatch(values: Partial<Tuning>, section = ''): Record<string
 }
 
 /** Move former flat grading controls into their new folders, including every saved version. */
-export function migrateLookState(state: Record<string, unknown>, updateMoonDefault = false) {
+/** The dawn, dusk and night profiles' former defaults: a saved panel still holding one of these takes the new default. */
+const PERIODS_BEFORE: [string, (number | string)[]][] = [
+  ['timeOfDay.dawn.lightIntensity', [1]], ['timeOfDay.dawn.lightColor', ['#ffffff']], ['timeOfDay.dawn.ambient', [0.42]],
+  ['timeOfDay.dawn.shadowColor', ['#9c95cf']], ['timeOfDay.dawn.highlightColor', ['#ffe0c0']], ['timeOfDay.dawn.background', ['#1a1a24', '#151916']],
+  ['timeOfDay.dawn.hazeColor', ['#8c9aad', '#7a8a84']], ['timeOfDay.dawn.sceneTint', ['#f5e0e6']], ['timeOfDay.dawn.tintBrightness', [1]],
+  ['timeOfDay.dusk.lightIntensity', [1.45]], ['timeOfDay.dusk.lightColor', ['#ffffff']], ['timeOfDay.dusk.ambient', [0.34]],
+  ['timeOfDay.dusk.shadowColor', ['#9c95c8']], ['timeOfDay.dusk.highlightColor', ['#ffd08f']], ['timeOfDay.dusk.highlightBoost', [1.32]],
+  ['timeOfDay.dusk.background', ['#1e1716', '#141713']], ['timeOfDay.dusk.hazeColor', ['#727c93', '#6b7a73']], ['timeOfDay.dusk.sceneTint', ['#ffdfbc']],
+  ['timeOfDay.dusk.tintBrightness', [1.03]],
+  ['timeOfDay.night.moonIntensity', [1.24, 0.85]], ['timeOfDay.night.ambient', [0.35, 0.24]],
+  ['timeOfDay.night.sceneTint', ['#5766a8', '#46567f', '#6c8076']], ['timeOfDay.night.tintBrightness', [1, 0.85]],
+  ['timeOfDay.night.shadowColor', ['#6d7bb5', '#5d6aa0']], ['timeOfDay.night.highlightColor', ['#c9d6ff', '#d8e2cf']],
+  ['timeOfDay.night.background', ['#06080e', '#0a0e0d']], ['timeOfDay.night.hazeColor', ['#455269', '#4a5856']],
+];
+
+export function migrateLookState(state: Record<string, unknown>, updateMoonDefault = false, updatePeriodDefaults = false) {
   const moves = new Map<string, string>();
   for (const name of ['gain', 'lift', 'posterize', 'background', 'tone', 'toneShadow', 'toneHigh', 'palette', 'paletteDither']) {
     const target = LOOK_BINDINGS.find(b => b.model === name);
@@ -185,6 +206,12 @@ export function migrateLookState(state: Record<string, unknown>, updateMoonDefau
     // tuning survive. The caller guards this migration so a future explicit 0.9 stays 0.9.
     if (updateMoonDefault && typeof values['timeOfDay.night.moonIntensity'] === 'number' && Math.abs(values['timeOfDay.night.moonIntensity'] - 0.9) < 1e-6) {
       values['timeOfDay.night.moonIntensity'] = DEFAULT_PERIODS.night.lightIntensity;
+    }
+    // The retuned dawn, dusk and night: only values still at a former default move; tuned ones stay.
+    if (updatePeriodDefaults) for (const [path, olds] of PERIODS_BEFORE) {
+      const v = values[path], b = LOOK_BINDINGS.find(x => x.panel === path);
+      const same = olds.some(old => typeof v === 'number' && typeof old === 'number' ? Math.abs(v - old) < 1e-6 : typeof v === 'string' && v.toLowerCase() === old);
+      if (same && b) values[path] = at(DEFAULT_TUNING, b.model);
     }
   };
   migrate(state.values); migrate(state.baseValues);

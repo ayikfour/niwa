@@ -40,6 +40,57 @@ export const MAX_LAMPS = 32;
 /** Rings spreading on the water at once (koi rising, things dropping in). */
 export const MAX_RINGS = 8;
 
+/**
+ * Lamp light by area: the island in LAMP_CELL-unit cells, each listing (up to LAMP_SLOTS) the lamps whose pool
+ * reaches it, so a fragment loops over the few lamps near it instead of all of them. A crowded cell is marked
+ * to loop over every lamp instead (slower there, never a seam).
+ */
+export const LAMP_CELL = 4, LAMP_SLOTS = 16;
+const LAMP_ALL = 254, LAMP_END = 255;
+export class LampGrid {
+  readonly size: number;
+  readonly origin: number;
+  readonly tex: THREE.DataTexture;
+  private readonly data: Uint8Array;
+  private readonly count: Uint8Array;
+  constructor(half: number) {
+    this.origin = -half - LAMP_CELL;
+    this.size = Math.ceil((2 * half + 2 * LAMP_CELL) / LAMP_CELL);
+    this.data = new Uint8Array(this.size * this.size * LAMP_SLOTS).fill(LAMP_END);
+    this.count = new Uint8Array(this.size * this.size);
+    this.tex = new THREE.DataTexture(this.data, this.size * LAMP_SLOTS / 4, this.size, THREE.RGBAFormat, THREE.UnsignedByteType);
+    this.tex.needsUpdate = true;
+  }
+  /** List each lamp (x, y, z, radius) in the cells its pool's footprint touches. */
+  fill(lamps: THREE.Vector4[], n: number, bounds: THREE.Vector4) {
+    const { data, count, size, origin } = this;
+    data.fill(LAMP_END); count.fill(0);
+    // the box around every pool (inside the grid), for the shaders' first, cheapest test
+    const end = origin + size * LAMP_CELL;
+    bounds.set(Infinity, Infinity, -Infinity, -Infinity);
+    for (let i = 0; i < n; i++) {
+      const l = lamps[i];
+      bounds.set(Math.min(bounds.x, l.x - l.w), Math.min(bounds.y, l.z - l.w), Math.max(bounds.z, l.x + l.w), Math.max(bounds.w, l.z + l.w));
+    }
+    if (n) bounds.set(Math.max(bounds.x, origin), Math.max(bounds.y, origin), Math.min(bounds.z, end), Math.min(bounds.w, end));
+    else bounds.set(0, 0, 0, 0);
+    for (let i = 0; i < n; i++) {
+      const l = lamps[i];
+      const x0 = Math.max(0, Math.floor((l.x - l.w - origin) / LAMP_CELL)), x1 = Math.min(size - 1, Math.floor((l.x + l.w - origin) / LAMP_CELL));
+      const z0 = Math.max(0, Math.floor((l.z - l.w - origin) / LAMP_CELL)), z1 = Math.min(size - 1, Math.floor((l.z + l.w - origin) / LAMP_CELL));
+      for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++) {
+        const c = cz * size + cx, at = c * LAMP_SLOTS;
+        if (data[at] === LAMP_ALL) continue;
+        if (count[c] === LAMP_SLOTS) { data[at] = LAMP_ALL; continue; }
+        data[at + count[c]++] = i;
+      }
+    }
+    this.tex.needsUpdate = true;
+  }
+}
+const NO_LAMP_GRID = new THREE.DataTexture(new Uint8Array([LAMP_END, LAMP_END, LAMP_END, LAMP_END]), 1, 1);
+NO_LAMP_GRID.needsUpdate = true;
+
 // ---------- uniforms shared by every toon material ----------
 export const U = {
   uEditorGrid: { value: 0 },
@@ -75,6 +126,8 @@ export const U = {
   uLampKinds: { value: Array.from({ length: MAX_LAMPS }, () => 0) },
   uLampColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
   uWindowLightColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
+  uLampGrid: { value: NO_LAMP_GRID as THREE.Texture }, uLampBounds: { value: new THREE.Vector4() }, uLampGridInfo: { value: new THREE.Vector4(0, 0, 1 / LAMP_CELL, 0) },
+  uLampFalloff: { value: 1.2 }, uLampHue: { value: 0.65 }, uLampFacing: { value: 0.85 },
   // winter: snow settles on up-facing surfaces
   uPPU: { value: PPU },
   uSnow: { value: 0 }, uSnowColor: { value: new THREE.Vector3(0.74, 0.83, 0.95) },
@@ -114,7 +167,7 @@ float artDither(vec2 px){
 }`;
 
 const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm; uniform float uPPU;
-uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor; uniform vec3 uWindowLightColor; uniform float uLampKinds[${MAX_LAMPS}];
+uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor; uniform vec3 uWindowLightColor; uniform float uLampKinds[${MAX_LAMPS}]; uniform float uLampFalloff; uniform float uLampHue; uniform float uLampFacing; uniform float uLampFace; uniform sampler2D uLampGrid; uniform vec4 uLampGridInfo; uniform vec4 uLampBounds;
 uniform float uShadowStrength; uniform vec3 uSunTint; uniform vec3 uSkyTint; uniform vec3 uBounceTint; uniform float uBounceStrength;
 uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable; uniform float uSnowUp; uniform float uSnowMix; uniform float uSnowCover; uniform float uSnowGround;
 uniform sampler2D uSnowMap; uniform float uSnowMapOn;
@@ -201,19 +254,49 @@ const TOON_BODY = `
   vec3 lightTint = mix(fillTint, uSunTint, share);
   c *= lightTint / max(dot(lightTint, vec3(0.299, 0.587, 0.114)), 1e-4);
   c *= uTint;
-  // lamp light: a few hard-edged steps, dithered between them, like hand-painted light pools
-  if (uNight > 0.01) {
+  // lamp light: a few hard-edged steps, dithered between them, like hand-painted light pools. A hot core
+  // that falls off fast (the falloff power), and firelight that turns what it touches amber instead of
+  // only brightening its own colour (the lamp hue: green grass reads warm, not lime).
+  // Most of the screen is out of every lamp's reach: a fragment outside the box around all the pools (a uniform
+  // test), or in a cell no pool reaches (one grid read), leaves before any lamp work.
+  if (uNight > 0.01 && uLampCount > 0 && all(greaterThanEqual(vWPos.xz, uLampBounds.xy)) && all(lessThan(vWPos.xz, uLampBounds.zw))) {
+    ivec2 lampCell = ivec2(floor((vWPos.xz - uLampGridInfo.xy) * uLampGridInfo.z));
+    // this cell's lamps (see LampGrid): up to ${LAMP_SLOTS} indices, or every lamp where the cell is crowded
+    vec4 ids = texelFetch(uLampGrid, ivec2(lampCell.x * ${LAMP_SLOTS / 4}, lampCell.y), 0) * 255.0;
+    if (ids.x < 254.5) {
     float lantern = 0.0, windowLight = 0.0;
-    for (int i = 0; i < ${MAX_LAMPS}; i++) {
-      if (i >= uLampCount) break;
+    // surfaces turned away from a lamp stay dark (a soft wrap, so side walls still catch some); camera-facing
+    // billboards (grass, flowers) have no real normal and skip it
+    vec3 nrm = normalize(vWNrm);
+    float facing = uLampFace * uLampFacing;
+    bool every = ids.x > 253.5;
+    for (int k = 0; k < ${MAX_LAMPS}; k++) {
+      int i = k;
+      if (every) { if (k >= uLampCount) break; }
+      else {
+        if (k >= ${LAMP_SLOTS}) break;
+        if (k > 0 && (k & 3) == 0) ids = texelFetch(uLampGrid, ivec2(lampCell.x * ${LAMP_SLOTS / 4} + (k >> 2), lampCell.y), 0) * 255.0;
+        float f = ids[k & 3];
+        if (f > 254.5) break;
+        i = int(f + 0.5);
+      }
       vec4 l = uLamps[i];
-      float g = max(0.0, 1.0 - distance(vWPos, l.xyz) / l.w);
-      if (uLampKinds[i] > 0.5) lantern += g; else windowLight += g;
+      vec3 toL = l.xyz - vWPos;
+      float d2 = dot(toL, toL);
+      if (d2 >= l.w * l.w) continue; // out of reach: most lamps, for most of the screen
+      float dist = sqrt(d2);
+      float g = pow(1.0 - dist / l.w, uLampFalloff);
+      if (facing > 0.0) g *= mix(1.0, smoothstep(-0.35, 0.5, dot(nrm, toL / max(dist, 1e-4))), facing);
+      if (abs(uLampKinds[i] - 1.0) < 0.5) lantern += g; else windowLight += g; // 1 lantern; 0 window, 2 doorway: window light
     }
     float total = lantern + windowLight;
-    float q = floor(min(total, 1.0) * 3.0 + bayer4(gl_FragCoord.xy) * 0.95) / 3.0;
-    vec3 lampColor = (uLampColor * lantern + uWindowLightColor * windowLight) / max(total, 1e-4);
-    c += albedo * lampColor * q * uNight * 1.25;
+    if (total > 0.0) {
+      float q = floor(min(total * 2.0, 1.5) * 4.0 + bayer4(gl_FragCoord.xy) * 0.95) / 4.0; // the core overshoots: hot
+      vec3 lampColor = (uLampColor * lantern + uWindowLightColor * windowLight) / total;
+      vec3 lit = mix(albedo, vec3(dot(albedo, vec3(0.299, 0.587, 0.114))), uLampHue);
+      c += lit * lampColor * q * uNight * 1.25;
+    }
+    }
   }
   outgoingLight = c;
 }
@@ -615,6 +698,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.uniforms.uAccentOn = { value: accent ? 1 : 0 };
     s.uniforms.uShadowHue = { value: shadowHue };
     s.uniforms.uForm = { value: form };
+    s.uniforms.uLampFace = { value: billboard ? 0 : 1 };
     if (rock) s.uniforms.uRockMap = { value: rock };
     // water ices over instead; grass tufts already take the season's ground colour
     s.uniforms.uSnowable = { value: water || billboard === 'upright' ? 0 : 1 };

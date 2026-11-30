@@ -4,11 +4,11 @@ import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
-import { makeRng, PPU, U } from './render/shared';
+import { LAMP_CELL, LampGrid, makeRng, MAX_LAMPS, PPU, U } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
 import type { Tuning } from './ui/lookPanel';
-import type { Look } from './render/look';
+import { LENS_KEYS, type Look } from './render/look';
 import { ThumbClient } from './render/thumbClient';
 import { readSave, writeSave } from './world/save';
 import { ITEMS, type ItemId } from './objects/catalog';
@@ -593,8 +593,8 @@ function applyTuning(t: Tuning) {
   if (t.zoom !== rig.zoom) rig.setZoom(t.zoom);
   STROKE.lockAfter = t.lockAfter; STROKE.turn = t.turnTolerance;
   rig.rotateTime = t.rotateTime; rig.smoothRotate = t.smoothRotation;
-  // thumbnails only depend on the light, colours and tilt (not zoom or drawing settings)
-  const key = JSON.stringify([t.tilt, ...Object.keys(DEFAULT_LOOK).map((k) => t[k as keyof Tuning])]);
+  // thumbnails only depend on the light, colours and tilt (not zoom, drawing settings or the lens)
+  const key = JSON.stringify([t.tilt, ...Object.keys(DEFAULT_LOOK).filter((k) => !LENS_KEYS.has(k)).map((k) => t[k as keyof Tuning])]);
   if (key !== thumbLook) { thumbLook = key; invalidateThumbs(); }
 }
 /** The tuning panels (T) and DialKit: loaded only in development, so production builds leave them out entirely. */
@@ -721,6 +721,31 @@ if (import.meta.env.DEV) {
     Object.assign((window as unknown as { niwa: object }).niwa, { worldPanels, lookPanel: panel });
   });
 }
+// Every light source on the island, then the MAX_LAMPS the shaders get: a town house alone brings a dozen
+// (window bays, paper lanterns), so a first-come cut silently dropped lanterns placed after a few houses.
+// Every fragment on screen loops over the lamps it's given, so a lamp whose pool can't reach the view is left out.
+const allLamps = Array.from({ length: 256 }, () => new THREE.Vector4()), allKinds: number[] = [], lampOrder: number[] = [], lampScore: number[] = [];
+const viewProj = new THREE.Matrix4(), viewFrustum = new THREE.Frustum(), lampSphere = new THREE.Sphere();
+const lampGrid = new LampGrid(HALF);
+U.uLampGrid.value = lampGrid.tex; U.uLampGridInfo.value.set(lampGrid.origin, lampGrid.origin, 1 / LAMP_CELL, lampGrid.size);
+function gatherLamps() {
+  if (sky.night <= 0.01) return 0; // daytime: the shaders skip lamp light anyway
+  const n = features.lights(allLamps, objects.lights(allLamps, allKinds), allKinds);
+  rig.renderCam.updateMatrixWorld();
+  viewFrustum.setFromProjectionMatrix(viewProj.copy(rig.renderCam.matrixWorld).invert().premultiply(rig.renderCam.projectionMatrix));
+  // lanterns before windows, then the nearest the middle of the view
+  lampOrder.length = 0;
+  for (let i = 0; i < n; i++) {
+    const l = allLamps[i];
+    if (!viewFrustum.intersectsSphere(lampSphere.set(lampSphere.center.set(l.x, l.y, l.z), l.w))) continue;
+    lampOrder.push(i); lampScore[i] = Math.hypot(l.x - rig.target.x, l.z - rig.target.z) - (allKinds[i] === 1 ? 8 : 0);
+  }
+  if (lampOrder.length > MAX_LAMPS) lampOrder.sort((a, b) => lampScore[a] - lampScore[b]);
+  const m = Math.min(MAX_LAMPS, lampOrder.length);
+  for (let i = 0; i < m; i++) { const j = lampOrder[i]; U.uLamps.value[i].copy(allLamps[j]); U.uLampKinds.value[i] = allKinds[j]; }
+  lampGrid.fill(U.uLamps.value, m, U.uLampBounds.value);
+  return m;
+}
 /** Light the scene for the current time of day. */
 function updateSky(dt: number) {
   skyAt(compareLook ?? base, clock.hour, sky);
@@ -745,7 +770,7 @@ function updateSky(dt: number) {
   lanternPaper.color.copy(DAY_PAPER).lerp(LANTERN_GLOW, lit);
   shojiPaper.color.copy(DAY_SHOJI).lerp(WINDOW_GLOW, lit);
   chochinRed.color.copy(DAY_CHOCHIN).lerp(RED_GLOW, lit);
-  U.uLampCount.value = features.lights(U.uLamps.value, objects.lights(U.uLamps.value, U.uLampKinds.value), U.uLampKinds.value);
+  U.uLampCount.value = gatherLamps();
   ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind);
   precip.update(dt, rig.target, weather.rain, weather.snow, weather.wind, rig.k);
   life.update(dt, weather.wind, weather.rain, rig.k);
@@ -801,6 +826,10 @@ function frame(now: number) {
   if (keys.has('s')) rig.panBy(0, -sp);
   rig.update(dt);
   post.mat.uniforms.uFogInvVP.value.multiplyMatrices(rig.renderCam.matrixWorld, rig.renderCam.projectionMatrixInverse);
+  // halos: this frame's view (not last render's), art pixels per world unit, and how far in front of its lamp a
+  // surface must be to hide it (half a unit)
+  viewProj.copy(rig.renderCam.matrixWorld).invert().premultiply(rig.renderCam.projectionMatrix);
+  post.setHalos(U.uLamps.value, U.uLampKinds.value, U.uLampCount.value, viewProj, PPU * rig.k, 0.5 / (rig.renderCam.far - rig.renderCam.near));
   const h0 = clock.hour, d0 = clock.day;
   clock.update(dt); shell?.update();
   if (weather.update(dt, Math.max(0, (clock.day - d0) * 24 + clock.hour - h0), season)) { shell?.setWeather(weather.kind); scheduleSave(); }
@@ -958,4 +987,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
