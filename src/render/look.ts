@@ -19,6 +19,12 @@ export interface Look {
   ambient: number; skyColor: string; groundColor: string; groundBounce: number;
   shadows: boolean; shadowSoftness: number; shadowStrength: number; contactShadow: number;
   lanternWarmth: number; lanternBrightness: number; windowWarmth: number; windowBrightness: number;
+  /** Lamp pools: how fast the light falls off from its hot core, and how far it turns what it touches its own colour. */
+  lampFalloff: number; lampHue: number;
+  /** How much surfaces turned away from a lamp stay dark (0: lit all round). */
+  lampFacing: number;
+  /** Glow in the air around lanterns and windows at night: its strength, and its reach in world units. */
+  halo: number; haloSize: number;
   timeOfDay: TimeProfiles;
   shadowBand: number; halfBand: number; highlightBand: number; halfMix: number;
   shadowColor: string; highlightColor: string; highlightBoost: number; dither: number;
@@ -34,25 +40,32 @@ export interface Look {
   shoreBand1: number; shoreBand2: number; foam: number; ripples: number; flowSpeed: number;
   tone: number; toneShadow: string; toneHigh: string; toneMid: string; toneMidStrength: number; toneBalance: number;
   palette: boolean; paletteDither: number; paletteColors: string[];
+  /** Lens: tilt-shift blur (screen px) around a focus oval or band, and a vignette. */
+  tiltShift: number; focusX: number; focusY: number; focusSize: number; focusSoftness: number; focusRoundness: number;
+  vignette: number; vignetteColor: string; vignetteDesaturate: number;
   familyAdjustments: Record<PaletteFamily, FamilyAdjustment>;
 }
 
 export const DEFAULT_PERIODS: TimeProfiles = {
   dawn: {
-    lightIntensity: 1, lightColor: '#ffffff', ambient: 0.42, skyColor: '#ffffff', groundColor: '#8a8f7a',
-    shadowColor: '#9c95cf', highlightColor: '#ffe0c0', highlightBoost: 1.2, shafts: 0.45,
-    background: '#1a1a24', hazeColor: '#8c9aad', sceneTint: '#f5e0e6', tintBrightness: 1,
+    // a pale peach morning rising out of the green night: misty green-grey haze, green-slate shadows
+    lightIntensity: 1.05, lightColor: '#ffe9cf', ambient: 0.4, skyColor: '#ffffff', groundColor: '#8a8f7a',
+    shadowColor: '#7e8c96', highlightColor: '#ffe6c4', highlightBoost: 1.2, shafts: 0.45,
+    background: '#151717', hazeColor: '#7d8584', sceneTint: '#eee2d2', tintBrightness: 0.98,
   },
   dusk: {
-    lightIntensity: 1.45, lightColor: '#ffffff', ambient: 0.34, skyColor: '#ffffff', groundColor: '#8a8f7a',
-    shadowColor: '#9c95c8', highlightColor: '#ffd08f', highlightBoost: 1.32, shafts: 0.5,
-    background: '#1e1716', hazeColor: '#727c93', sceneTint: '#ffdfbc', tintBrightness: 1.03,
+    // golden low sun, with shadows, haze and sky already leaning to the night's green so the hand-off is smooth
+    lightIntensity: 1.4, lightColor: '#ffe2b8', ambient: 0.36, skyColor: '#ffffff', groundColor: '#8a8f7a',
+    shadowColor: '#7d8a92', highlightColor: '#ffd89c', highlightBoost: 1.3, shafts: 0.5,
+    background: '#141615', hazeColor: '#6e7575', sceneTint: '#f4dfc4', tintBrightness: 1,
   },
   night: {
-    lightIntensity: 1.24, lightColor: '#ffffff', moonAzimuth: 120, moonElevation: 56,
-    ambient: 0.35, skyColor: '#ffffff', groundColor: '#8a8f7a',
-    shadowColor: '#6d7bb5', highlightColor: '#c9d6ff', highlightBoost: 1.1, shafts: 0,
-    background: '#06080e', hazeColor: '#455269', sceneTint: '#5766a8', tintBrightness: 1,
+    // a dark night with a near-neutral tint: it reads green where the grass is green, while earth stays brown,
+    // stone grey and water blue (a green tint turned every material mossy; a blue one, everything blue)
+    lightIntensity: 1.05, lightColor: '#ffffff', moonAzimuth: 120, moonElevation: 56,
+    ambient: 0.32, skyColor: '#ffffff', groundColor: '#8a8f7a',
+    shadowColor: '#687886', highlightColor: '#dfe3e8', highlightBoost: 1.1, shafts: 0,
+    background: '#0b0d0e', hazeColor: '#4f5659', sceneTint: '#7a7f87', tintBrightness: 0.95,
   },
 };
 
@@ -62,7 +75,7 @@ export const DEFAULT_LOOK: Look = {
   sunAzimuth: 120, sunElevation: 55, sunIntensity: 1.25, sunColor: '#ffffff',
   ambient: 0.42, skyColor: '#ffffff', groundColor: '#8a8f7a', groundBounce: 1,
   shadows: true, shadowSoftness: 22, shadowStrength: 1, contactShadow: 1,
-  lanternWarmth: 0, lanternBrightness: 1, windowWarmth: 0, windowBrightness: 1,
+  lanternWarmth: 0, lanternBrightness: 1, windowWarmth: 0, windowBrightness: 1, lampFalloff: 1.2, lampHue: 0.65, lampFacing: 0.85, halo: 1.4, haloSize: 1.2,
   timeOfDay: structuredClone(DEFAULT_PERIODS),
   shadowBand: 0.72, halfBand: 1.10, highlightBand: 1.60, halfMix: 0.55,
   shadowColor: '#8ea3c6', highlightColor: '#fff3cc', highlightBoost: 1.18, dither: 0.22,
@@ -78,8 +91,13 @@ export const DEFAULT_LOOK: Look = {
   shoreBand1: 0.45, shoreBand2: 0.8, foam: 0.6, ripples: 0.05, flowSpeed: 0.5,
   tone: 0.25, toneShadow: '#5f8f99', toneHigh: '#efe3c2', toneMid: '#ffffff', toneMidStrength: 0, toneBalance: 0,
   palette: true, paletteDither: 0.4, paletteColors: [...PALETTE],
+  tiltShift: 2.5, focusX: -0.05, focusY: -0.05, focusSize: 0.51, focusSoftness: 0.65, focusRoundness: 1,
+  vignette: 0.27, vignetteColor: '#56617a', vignetteDesaturate: 0.2,
   familyAdjustments: Object.fromEntries(['foliage', 'water', 'earth', 'stone', 'blossom'].map(k => [k, { hue: 0, saturation: 0, lightness: 0 }])) as Look['familyAdjustments'],
 };
+
+/** The lens settings: they shape the island view only, never the build menu's thumbnails. */
+export const LENS_KEYS: ReadonlySet<string> = new Set(['tiltShift', 'focusX', 'focusY', 'focusSize', 'focusSoftness', 'focusRoundness', 'vignette', 'vignetteColor', 'vignetteDesaturate']);
 
 /** A new mutable look; nested palette colours and time profiles never alias the defaults. */
 export const freshLook = (): Look => structuredClone(DEFAULT_LOOK);

@@ -17,10 +17,13 @@ class GpuTimer {
     if (this.active) this.gl.beginQuery(this.ext.TIME_ELAPSED_EXT, this.active);
   }
   end() {
-    if (!this.ext || !this.active) return;
-    this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
-    this.pending.push(this.active); this.active = null;
-    // collect finished queries (results arrive a frame or two later)
+    if (!this.ext) return;
+    if (this.active) {
+      this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
+      this.pending.push(this.active); this.active = null;
+    }
+    // collect finished queries (results arrive a frame or two later). This runs even on frames that skipped
+    // a query because too many were waiting: collecting only after a query of our own froze the readout for good.
     const gl = this.gl, disjoint = gl.getParameter(this.ext.GPU_DISJOINT_EXT);
     while (this.pending.length && gl.getQueryParameter(this.pending[0], gl.QUERY_RESULT_AVAILABLE)) {
       const q = this.pending.shift()!;

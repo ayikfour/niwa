@@ -1,9 +1,12 @@
 import * as THREE from 'three';
-import { DITHER, NOISE, U, lin, srgb } from './shared';
+import { DITHER, MAX_LAMPS, NOISE, U, lin, srgb } from './shared';
 import { ensurePaletteLut, setPalette, LUT_N, MAX_PAL, PALETTE_LUT, PALETTE_RGB } from './palette';
 
 import { DEFAULT_LOOK, type Look, type CelestialLight } from './look';
 export { DEFAULT_LOOK, type Look } from './look';
+
+/** Most Gaussian taps either side for the tilt-shift blur (at half resolution, so it caps at BLUR_TAPS * 0.8 art pixels). */
+const BLUR_TAPS = 8;
 
 /**
  * Two passes. The art pass runs once per art pixel: edges, light shafts, grading, toning and the palette lock
@@ -12,8 +15,51 @@ export { DEFAULT_LOOK, type Look } from './look';
  */
 export function createPost(rt: THREE.WebGLRenderTarget) {
   const art = new THREE.WebGLRenderTarget(1, 1, { magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter, depthBuffer: false });
+  // Tilt-shift: the scene blurred once (premultiplied, so the sky's empty pixels drop out instead of darkening the
+  // edges). The art pass crossfades sharp to blurred by distance from the focus, before grading. Only the island
+  // blurs: the sky has no depth to fog a blurred fringe with, so silhouettes stay crisp against it.
+  // It runs at half resolution (a blur loses nothing there): the scene averaged 2 × 2 into blurC, then blurred
+  // across into blurA and down into blurB, with only as many taps as the strength needs.
+  const blurOpts = { type: THREE.HalfFloatType, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, depthBuffer: false };
+  const blurA = new THREE.WebGLRenderTarget(1, 1, blurOpts), blurB = new THREE.WebGLRenderTarget(1, 1, blurOpts), blurC = new THREE.WebGLRenderTarget(1, 1, blurOpts);
+  const downMat = new THREE.ShaderMaterial({
+    uniforms: { tSrc: { value: rt.texture }, uSrcRes: { value: new THREE.Vector2() } },
+    vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `uniform sampler2D tSrc; uniform vec2 uSrcRes;
+      vec4 at(vec2 p){
+        vec4 s = texture2D(tSrc, (p + 0.5) / uSrcRes);
+        s.a = s.a < 0.01 ? 0.0 : 1.0; s.rgb *= s.a; // the scene's alpha only marks sky
+        return s;
+      }
+      void main(){
+        vec2 p = floor(gl_FragCoord.xy) * 2.0;
+        gl_FragColor = (at(p) + at(p + vec2(1.0, 0.0)) + at(p + vec2(0.0, 1.0)) + at(p + vec2(1.0, 1.0))) * 0.25;
+      }`,
+  });
+  const blurMat = new THREE.ShaderMaterial({
+    uniforms: { tSrc: { value: blurC.texture }, uRes: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2(1, 0) }, uSigma: { value: 1 }, uTaps: { value: 1 } },
+    vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `uniform sampler2D tSrc; uniform vec2 uRes; uniform vec2 uDir; uniform float uSigma; uniform float uTaps;
+      void main(){
+        vec2 px = floor(gl_FragCoord.xy) + 0.5;
+        vec4 sum = texture2D(tSrc, px / uRes); float wsum = 1.0;
+        for (int i = 1; i <= ${BLUR_TAPS}; i++) {
+          float f = float(i);
+          if (f > uTaps) break;
+          float w = exp(-f * f / (2.0 * uSigma * uSigma));
+          sum += (texture2D(tSrc, (px + uDir * f) / uRes) + texture2D(tSrc, (px - uDir * f) / uRes)) * w; wsum += 2.0 * w;
+        }
+        gl_FragColor = sum / wsum;
+      }`,
+  });
   const mat = new THREE.ShaderMaterial({
     uniforms: {
+      tBlur: { value: blurB.texture }, uTiltBlur: { value: 0 }, uFocus: { value: new THREE.Vector2() }, uFocusSize: { value: 0.35 },
+      // halos: the on-screen night lamps, already projected to art pixels (x, y, depth, 1 lantern / 0 window) by setHalos
+      uHalos: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uHaloCount: { value: 0 },
+      uNight: U.uNight, uLampColor: U.uLampColor, uPxPerUnit: { value: 32 }, uDepthTol: { value: 0.002 }, uHalo: { value: 0 }, uHaloSize: { value: 1 },
+      tGlow: { value: null as THREE.Texture | null }, uGlowOn: { value: 0 },
+      uFocusSoft: { value: 0.6 }, uFocusRound: { value: 1 }, uVignette: { value: 0 }, uVignetteColor: { value: new THREE.Vector3(1, 1, 1) }, uVignetteDesat: { value: 0 },
       tColor: { value: rt.texture }, tDepth: { value: rt.depthTexture }, uRes: { value: new THREE.Vector2() }, uScreen: { value: new THREE.Vector2() },
       uOffset: { value: new THREE.Vector2() }, uScale: { value: 4 }, uDpr: { value: 1 }, uTime: U.uTime,
       uEdges: { value: 1 }, uEdge: { value: 0.35 / 300 }, uRim: { value: 0.15 }, uRimColor: { value: new THREE.Vector3(1, 1, 0.9) },
@@ -44,7 +90,24 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uniform float uTone; uniform vec3 uToneShadow; uniform vec3 uToneHigh;
       uniform vec3 uToneMid; uniform float uToneMidStrength; uniform float uToneBalance;
       uniform sampler2D tPalLut; uniform vec3 uPalRgb[${MAX_PAL}]; uniform float uPalOn; uniform float uPalDither;
+      uniform sampler2D tBlur; uniform float uTiltBlur; uniform vec2 uFocus; uniform float uFocusSize; uniform float uFocusSoft; uniform float uFocusRound;
+      uniform float uVignette; uniform vec3 uVignetteColor; uniform float uVignetteDesat;
+      uniform float uNight; uniform vec3 uLampColor; uniform float uHalo; uniform sampler2D tGlow; uniform float uGlowOn;
       float D(vec2 p){ return texture2D(tDepth, (p + 0.5) / uRes).r; }
+      // -1..1 across the visible screen (the render target is a little larger, and pans by a sub-pixel offset),
+      // measured from the focus point
+      vec2 fromFocus(vec2 px){ return (px + 0.5 - (uRes * 0.5 + uOffset)) / max(uScreen * 0.5 / uScale, vec2(1.0)) - uFocus; }
+      // 0 inside the sharp area, 1 fully out of focus: a horizontal band at roundness 0, an oval at 1
+      float defocus(vec2 px){
+        vec2 d = fromFocus(px);
+        return smoothstep(uFocusSize, uFocusSize + uFocusSoft, mix(abs(d.y), length(d), uFocusRound));
+      }
+      vec3 vignette(vec3 c, vec2 px){
+        if (uVignette <= 0.0 && uVignetteDesat <= 0.0) return c;
+        float v = smoothstep(0.35, 1.45, length(fromFocus(px)));
+        c = mix(c, vec3(dot(c, vec3(0.299, 0.587, 0.114))), v * uVignetteDesat);
+        return mix(c, c * uVignetteColor, v * uVignette);
+      }
       vec3 worldAt(vec2 ndc, float depth){
         vec4 p = uFogInvVP * vec4(ndc, depth, 1.0);
         return p.xyz / p.w;
@@ -64,27 +127,40 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
         int k = int(((artDither(px) < p) ? e.g : e.r) * 255.0 + 0.5);
         return uPalRgb[k];
       }
+      vec4 skyAt(vec2 px){
+        if (uFogOn < 0.5) return vec4(uBg, uBgAlpha);
+        vec2 ndc = (px + 0.5) / uRes * 2.0 - 1.0;
+        vec3 nearP = worldAt(ndc, -1.0), farP = worldAt(ndc, 1.0);
+        float along = (uFogY - nearP.y) / (farP.y - nearP.y);
+        vec2 xz = mix(nearP.xz, farP.xz, along);
+        float fog = mist(xz);
+        if (fog < 0.005) return vec4(uBg, uBgAlpha);
+        return vec4(mix(uBg, uFogColor, fog), 1.0);
+      }
       void main(){
         vec2 px = floor(gl_FragCoord.xy); // one fragment per art pixel
         vec4 src = texture2D(tColor, (px + 0.5) / uRes);
+        bool sky = src.a < 0.01;
+        float blurK = 0.0;
+        if (uTiltBlur > 0.0 && !sky) {
+          blurK = defocus(px);
+          vec4 m = mix(vec4(src.rgb, 1.0), texture2D(tBlur, (px + 0.5) / uRes), blurK);
+          src = vec4(m.rgb / max(m.a, 1e-3), 1.0);
+        }
         if (src.a < 0.01) {
-          if (uFogOn < 0.5) { gl_FragColor = vec4(uBg, uBgAlpha); return; }
-          vec2 ndc = (px + 0.5) / uRes * 2.0 - 1.0;
-          vec3 nearP = worldAt(ndc, -1.0), farP = worldAt(ndc, 1.0);
-          float along = (uFogY - nearP.y) / (farP.y - nearP.y);
-          vec2 xz = mix(nearP.xz, farP.xz, along);
-          float fog = mist(xz);
-          if (fog < 0.005) { gl_FragColor = vec4(uBg, uBgAlpha); return; }
-          gl_FragColor = vec4(mix(uBg, uFogColor, fog), 1.0);
+          vec4 s = skyAt(px);
+          gl_FragColor = vec4(vignette(s.rgb, px), s.a);
           return;
         }
         vec3 c = pow(max(src.rgb * uExposure, 0.0), vec3(1.0 / 2.2));
-        if (uEdges > 0.5) {
+        if (uEdges > 0.5 && blurK < 0.99) {
+          vec3 unlined = c;
           float d = D(px);
           float dUp = D(px + vec2(0.0, 1.0)), dDn = D(px - vec2(0.0, 1.0)), dL = D(px - vec2(1.0, 0.0)), dR = D(px + vec2(1.0, 0.0));
           // A surface farther away just above: a top silhouette, like a plateau's far edge against the land behind.
           if (dUp - d > uEdge) c = (c * (1.0 + uRim * uRimColor) + uRim * 0.15) * mix(vec3(1.0), uOutlineColor, uTopOutline);
           else if (max(max(dDn, dL), dR) - d > uEdge) c *= mix(vec3(1.0), uOutlineColor, uOutline);
+          c = mix(c, unlined, blurK); // outlines melt away out of focus
         }
         if (uShafts > 0.0) {
           float q = dot(px, uShaftDir) / uShaftWidth;
@@ -122,6 +198,8 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
           float haze = (1.0 - exp(-distanceFog * uHazeDensity * 0.03)) * heightFog;
           c = mix(c, uFogColor, haze);
         }
+        c = vignette(c, px);
+        if (uGlowOn > 0.5) c += uLampColor * floor(min(texture2D(tGlow, (px + 0.5) / uRes).r * uHalo, 1.25) * 4.0 + artDither(px) * 0.95) / 4.0 * 0.45 * uNight;
         if (uPosterize > 1.5) c = floor(c * uPosterize + artDither(px) * 0.999) / uPosterize;
         c = paletteColor(c, px);
         if (uFogOn > 0.5) {
@@ -130,15 +208,54 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
           float along = (uFogY - nearP.y) / (farP.y - nearP.y);
           vec2 xz = mix(nearP.xz, farP.xz, along);
           float y = worldAt(ndc, D(px) * 2.0 - 1.0).y;
-          // Fully converge with the sky's mist color before the cliff geometry ends.
+          // Fully converge with the sky's mist color before the cliff geometry ends (vignetted like the sky
+          // around it, or the hidden cliff shows through as a ghost silhouette).
           float below = 1.0 - smoothstep(-3.8, -2.0, y);
-          c = mix(c, mix(uBg, uFogColor, mist(xz)), below);
+          c = mix(c, vignette(mix(uBg, uFogColor, mist(xz)), px), below);
         }
         gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
       }`,
   });
   // upscale: shares the camera rig's uniforms with the art pass
   const u = mat.uniforms;
+  // The halos' glow, at a quarter of the art resolution each way: it's smooth, so the art pass can sample it
+  // (and still step and dither it per art pixel) instead of looping over every halo for every pixel.
+  const GLOW_DOWN = 4;
+  const glow = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, depthBuffer: false });
+  u.tGlow.value = glow.texture;
+  const glowMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tDepth: u.tDepth, uRes: u.uRes, uTime: u.uTime, uHalos: u.uHalos, uHaloCount: u.uHaloCount, uHaloSize: u.uHaloSize,
+      uPxPerUnit: u.uPxPerUnit, uDepthTol: u.uDepthTol, uGlowRes: { value: new THREE.Vector2(1, 1) },
+    },
+    vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `${NOISE}
+      uniform sampler2D tDepth; uniform vec2 uRes; uniform float uTime; uniform vec4 uHalos[${MAX_LAMPS}]; uniform int uHaloCount;
+      uniform float uHaloSize; uniform float uPxPerUnit; uniform float uDepthTol; uniform vec2 uGlowRes;
+      float D(vec2 p){ return texture2D(tDepth, (p + 0.5) / uRes).r; }
+      // Glow in the air around the night's light sources: lanterns a full halo, windows a smaller, fainter
+      // one, each flickering a little like a flame. A source hidden behind something nearer (a roof) has none.
+      float halo(vec2 px){
+        float glow = 0.0;
+        for (int i = 0; i < ${MAX_LAMPS}; i++) {
+          if (i >= uHaloCount) break;
+          vec4 h = uHalos[i];
+          bool lantern = h.w > 0.5;
+          vec2 dv = px + 0.5 - h.xy;
+          float r = uHaloSize * uPxPerUnit * (lantern ? 1.0 : 0.65), d2 = dot(dv, dv);
+          if (d2 >= r * r) continue;
+          float d = sqrt(d2) / r;
+          if (D(floor(h.xy)) < h.z - uDepthTol * (lantern ? 1.0 : 2.5)) continue; // windows sit under eaves
+          float f = 1.0 - d, flicker = 0.85 + 0.15 * vnoise(vec2(uTime * 3.1 + float(i) * 7.3, float(i) * 1.7));
+          glow += f * f * flicker * (lantern ? 1.0 : 0.45);
+        }
+        return glow;
+      }
+      void main(){
+        // this texel's centre in art pixels
+        gl_FragColor = vec4(halo((floor(gl_FragCoord.xy) + 0.5) * uRes / uGlowRes - 0.5), 0.0, 0.0, 1.0);
+      }`,
+  });
   const up = new THREE.ShaderMaterial({
     uniforms: { tArt: { value: art.texture }, uRes: u.uRes, uScreen: u.uScreen, uOffset: u.uOffset, uScale: u.uScale, uDpr: u.uDpr },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
@@ -150,11 +267,36 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       }`,
   });
   const quad = new THREE.PlaneGeometry(2, 2), camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const artScene = new THREE.Scene(), scene = new THREE.Scene();
-  artScene.add(new THREE.Mesh(quad, mat)); scene.add(new THREE.Mesh(quad, up));
+  const artScene = new THREE.Scene(), scene = new THREE.Scene(), blurScene = new THREE.Scene();
+  const glowScene = new THREE.Scene(), downScene = new THREE.Scene();
+  downScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), downMat));
+  artScene.add(new THREE.Mesh(quad, mat)); scene.add(new THREE.Mesh(quad, up)); blurScene.add(new THREE.Mesh(quad, blurMat)); glowScene.add(new THREE.Mesh(quad, glowMat));
+  const b = blurMat.uniforms;
+  const blur = (renderer: THREE.WebGLRenderer, src: THREE.Texture, dest: THREE.WebGLRenderTarget, x: number, y: number) => {
+    b.tSrc.value = src; b.uDir.value.set(x, y);
+    renderer.setRenderTarget(dest); renderer.render(blurScene, camera);
+  };
+  const hv = new THREE.Vector3();
   return {
     /** The art pass material: the look and the camera rig write its uniforms. */
     mat,
+    /**
+     * Project the night lamps for the halos once per frame (not once per art pixel): their art-pixel position and
+     * depth, keeping only those whose glow reaches the screen. `viewProj` is the render camera's, this frame.
+     */
+    setHalos(lamps: THREE.Vector4[], kinds: number[], count: number, viewProj: THREE.Matrix4, pxPerUnit: number, depthTol: number) {
+      const u = mat.uniforms, res = u.uRes.value as THREE.Vector2, out = u.uHalos.value as THREE.Vector4[];
+      u.uPxPerUnit.value = pxPerUnit; u.uDepthTol.value = depthTol;
+      let n = 0;
+      if (u.uNight.value > 0.01 && u.uHalo.value > 0) for (let i = 0; i < count; i++) {
+        if (kinds[i] === 2) continue; // a doorway's spill has no source to glow around
+        hv.set(lamps[i].x, lamps[i].y, lamps[i].z).applyMatrix4(viewProj);
+        const x = (hv.x * 0.5 + 0.5) * res.x, y = (hv.y * 0.5 + 0.5) * res.y, r = u.uHaloSize.value * pxPerUnit;
+        if (x < -r || y < -r || x > res.x + r || y > res.y + r) continue;
+        out[n++].set(x, y, hv.z * 0.5 + 0.5, kinds[i] === 1 ? 1 : 0);
+      }
+      u.uHaloCount.value = n;
+    },
     /** Run both passes onto the screen. */
     render(renderer: THREE.WebGLRenderer) {
       this.renderArt(renderer);
@@ -164,6 +306,22 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
     renderArt(renderer: THREE.WebGLRenderer) {
       ensurePaletteLut(renderer);
       if (art.width !== rt.width || art.height !== rt.height) art.setSize(rt.width, rt.height);
+      if (u.uTiltBlur.value > 0) {
+        const hw = Math.ceil(rt.width / 2), hh = Math.ceil(rt.height / 2);
+        if (blurA.width !== hw || blurA.height !== hh) { blurA.setSize(hw, hh); blurB.setSize(hw, hh); blurC.setSize(hw, hh); }
+        // the strength is in screen pixels, so the lens stays the same at every zoom (and in half-res pixels here)
+        const sigma = Math.max(0.35, Math.min(u.uTiltBlur.value / u.uScale.value / 2, BLUR_TAPS / 2.5));
+        b.uRes.value.set(hw, hh); b.uSigma.value = sigma; b.uTaps.value = Math.ceil(sigma * 2.5);
+        downMat.uniforms.uSrcRes.value.set(rt.width, rt.height);
+        renderer.setRenderTarget(blurC); renderer.render(downScene, camera);
+        blur(renderer, blurC.texture, blurA, 1, 0); blur(renderer, blurA.texture, blurB, 0, 1);
+      }
+      u.uGlowOn.value = u.uNight.value > 0.01 && u.uHalo.value > 0 && u.uHaloCount.value > 0 ? 1 : 0;
+      if (u.uGlowOn.value) {
+        const gw = Math.ceil(rt.width / GLOW_DOWN), gh = Math.ceil(rt.height / GLOW_DOWN);
+        if (glow.width !== gw || glow.height !== gh) { glow.setSize(gw, gh); glowMat.uniforms.uGlowRes.value.set(gw, gh); }
+        renderer.setRenderTarget(glow); renderer.render(glowScene, camera);
+      }
       renderer.setRenderTarget(art); renderer.render(artScene, camera);
       return art;
     },
@@ -188,7 +346,12 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
     moon.light.position.set(center.x + Math.cos(me) * Math.sin(ma) * 40, center.y + Math.sin(me) * 40, center.z + Math.cos(me) * Math.cos(ma) * 40);
     moon.light.target.position.copy(center);
     moon.light.intensity = Math.PI * M.intensity; moon.light.color.set(M.color);
-    moon.light.castShadow = P.shadows && M.intensity > 0; moon.light.shadow.radius = P.shadowSoftness;
+    // Only the stronger of sun and moon casts shadows: both at once doubled the shadow pass through dawn and dusk.
+    // Around the hand-over the shadows fade out and back in, so they never jump direction.
+    const s = P.sunIntensity, m = M.intensity;
+    sun.castShadow = P.shadows && s > 0 && s >= m;
+    moon.light.castShadow = P.shadows && m > 0 && m > s; moon.light.shadow.radius = P.shadowSoftness;
+    if (s + m > 0) U.uShadowStrength.value = P.shadowStrength * THREE.MathUtils.smoothstep(Math.abs(s - m) / (s + m), 0, 0.3);
     const total = P.sunIntensity + M.intensity;
     // Toon shading replaces Lambert's output colour: retain both sources' hue and let the
     // dominant source steer form shading without a sudden sun-to-moon direction switch.
@@ -203,6 +366,7 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   U.uDitherPattern.value = ['ordered4', 'ordered2', 'noise'].indexOf(P.ditherPattern); U.uDitherSize.value = P.ditherSize;
   const lw = P.lanternWarmth, ww = P.windowWarmth;
   U.uLampColor.value.set(1 + lw * 0.18, 0.7 * (1 - lw * 0.08), 0.36 * (1 - lw * 0.6)).multiplyScalar(P.lanternBrightness);
+  U.uLampFalloff.value = P.lampFalloff; U.uLampHue.value = P.lampHue; U.uLampFacing.value = P.lampFacing;
   U.uWindowLightColor.value.set(1 + ww * 0.18, 0.7 * (1 - ww * 0.08), 0.36 * (1 - ww * 0.6)).multiplyScalar(P.windowBrightness);
   U.uT1.value = P.shadowBand; U.uT2.value = P.halfBand; U.uT3.value = P.highlightBand; U.uHalfMix.value = P.halfMix; U.uDither.value = P.dither;
   U.uShadowTint.value.copy(lin(P.shadowColor)); U.uHighTint.value.copy(lin(P.highlightColor)).multiplyScalar(P.highlightBoost);
@@ -223,6 +387,10 @@ export function applyLook(P: Look, sun: THREE.DirectionalLight, hemi: THREE.Hemi
   u.uToneMid.value.copy(srgb(P.toneMid)); u.uToneMidStrength.value = P.toneMidStrength; u.uToneBalance.value = P.toneBalance;
   u.uFogColor.value.copy(srgb(P.hazeColor)); u.uHazeDensity.value = P.hazeDensity; u.uHazeHeight.value = P.hazeHeight; u.uHazeDistance.value = P.hazeDistance;
   u.uPalOn.value = P.palette ? 1 : 0; u.uPalDither.value = P.paletteDither;
+  u.uTiltBlur.value = P.tiltShift; u.uFocus.value.set(P.focusX, P.focusY); u.uFocusSize.value = P.focusSize;
+  u.uFocusSoft.value = P.focusSoftness; u.uFocusRound.value = P.focusRoundness;
+  u.uHalo.value = P.halo; u.uHaloSize.value = P.haloSize;
+  u.uVignette.value = P.vignette; u.uVignetteColor.value.copy(srgb(P.vignetteColor)); u.uVignetteDesat.value = P.vignetteDesaturate;
   setPalette(P);
   if (typeof document !== 'undefined' && document.body.style.background !== P.background) document.body.style.background = P.background;
 }

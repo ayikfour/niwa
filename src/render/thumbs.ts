@@ -263,6 +263,7 @@ export class Thumbs {
     u.uFogInvVP.value.multiplyMatrices(this.cam.matrixWorld, this.cam.projectionMatrixInverse);
     u.uHazeCamera.value.copy(this.cam.position);
     u.uRes.value.set(THUMB, THUMB); u.uBgAlpha.value = 0;
+    u.uTiltBlur.value = 0; u.uVignette.value = 0; u.uVignetteDesat.value = 0; // the lens is the island view's, not the thumbnails'
     // outlines are measured in depth units: keep the same thickness as on the island
     u.uEdge.value = look.edgeThreshold / 300;
     const r = this.renderer;

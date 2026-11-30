@@ -618,7 +618,7 @@ export class Features {
   /** Add the bridge lanterns to the night light pools after `start` lamps already set; returns the new count. */
   lights(out: THREE.Vector4[], start: number, kinds?: number[]) {
     let n = start;
-    for (const p of this.lamps) { if (n >= out.length) break; if (kinds) kinds[n] = 1; out[n++].set(p.x, p.y, p.z, 2.1); }
+    for (const p of this.lamps) { if (n >= out.length) break; if (kinds) kinds[n] = 1; out[n++].set(p.x, p.y, p.z, 3.4); }
     return n;
   }
 
