@@ -5,7 +5,7 @@ import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 const LAND_USE: Record<string, string> = {
   dirtPath: 'Drag to lay a path', stonePath: 'Drag to lay a stone path', gravel: 'Drag to rake gravel',
   bridge: 'Drag between banks to build', stoneBridge: 'Drag between gentle banks', fence: 'Drag to run a fence',
-  water: 'Drag to paint water', paddy: 'Drag to lay rice terraces', raise: 'Drag to raise the ground',
+  water: 'Drag to paint water', paddy: 'Drag to lay rice terraces', aze: 'Drag along the grid to divide a field', canal: 'Drag to dig a canal', stoneCanal: 'Drag to dig a stone canal', raise: 'Drag to raise the ground',
   lower: 'Drag to dig the ground down', flatten: 'Drag to level the ground', removeLand: 'Drag to cut the island away',
   restoreLand: 'Drag to bring land back',
 };

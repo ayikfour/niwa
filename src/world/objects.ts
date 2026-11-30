@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
+import { WHEEL_OFF, WHEEL_REACH } from '../objects/fieldModels';
 import { makeRng, U } from '../render/shared';
 import type { Season } from './seasons';
 import type { Fx } from './fx';
@@ -77,11 +78,12 @@ function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, numb
     case 'teaStall': return [[1.4, 1.05, 0.28]];
     case 'fieldShelter': return [[1.35, 1.05, 0.27]];
     case 'riceRack': return [[1.5, 0.55, 0.2]];
-    case 'waterwheelShed': return [[1.5, 1.1, 0.28]];
     case 'pondLanding': return [[1.1, 1.15, 0.23]];
     case 'lantern': return [[0.28, 0.28, 0.35]];
     case 'tsukubai': return [[0.45, 0.45, 0.24]];
     case 'shishiOdoshi': return [[0.5, 0.5, 0.22]];
+    case 'scarecrow': return [[0.3, 0.3, 0.2]];
+    case 'irrigationWheel': return [[0.3, 0.5, 0.2]];
     default: return [];
   }
 }
@@ -414,11 +416,14 @@ export class Objects {
         const front = Objects.frontWaterTiles(item, x, z, rot, size);
         if (def.shore === 'landing' && !front.every(([tx, tz]) => W.isWater(tx, tz))) return no;
         if (def.shore === 'wheel') {
-          // Local +X is the wheel side. After turning, it is (fz, -fx).
-          const fx = rot % 4 === 1 ? 1 : rot % 4 === 3 ? -1 : 0;
-          const fz = rot % 4 === 0 ? 1 : rot % 4 === 2 ? -1 : 0;
-          const wheelTile = front.reduce((best, tile) => tile[0] * fz - tile[1] * fx > best[0] * fz - best[1] * fx ? tile : best);
-          if (!W.isWater(wheelTile[0], wheelTile[1])) return no;
+          // the wheel stands in the water just off the bank, its rim reaching along the bank either way: water under
+          // all of it, its surface not far below the bank (or the wheel can't lift it up to the trough)
+          const a = rot * Math.PI / 2, ox = Math.sin(a) * WHEEL_OFF, oz = Math.cos(a) * WHEEL_OFF, wy = W.waterAt(x + ox, z + oz);
+          if (!Number.isFinite(wy) || Math.abs(wy - W.topY(t0x, t0z)) > 0.45) return no;
+          for (const k of [-WHEEL_REACH, 0, WHEEL_REACH]) {
+            const px = x + ox + Math.cos(a) * k, pz = z + oz - Math.sin(a) * k, [qx, qz] = W.tileAt(px, pz);
+            if (!W.isWater(qx, qz) || !Number.isFinite(W.waterAt(px, pz))) return no;
+          }
         }
       }
       // buildings need (nearly) flat ground: the Flatten brush makes room for them on a hill (a house: no more than
@@ -504,6 +509,13 @@ export class Objects {
     } else y = this.world.groundAt(rec.x, rec.z);
     root.position.set(rec.x, y, rec.z);
     root.rotation.y = def.rotates ? rec.rot * Math.PI / 2 : 0;
+    // a waterwheel fits its frame to the water ahead of it, and turns the way the current runs there
+    const fit = root.userData.fitWater as ((dy: number, dir: number, speed: number) => void) | undefined;
+    if (fit) {
+      const a = rec.rot * Math.PI / 2, px = rec.x + Math.sin(a) * WHEEL_OFF, pz = rec.z + Math.cos(a) * WHEEL_OFF;
+      const wy = this.world.waterAt(px, pz), [vx, vz] = this.world.flowAt(px, pz), along = vx * Math.cos(a) - vz * Math.sin(a);
+      fit(Number.isFinite(wy) ? wy - y : -0.15, along < -0.02 ? -1 : 1, Math.abs(along));
+    }
   }
 
   add(rec: Rec) {

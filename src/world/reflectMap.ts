@@ -133,17 +133,23 @@ export class ReflectMap {
         else if (this.top[i] === -Infinity) this.kind[i] = t.kind;
       }
     }
-    // only water looks into the map, and its rays reach about three tiles: fill just that much around the water
+    // only water looks into the map (ponds and rivers, and the water standing in rice fields), and its rays reach
+    // about three tiles: fill just that much around it
     d.fill(0);
-    const box = W.waterBox, M = REACH;
-    if (!box || box[2] < box[0]) { this.texture.needsUpdate = true; return; }
+    const wb = W.waterBox, M = REACH, box = wb && wb[2] >= wb[0] ? [...wb] : [GN, GN, -1, -1];
+    for (let t = 0; t < N * N; t++) if (W.isPaddy(t % N, (t / N) | 0)) {
+      const x = t % N, z = (t / N) | 0;
+      box[0] = Math.min(box[0], x * K2); box[1] = Math.min(box[1], z * K2); box[2] = Math.max(box[2], (x + 1) * K2); box[3] = Math.max(box[3], (z + 1) * K2);
+    }
+    if (box[2] < box[0]) { this.texture.needsUpdate = true; return; }
     const x0 = Math.max(0, box[0] - M), z0 = Math.max(0, box[1] - M), x1 = Math.min(GN - 1, box[2] + M), z1 = Math.min(GN - 1, box[3] + M);
     for (let gz = z0; gz <= z1; gz++) for (let gx = x0; gx <= x1; gx++) {
       const i = gz * GN + gx, tx = Math.min(Math.floor(gx / K2), N - 1), tz = Math.min(Math.floor(gz / K2), N - 1);
       // off the island the view falls into the void: nothing to mirror
       const land = W.hasLand(tx, tz) || W.wmask[i] > 0, has = this.top[i] > -Infinity;
-      // dry ground stands a little taller in the mirror: the grass, reeds and shrubs along a bank reflect too
-      d[i * 4] = land ? enc(W.G[i] + (W.wmask[i] < 0.5 ? BANK_GROWTH : 0)) : 0;
+      // dry ground stands a little taller in the mirror: the grass, reeds and shrubs along a bank reflect too (not a
+      // rice field's: it is water, at its own level)
+      d[i * 4] = land ? enc(W.G[i] + (W.wmask[i] < 0.5 && !W.isPaddy(tx, tz) ? BANK_GROWTH : 0)) : 0;
       d[i * 4 + 1] = has ? enc(this.top[i]) : 0;
       d[i * 4 + 2] = this.kind[i] * 36;
       d[i * 4 + 3] = has ? enc(this.bot[i]) : 0;

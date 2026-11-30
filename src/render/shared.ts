@@ -144,7 +144,8 @@ const TOON_BODY = `
 #ifdef PATH_CODES
   // dirt sits below the turf: within a pixel or two of the edge toward the sun, the bank shades it; at the far
   // edge the bank's face catches the light (the map is flipped: +z on the island runs down the image)
-  if (mod(pathCode, 2.0) > 0.5) {
+  // (canal water, coded 32 and up, carries its flow in the low bits instead)
+  if (pathCode < 32.0 && mod(pathCode, 2.0) > 0.5) {
     vec2 sd = vec2(uFormDir.x, -uFormDir.y), t1 = floor(sd + 0.5) / PATH_CODES, t2 = floor(sd * 2.0 + 0.5) / PATH_CODES;
     // (into the toon bands outright, as a hand-drawn bevel: the pixel against the bank in shadow, the next in half shade)
     if (texture2D(map, vMapUv + t1).a < 0.5) L = min(L, uT1 - 0.03);
@@ -161,7 +162,7 @@ const TOON_BODY = `
     if (uSnowGround > 0.5 && uSnowMapOn > 0.5) cov = texture2D(uSnowMap, (vWPos.xz + 16.0) / 32.0).r; // the 32×32 island
     cov *= uSnow * mix(0.8, 1.0, smoothstep(uSnowUp, 1.0, up)); // slopes hold a little less
 #ifdef PATH_CODES
-    if (mod(floor(pathCode / 4.0), 2.0) > 0.5) cov *= 0.4; // trodden down the middle
+    if (pathCode < 32.0 && mod(floor(pathCode / 4.0), 2.0) > 0.5) cov *= 0.4; // trodden down the middle
 #endif
     float n = vnoise(vWPos.xz * 1.7 + 11.0) * 0.55 + vnoise(vWPos.xz * 5.0) * 0.3 + vnoise(vWPos.xz * uPPU) * 0.15;
     float lim = cov * 1.2 - 0.1;
@@ -176,7 +177,7 @@ const TOON_BODY = `
   if (uWet > 0.0 && !snowed && uSnowable > 0.5) c *= 1.0 - 0.17 * uWet * step(0.3, vWNrm.y); // rain-darkened ground and roofs
 #ifdef PATH_CODES
   // dirt soaks darker still, and in steady rain its low spots fill with water (grey with the sky, a lit pixel or two)
-  if (uWet > 0.0 && !snowed && mod(pathCode, 2.0) > 0.5) {
+  if (uWet > 0.0 && !snowed && pathCode < 32.0 && mod(pathCode, 2.0) > 0.5) {
     c *= 1.0 - 0.12 * uWet;
     if (mod(floor(pathCode / 2.0), 2.0) > 0.5 && uWet > 0.3) {
       c = mix(c, vec3(0.13, 0.18, 0.22), smoothstep(0.3, 0.7, uWet));
@@ -235,6 +236,79 @@ const bbBody = (type: string) => `
   ${type === 'upright' ? 'camR = normalize(vec3(camR.x, 0.0, camR.z)); camU = vec3(0.0, 1.0, 0.0);' : ''}
   vec3 transformed = position + camR * aCorner.x + camU * aCorner.y;
   transformed.xz += vec2(sin(uTime * 1.7 + position.x * 0.9 + position.z * 0.7), cos(uTime * 1.3 + position.z)) * 0.045 * aSway * uSway * uGrassSway;`;
+
+/**
+ * Inami: gusts rolling across a field of rice as broad bands, bending the blades over and turning up their paler
+ * undersides as they pass (aWave: how much a sprite takes part).
+ */
+const WAVE_HEAD = 'attribute float aWave;\nvarying float vWave;\n';
+const WAVE_BODY = `
+  {
+    vec2 wd = vec2(0.86, 0.51);
+    float across = dot(position.xz, vec2(-wd.y, wd.x));
+    float ph = dot(position.xz, wd) * 0.7 - uTime * 1.1 + 1.3 * sin(across * 0.23 + uTime * 0.13);
+    float g = pow(0.5 + 0.5 * sin(ph), 6.0) * aWave * min(1.0, uGrassSway);
+    float top = aCorner.y > 0.0 ? 1.0 : 0.0;
+    transformed.xz += wd * g * top * 0.06 * (0.5 + uSway);
+    vWave = g * (0.5 + 0.5 * top);
+  }`;
+
+/**
+ * Paddy and canal water (path pixels coded 16, see PATH_WATER; a canal's also 32 and its flow, see PATH_FLOW): shallow,
+ * it mirrors the sky and what stands around it, traced over the island's height map as the ponds do (a little short
+ * of their reach), with slow wave lines drifting across (streaks sliding downstream on a canal), rain rings, and a
+ * skin of ice in winter.
+ */
+const PADDY_WATER_HEAD = `uniform sampler2D uHeightMap; uniform vec2 uMapXf; uniform vec2 uViewDir; uniform float uViewTan; uniform float uReflect;
+uniform vec3 uSkyRefl; uniform vec3 uReflGround; uniform vec3 uReflKinds[8]; uniform float uRain; uniform float uIce; uniform vec3 uWaterShallow;
+`;
+const PADDY_WATER_BODY = `
+  if (mod(floor(pathCode / 16.0), 2.0) > 0.5) {
+    vec2 ap = (floor(vWPos.xz * uPPU) + 0.5) / uPPU;
+    vec3 wc = diffuseColor.rgb, lite = mix(wc, uWaterShallow * 1.2 + 0.04, 0.5);
+    if (uReflect > 0.0) {
+      float wob = (vnoise(ap * 2.4 + vec2(uTime * 0.37, -uTime * 0.29)) - 0.5) * 0.04;
+      vec2 o = vWPos.xz + vec2(-uViewDir.y, uViewDir.x) * wob, hit = o;
+      float kind = -1.0, was = vWPos.y;
+      for (int i = 2; i <= 22; i++) {
+        float st = float(i) * (0.06 + 0.0025 * float(i));
+        hit = o + uViewDir * st;
+        vec4 hm = texture2D(uHeightMap, hit * uMapXf.x + uMapXf.y);
+        float rise = vWPos.y + st * uViewTan;
+        if (hm.g > 0.0 && hm.g * 10.0 - 2.0 > was && hm.a * 10.0 - 2.0 < rise) { kind = floor(hm.b * 255.0 / 36.0 + 0.5); break; }
+        was = rise;
+        // (the ground's heights are stored in 4 cm steps: the field's own ground never counts as standing above it)
+        if (hm.r * 10.0 - 2.0 > rise + 0.06) { kind = 8.0; break; }
+      }
+      if (kind >= 0.0) {
+        vec3 rc = kind > 7.5 ? uReflGround : uReflKinds[int(kind)];
+        if (kind < 3.5) rc *= vnoise(hit * 7.0) > 0.58 ? 1.25 : 0.9; // leaf clumps
+        wc = mix(wc, rc, 0.62 * uReflect);
+      } else wc = mix(wc, uSkyRefl, 0.14 * uReflect);
+    }
+    if (pathCode >= 32.0) {
+      // a canal: light streaks sliding downstream (its way in eighths of a turn, from +x toward +z), stilled by ice
+      float an = mod(pathCode, 8.0) * 0.7853982;
+      vec2 fd = vec2(cos(an), sin(an)), fs = vec2(-fd.y, fd.x);
+      float st = vnoise(vec2(dot(ap, fd) * 5.0 - uTime * 1.6, dot(ap, fs) * 16.0));
+      if (st > 0.7 && hash2(floor(ap * uPPU / 2.0) + 7.0) > 0.2) wc = mix(wc, lite, 0.5 * (1.0 - uIce));
+    } else {
+      // slow wave lines drifting across, broken into dashes
+      float n = vnoise(ap * 0.8 + vec2(uTime * 0.035, uTime * 0.02));
+      if (fract(n * 5.0 + uTime * 0.06) < 0.05 && hash2(floor(ap * uPPU / 3.0)) > 0.3) wc = mix(wc, lite, 0.6);
+    }
+    // rain: little rings spreading where drops land
+    if (uRain > 0.02) {
+      vec2 cc = floor(ap * 4.0);
+      float h0 = hash2(cc + 31.0), per = 0.7 + h0 * 0.6, rn = floor(uTime / per + h0 * 7.0), ph = fract(uTime / per + h0 * 7.0);
+      vec2 ctr = (cc + 0.3 + 0.4 * vec2(hash2(cc + rn * 1.7), hash2(cc + rn * 2.3 + 5.0))) / 4.0;
+      float R = 0.015 + ph * 0.06;
+      if (hash2(cc + rn * 0.91) < uRain * 0.7 && ph < 0.75 && abs(length(ap - ctr) - R) < 0.6 / uPPU) wc = mix(wc, lite, 0.7);
+    }
+    // a thin skin of ice in the cold, pale and scratched
+    if (uIce > 0.0) wc = mix(wc, vec3(0.74, 0.82, 0.86) * (hash2(floor(ap * uPPU / 2.0)) > 0.9 ? 1.08 : 1.0), 0.55 * uIce);
+    diffuseColor.rgb = wc;
+  }`;
 
 // water: colour bands by distance to the shore, ripples drifting with the flow, shore foam, sparkles (from the lab)
 const WATER_VHEAD = 'attribute float aShore;\nattribute float aDepth;\nattribute vec2 aFlow;\nattribute float aSteep;\nattribute float aFoot;\nvarying float vShore;\nvarying float vDepth;\nvarying vec2 vFlow;\nvarying float vSteep;\nvarying float vFoot;\n';
@@ -503,6 +577,8 @@ export interface ToonOpts {
   settle?: Settle;
   /** Sway in the wind like a tree crown (clumps always do): branches that carry a crown. */
   sway?: boolean;
+  /** Billboards: gusts roll across them as bands (inami, over rice), by their aWave attribute. */
+  wave?: boolean;
   /**
    * How much of the shadow tint's hue this surface takes (1 = all of it; lower keeps warm colours warm in
    * shade, e.g. bark, which otherwise turns grey under the cool blue shadow).
@@ -530,7 +606,7 @@ export interface ToonOpts {
   pathFallback?: string;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0, pathCodes = 0, pathFallback, settle = false }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, wave = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0, pathCodes = 0, pathFallback, settle = false }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   if (pathCodes) m.defines = { PATH_CODES: pathCodes.toFixed(1) };
   m.onBeforeCompile = (s) => {
@@ -549,7 +625,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.uniforms.uSnowCover = { value: ground ? 0.9 : clumps ? (accent ? 0.78 : 0.6) : 0.55 };
     s.uniforms.uSnowUp = { value: clumps ? (accent ? 0.7 : 0.86) : 0.45 }; // pines (no accent): just the tier tops
     let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
-    if (billboard) vs = vs.replace('#include <begin_vertex>', bbBody(billboard));
+    if (billboard) vs = (wave ? WAVE_HEAD : '') + vs.replace('#include <begin_vertex>', bbBody(billboard) + (wave ? WAVE_BODY : ''));
     if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vDepth = aDepth; vFlow = aFlow; vSteep = aSteep; vFoot = aFoot;');
     if (clumps || sway) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
@@ -564,7 +640,9 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (pathCodes) fs = fs.replace('#include <map_fragment>', '#include <map_fragment>\n  pathCode = sampledDiffuseColor.a < 0.5 ? 0.0 : floor((1.0 - sampledDiffuseColor.a) * 255.0 + 0.5);' +
       (pathFallback ? '\n  if (sampledDiffuseColor.a < 0.5) diffuseColor = vec4(uPathFallback, 1.0);' : ''));
     if (pathFallback) { s.uniforms.uPathFallback = { value: new THREE.Color(pathFallback) }; fs = 'uniform vec3 uPathFallback;\n' + fs; }
+    if (pathCodes) fs = PADDY_WATER_HEAD + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + PADDY_WATER_BODY);
     if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
+    if (billboard && wave) fs = 'varying float vWave;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= 1.0 + 0.3 * vWave;');
     if (rock) fs = 'uniform sampler2D uRockMap;\nvarying float vLip;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + ROCK_BODY);
     if (clumps) fs = 'uniform vec3 uAccent; uniform float uAccentShare; uniform float uAccentOn;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + CLUMP_BODY);
     if (gridTiles) {
@@ -635,6 +713,6 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     }
     s.fragmentShader = fs;
   };
-  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${sway}-${!!rock}-${!!gridTiles}-${strata}-${pathCodes}-${!!pathFallback}-${settle}`;
+  m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${sway}-${wave}-${!!rock}-${!!gridTiles}-${strata}-${pathCodes}-${!!pathFallback}-${settle}`;
   return m;
 }

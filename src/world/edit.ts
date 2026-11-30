@@ -2,7 +2,7 @@ import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
 import { BridgeKind, bridgeKind, DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import { bridgeSupportProblem, nearPath, needsBridgeSupportValidation } from './bridgeSupportRules';
-import { DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
+import { CANAL, CANAL_STONE, DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
 
 /** Plants that may share a tile with a fence (small enough to grow between the rails). */
 export const UNDER_FENCE: ItemId[] = ['flowers', 'tallGrass'];
@@ -329,6 +329,7 @@ export class Editor {
     if (W.isPainted(x, z)) { if (hint >= 0) W.hint[i] = hint; return null; }
     this.clearSpansLandingAt(x, z);
     W.surf[i] = Surface.Water; W.hint[i] = hint; W.fence[i] = 0;
+    this.clearCanal(x, z);
     return this.sweep(x, z);
   }
 
@@ -359,6 +360,7 @@ export class Editor {
     const W = this.world;
     if (!W.hasLand(x, z) || W.isWater(x, z) || this.building(x, z) || W.bridge[W.idx(x, z)] || W.isGravel(x, z)) return null;
     W.surf[W.idx(x, z)] = Surface.Gravel;
+    this.clearCanal(x, z);
     return this.sweep(x, z, IN_GRAVEL);
   }
 
@@ -367,7 +369,66 @@ export class Editor {
     const W = this.world;
     if (!W.hasLand(x, z) || W.isWater(x, z) || this.building(x, z) || W.bridge[W.idx(x, z)] || W.isPaddy(x, z)) return null;
     W.surf[W.idx(x, z)] = Surface.Paddy; W.fence[W.idx(x, z)] = 0;
+    this.clearCanal(x, z);
+    // a fresh field: no bund left on its edges from a field that stood here before
+    for (const [dx, dz] of DIRS) { const e = W.bundEdge(x, z, x + dx, z + dz); if (e) W.bund[e[0]] &= ~e[1]; }
     return this.sweep(x, z);
+  }
+
+  // ---------- irrigation canals ----------
+  /**
+   * Run a canal onto a dry tile (earth-banked, or stone-lined), joined to the tile the stroke came from when that's
+   * a canal beside it. It may cross a path (a plank bridge carries the path over), not water, a field, gravel, a
+   * bridge or a building. Returns the plants it cleared, or null if nothing changed.
+   */
+  canal(x: number, z: number, stone: boolean, from?: readonly [number, number]): Rec[] | null {
+    const W = this.world;
+    if (!W.hasLand(x, z) || W.isWater(x, z) || W.isPainted(x, z) || W.isPaddy(x, z) || W.isGravel(x, z) || W.bridge[W.idx(x, z)] || this.building(x, z)) return null;
+    const i = W.idx(x, z), was = W.canal[i];
+    W.canal[i] = (was & ~CANAL_STONE) | CANAL | (stone ? CANAL_STONE : 0);
+    const e = from && W.isCanal(from[0], from[1]) ? W.canalEdge(x, z, from[0], from[1]) : null;
+    let joined = false;
+    if (e && !(W.canal[e[0]] & e[1])) { W.canal[e[0]] |= e[1]; joined = true; }
+    if (W.canal[i] === was && !joined) return null;
+    return was & CANAL ? [] : this.sweep(x, z, W.fence[i] ? UNDER_FENCE : []);
+  }
+  /** Take the canal off a tile, and its joins to the tiles beside. */
+  clearCanal(x: number, z: number) {
+    const W = this.world;
+    if (!W.inBounds(x, z) || !W.canal[W.idx(x, z)]) return false;
+    for (const [dx, dz] of DIRS) { const e = W.canalEdge(x, z, x + dx, z + dz); if (e) W.canal[e[0]] &= ~e[1]; }
+    W.canal[W.idx(x, z)] = 0;
+    return true;
+  }
+
+  // ---------- rice bunds ----------
+  /**
+   * The two tiles either side of a grid line between two neighbouring grid corners (corner (i, j) is the corner of
+   * tile (i, j) toward -x and -z), or null when the corners aren't neighbours.
+   */
+  static bundSides(a: readonly [number, number], b: readonly [number, number]): [[number, number], [number, number]] | null {
+    const dx = b[0] - a[0], dz = b[1] - a[1], i = Math.min(a[0], b[0]), j = Math.min(a[1], b[1]);
+    if (Math.abs(dx) + Math.abs(dz) !== 1) return null;
+    return dx ? [[i, j - 1], [i, j]] : [[i - 1, j], [i, j]];
+  }
+  /** Can a bund stand on this grid line: between two paddy tiles of one field, on one level? */
+  canBund(a: readonly [number, number], b: readonly [number, number]) {
+    const W = this.world, s = Editor.bundSides(a, b);
+    return !!s && s.every(([x, z]) => W.inBounds(x, z) && W.isPaddy(x, z)) && W.level(...s[0]) === W.level(...s[1]);
+  }
+  /** Is there a bund on this grid line? */
+  hasBund(a: readonly [number, number], b: readonly [number, number]) {
+    const s = Editor.bundSides(a, b);
+    return !!s && this.world.bundBetween(s[0][0], s[0][1], s[1][0], s[1][1]);
+  }
+  /** Raise (or take away) a bund on the grid line between two neighbouring corners. True if it changed. */
+  bund(a: readonly [number, number], b: readonly [number, number], on: boolean) {
+    const W = this.world, s = Editor.bundSides(a, b);
+    if (!s || (on && !this.canBund(a, b)) || this.hasBund(a, b) === on) return false;
+    const e = W.bundEdge(s[0][0], s[0][1], s[1][0], s[1][1]);
+    if (!e) return false;
+    if (on) W.bund[e[0]] |= e[1]; else W.bund[e[0]] &= ~e[1];
+    return true;
   }
 
   // ---------- fences ----------
@@ -418,6 +479,7 @@ export class Editor {
     const removed = this.sweep(x, z), i = W.idx(x, z);
     this.clearSpansLandingAt(x, z);
     W.land[i] = 0; W.surf[i] = Surface.Grass; W.fence[i] = 0; W.hint[i] = -1;
+    this.clearCanal(x, z);
     return removed;
   }
 
@@ -463,10 +525,21 @@ export class Editor {
     if (!W.inBounds(x, z)) return null;
     const i = W.idx(x, z);
     if (W.fence[i]) { if (!onlyPeek) W.fence[i] = 0; return 'fence'; }
+    // a bund in a rice field, near the cursor: it goes before the field itself
+    if (W.isPaddy(x, z)) {
+      const fx = wx + HALF - x, fz = wz + HALF - z;
+      const near = ([[1 - fx, x + 1, z], [fx, x - 1, z], [1 - fz, x, z + 1], [fz, x, z - 1]] as const).filter(([d, nx, nz]) => d < 0.25 && W.bundBetween(x, z, nx, nz)).sort((p, q) => p[0] - q[0])[0];
+      if (near) {
+        if (!onlyPeek) { const e = W.bundEdge(x, z, near[1], near[2])!; W.bund[e[0]] &= ~e[1]; }
+        return 'bund';
+      }
+    }
     if (W.bridge[i] && !preferGround) {
       if (!onlyPeek && !this.eraseBridge(x, z)) return null;
       return 'bridge';
     }
+    // a canal goes before the path it crosses
+    if (W.isCanal(x, z)) { if (!onlyPeek) this.clearCanal(x, z); return 'canal'; }
     if (W.isPath(x, z)) return onlyPeek || this.erasePath(x, z) ? 'path' : null;
     const surface = W.isGravel(x, z) ? 'gravel' : W.isPaddy(x, z) ? 'paddy' : W.isPainted(x, z) ? 'water' : null;
     if (surface) return onlyPeek || this.eraseSurface(x, z) ? surface : null;

@@ -1,21 +1,23 @@
 import type { TileRect } from './regions';
 import * as THREE from 'three';
-import { hash3, makeRng, SPRITE, SPRITE_COUNT, toonMat } from '../render/shared';
+import { hash3, makeRng, PPU, SPRITE, SPRITE_COUNT, toonMat } from '../render/shared';
 import { TUNE } from '../tune';
 import { atlas, CELLS } from '../render/textures';
 import { LANDING, LANDING_APRON, bankMouths, landingApronWidth, landingCoords } from './bridges';
 import { ecologyVariety, type Conditions, type Ecology } from './ecology';
 import { rimBlocks } from './rimRocks';
 import { DIRS, HALF, N, Surface, vnoise, World } from './world';
+import { BUND, fieldShape, harvested, hillOrigin, hillPitch, hillStands, paddyPlan, paddySheen, type PaddyPhase, type PaddyPlan } from './paddy';
+import { tileRegions } from './regions';
 
 /** How a sprite takes its colour: grass tinted by the ground (plain, lush, dry or mossy), reeds, or its own colours. */
-type Mode = 'blade' | 'lush' | 'dry' | 'moss' | 'reed' | 'own' | 'vine';
+type Mode = 'blade' | 'lush' | 'dry' | 'moss' | 'reed' | 'own' | 'vine' | 'rice';
 /** `y` pins a tuft to a height off the ground (the top of a rim rock); otherwise it stands on the ground. */
 /**
  * `hang` draws the sprite downward from its anchor (a vine over a rock's edge), swaying at its tip; a long vine
  * is a stack of them, each swaying `swayTop` at its upper end so the strand bends as one.
  */
-interface Tuft { x: number; z: number; y?: number; hang?: boolean; swayTop?: number; tall: boolean; v: number; sway: number; cell: [number, number, number, number]; reed?: boolean; mode?: Mode }
+interface Tuft { x: number; z: number; y?: number; hang?: boolean; swayTop?: number; tall: boolean; v: number; sway: number; cell: [number, number, number, number]; reed?: boolean; mode?: Mode; wave?: number }
 export interface GrassParams { perTile: number; tallShare: number; bladeTone: number; }
 export const DEFAULT_GRASS: GrassParams = { perTile: 3, tallShare: 0.35, bladeTone: 0.88 };
 /** Winter reeds, dried out. */
@@ -24,6 +26,8 @@ const STRAW = new THREE.Color('#b59d68');
 const DRY = new THREE.Color('#c4b273'), MOSS = new THREE.Color('#58763f'), LEAF = new THREE.Color('#9cc256');
 /** Damp ground grows a deeper, cooler green. */
 const LUSH = new THREE.Color(0.84, 0.96, 0.86);
+/** Rice by season (only summer's green and autumn's gold stand tall enough to show). */
+const RICE: Record<PaddyPhase, THREE.Color> = { 0: new THREE.Color('#9cc85a'), 1: new THREE.Color('#6eb23c'), 2: new THREE.Color('#f2c860'), 3: new THREE.Color('#c8ae7c') };
 const MAX_PER_TILE = 40;
 const pickCell = <T>(cells: readonly T[], r: number) => cells[Math.min(cells.length - 1, Math.floor(r * cells.length))];
 /** Grass tufts along each tile edge where the ground drops to a lower level. */
@@ -39,7 +43,7 @@ export class Grass {
   /** Tufts in each mesh, in quad order for recolouring. */
   private quads: Tuft[][] = Array.from({ length: CHUNKS * CHUNKS }, () => []);
   private tuftCount = 0;
-  private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide, settle: true });
+  private readonly mat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide, settle: true, wave: true });
 
   params: GrassParams = { ...DEFAULT_GRASS };
   private snow = 0;
@@ -85,6 +89,7 @@ export class Grass {
 
   rebuildAreas(areas: readonly TileRect[]) {
     const touched = new Set<number>();
+    this.plan = undefined; // the rice fields as they are now
     for (const r of areas) for (let tz = Math.max(0, r[1]); tz <= Math.min(N - 1, r[3]); tz++) for (let tx = Math.max(0, r[0]); tx <= Math.min(N - 1, r[2]); tx++) {
       const i = tz * N + tx;
       this.tuftCount -= this.tiles[i].length;
@@ -107,7 +112,7 @@ export class Grass {
     // one upright quad per tuft (the billboard layout: anchor per corner, corner offset, uv, normal, colour, sway)
     const n = q.length;
     const pos = new Float32Array(n * 12), corner = new Float32Array(n * 8), uv = new Float32Array(n * 8), nor = new Float32Array(n * 12);
-    const sway = new Float32Array(n * 4), idx = new Uint32Array(n * 6);
+    const sway = new Float32Array(n * 4), wave = new Float32Array(n * 4), idx = new Uint32Array(n * 6);
     for (let k = 0; k < n; k++) {
       const t = q[k], y = t.y ?? this.world.groundAt(t.x, t.z) - 0.02, h = t.tall ? SPRITE * 2 : SPRITE, w = SPRITE / 2, [u0, v0, u1, v1] = t.cell;
       const xs = [-w, w, w, -w], ys = t.hang ? [-h, -h, 0, 0] : [0, 0, h, h], us = [u0, u1, u1, u0], vs = [v0, v0, v1, v1];
@@ -116,6 +121,7 @@ export class Grass {
         pos[v * 3] = t.x; pos[v * 3 + 1] = y; pos[v * 3 + 2] = t.z; nor[v * 3 + 1] = 1;
         corner[v * 2] = xs[c]; corner[v * 2 + 1] = ys[c]; uv[v * 2] = us[c]; uv[v * 2 + 1] = vs[c];
         sway[v] = t.hang ? (c < 2 ? t.sway : t.swayTop ?? 0) : c >= 2 ? t.sway : 0;
+        wave[v] = t.wave ?? 0;
       }
       idx.set([k * 4, k * 4 + 1, k * 4 + 2, k * 4, k * 4 + 2, k * 4 + 3], k * 6);
     }
@@ -126,6 +132,7 @@ export class Grass {
     g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 12), 3));
     g.setAttribute('aSway', new THREE.BufferAttribute(sway, 1));
+    g.setAttribute('aWave', new THREE.BufferAttribute(wave, 1));
     g.setIndex(new THREE.BufferAttribute(idx, 1));
     const mesh = new THREE.Mesh(g, this.mat);
     mesh.frustumCulled = false; mesh.receiveShadow = true;
@@ -140,6 +147,7 @@ export class Grass {
     // a path tile grows tufts too, on the grass either side of the band and along a dirt path's turf edge (not on
     // stairs, nor while its paint is still to come)
     const surf = W.surface(tx, tz), pathTile = surf === Surface.Dirt || surf === Surface.Stone;
+    if (W.hasLand(tx, tz) && surf === Surface.Paddy) return this.growRice(tx, tz);
     if (!W.hasLand(tx, tz) || (surf !== Surface.Grass && !pathTile) || this.blocked?.(tx, tz)) return out;
     if (pathTile && (this.pending?.(tx, tz) || DIRS.some(([dx, dz]) => W.ramp(tx, tz, tx + dx, tz + dz)))) return out;
     const mouths = bankMouths(W, tx, tz);
@@ -249,6 +257,70 @@ export class Grass {
     return out;
   }
 
+  /** The rice fields' season look (set by the game); changing it regrows them. */
+  private paddyPhase: PaddyPhase = 0;
+  setPaddyPhase(phase: PaddyPhase) {
+    if (phase === this.paddyPhase) return;
+    this.paddyPhase = phase;
+    const W = this.world, mask = new Uint8Array(N * N);
+    for (let t = 0; t < N * N; t++) if (W.isPaddy(t % N, (t / N) | 0)) mask[t] = 1;
+    this.rebuildAreas(tileRegions(mask));
+  }
+  /** The rice fields' layout, worked out once per regrowth. */
+  private plan?: PaddyPlan;
+
+  /**
+   * A paddy tile's rice: a hill on every point of the grid its paint shows, all one shape and height (knee-high, so
+   * the rows close over the water), in rows along its plot (green in summer, gold with bowed heads in autumn), where
+   * hillStands says (clear of the bunds and the open water inside them),
+   * lighter or darker under the field's sheen. Spring's seedlings and winter's stubble are too short to stand up:
+   * the paint shows them. Gusts roll across.
+   */
+  private growRice(tx: number, tz: number) {
+    const out: Tuft[] = [], phase = this.paddyPhase, W = this.world;
+    if (this.buried || this.blocked?.(tx, tz)) return out;
+    const plan = this.plan ??= paddyPlan(W), t = tz * N + tx;
+    this.growBunds(tx, tz, plan, out);
+    if (phase !== 1 && phase !== 2) return out;
+    if (harvested(plan, plan.plot[t], phase)) return out; // cut, the sheaves on the rack
+    const alongX = plan.alongX[t] === 1, origin = hillOrigin(plan, plan.plot[t], alongX, PPU);
+    const P = PPU, pitch = hillPitch(P), cell = phase === 1 ? CELLS.rice : CELLS.riceRipe;
+    // the tile's hills: rows and hills that can fall inside it (island art pixels)
+    const a0 = (alongX ? tz : tx) * P - origin.across, l0 = (alongX ? tx : tz) * P - origin.along;
+    for (let r = Math.floor(a0 / pitch.row) - 1; r * pitch.row < a0 + P; r++) for (let k = Math.floor(l0 / pitch.plant) - 1; k * pitch.plant < l0 + P; k++) {
+      const ha = origin.across + (r + 0.5) * pitch.row, hl = origin.along + (k + 0.5) * pitch.plant;
+      const px = alongX ? hl : ha, pz = alongX ? ha : hl, i = px - tx * P, j = pz - tz * P;
+      if (i < 0 || i >= P || j < 0 || j >= P || !hillStands(W, plan, plan.plot[t], px, pz, P)) continue;
+      out.push({ x: px / P - HALF, z: pz / P - HALF, tall: true, v: paddySheen(px, pz, P), sway: 0.4, wave: 1, mode: 'rice', cell });
+    }
+    return out;
+  }
+
+  /**
+   * What grows on a tile's bunds, along their crowns (clear of the notches and gates): a few tufts of grass (lush in
+   * spring and summer, dry in autumn and winter), white clover in spring, and in autumn red spider lilies (higanbana)
+   * in clumps here and there along them, as they line the bunds of real fields at the equinox.
+   */
+  private growBunds(tx: number, tz: number, plan: PaddyPlan, out: Tuft[]) {
+    const W = this.world, P = PPU, S = P / 16, phase = this.paddyPhase, t = tz * N + tx, shape = fieldShape(W, plan, tx, tz, P);
+    const BW = BUND.outer * S, gaps: [number, number, number][] = [];
+    for (let d = 0; d < 4; d++) for (const m of [plan.notch, plan.intake]) { const at = m.get(t * 4 + d); if (at !== undefined) gaps.push([d, DIRS[d][0], at * P]); }
+    for (let k = 0; k < 16; k++) {
+      const r = (salt: number) => hash3(tx, tz, k, salt);
+      const i = r(91) * P, j = r(92) * P, e = shape.depth(i, j);
+      if (e < 0.7 * S || e > BW - 1.1 * S || shape.bank(i, j)) continue;
+      if (gaps.some(([d, dx, at]) => shape.side(d, i, j) < BW + 1.5 * S && Math.abs((dx ? j : i) - at) < 3 * S)) continue;
+      const px = tx * P + i, pz = tz * P + j, x = px / P - HALF, z = pz / P - HALF, v = r(93), pick = r(94);
+      // the lilies come up in clumps: where the clump noise is high, most spots on the crown hold one
+      if (phase === 2 && vnoise(px / (9 * S), pz / (9 * S), 78) > 0.62) {
+        if (r(95) < 0.8) out.push({ x, z, tall: true, v, sway: 0.8, mode: 'own', cell: pickCell(CELLS.lilies, pick) });
+        continue;
+      }
+      if (phase === 0 && r(96) < 0.22) { out.push({ x, z, tall: false, v, sway: 0.6, mode: 'own', cell: pickCell(CELLS.clover, pick) }); continue; }
+      if (r(97) < 0.28) out.push({ x, z, tall: false, v, sway: 1, mode: phase >= 2 ? 'dry' : 'lush', cell: pickCell(CELLS.tufts, pick) });
+    }
+  }
+
   /** Plain grass leans lush where it's damp and dry where it's exposed. */
   private bladeMode(x: number, z: number, r: number): Mode {
     if (!this.ecology) return 'blade';
@@ -342,6 +414,7 @@ export class Grass {
         case 'moss': c.copy(g).lerp(MOSS, 0.5).multiplyScalar(tone * 0.92); break;
         // Vines are a fresher, lighter green than the turf, so they read against the grey rock below it.
         case 'vine': c.copy(g).lerp(LEAF, 0.45).multiplyScalar(tone * 1.08); break;
+        case 'rice': c.copy(RICE[this.paddyPhase]).multiplyScalar(0.92 + m.v * 0.14); break; // the field's sheen
         default: c.copy(m.reed ? reed : g).multiplyScalar(tone);
       }
       for (let v = k * 4; v < k * 4 + 4; v++) { a[v * 3] = c.r; a[v * 3 + 1] = c.g; a[v * 3 + 2] = c.b; }

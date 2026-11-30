@@ -48,7 +48,7 @@ interface Node { x: number; z: number; stone: number; level: number; tile: numbe
  * open chain). On a loop, q (index 2) runs on past the last node rather than jumping back to 0 (`period`: the
  * loop's node count).
  */
-function chaikin(pts: number[][], closed: boolean, passes: number, period: number) {
+export function chaikin(pts: number[][], closed: boolean, passes: number, period: number) {
   for (let k = 0; k < passes; k++) {
     const out: number[][] = [];
     const n = pts.length, legs = closed ? n : n - 1;

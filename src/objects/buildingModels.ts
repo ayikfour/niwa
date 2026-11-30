@@ -137,35 +137,6 @@ export function riceRack(_rng: Rng): Model {
   return finish(root);
 }
 
-/** A compact mill with a paddle wheel over the water in front of its bank-side footprint. */
-export function waterwheelShed(_rng: Rng): Model {
-  const root = new THREE.Group(), timber = wood(), dark = darkWood(), wall = texMat('planks', '#987b5a');
-  box(root, 2.27, 0.17, 1.38, -0.28, 0.09, -0.23, stone());
-  box(root, 2.12, 1.45, 1.15, -0.35, 0.88, -0.3, wall);
-  for (const x of [-1.4, 0.7]) for (const z of [-0.86, 0.26]) box(root, 0.12, 1.48, 0.12, x, 0.88, z, dark);
-  box(root, 0.77, 1.09, 0.07, -0.45, 0.65, 0.31, dark);
-  for (const y of [0.31, 0.75, 1.19]) box(root, 0.8, 0.06, 0.09, -0.45, y, 0.36, timber);
-  roof(root, 2.2, 1.34, 1.6, 0.53 * TUNE.buildings.roofPitch, 0.31, tile(), dark);
-  // The wheel faces the camera from the bank. The rim and paddles protrude into the adjacent water tile.
-  const wheel = new THREE.Group(); wheel.position.set(0.82, 0.73, 1.4); root.add(wheel);
-  const wheelWood = colMat('#a67e54');
-  for (const z of [-0.11, 0.11]) {
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.1, 5, 16), wheelWood);
-    rim.position.z = z; wheel.add(rim);
-  }
-  for (let i = 0; i < 12; i++) {
-    const a = i * Math.PI / 6;
-    const spoke = box(wheel, 0.09, 0.64, 0.26, Math.sin(a) * 0.34, Math.cos(a) * 0.34, 0, wheelWood);
-    spoke.rotation.z = -a;
-    const paddle = box(wheel, 0.36, 0.12, 0.35, Math.sin(a) * 0.72, Math.cos(a) * 0.72, 0, wheelWood);
-    paddle.rotation.z = -a;
-  }
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.38, 10), dark);
-  hub.rotation.x = Math.PI / 2; wheel.add(hub);
-  box(root, 0.16, 0.16, 0.95, 0.82, 0.73, 0.78, dark);
-  return finish(root);
-}
-
 /** A roofed landing whose deck and outer posts reach from a dry bank over the pond. */
 export function pondLanding(_rng: Rng): Model {
   const root = new THREE.Group(), timber = wood(), dark = darkWood();

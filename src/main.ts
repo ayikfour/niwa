@@ -12,6 +12,7 @@ import type { Look } from './render/look';
 import { ThumbClient } from './render/thumbClient';
 import { readSave, writeSave } from './world/save';
 import { ITEMS, type ItemId } from './objects/catalog';
+import { WHEEL_OFF } from './objects/fieldModels';
 import { History } from './tools/history';
 import { Tools } from './tools/tools';
 import { STROKE } from './tools/gridStroke';
@@ -43,6 +44,7 @@ import { createShell } from './ui/shell';
 import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
 import { DIRS, dirIndex, HALF, HN, K, N, Surface, World } from './world/world';
+import type { PaddyPhase } from './world/paddy';
 import { sideAxes } from './objects/house/site';
 
 // ---------- renderer ----------
@@ -176,10 +178,15 @@ terrain.ecology = ecology; grass.ecology = ecology;
 objects.environmentAt = (x, z) => ecology.sample(x, z);
 // paths lead up to the fronts of buildings, and look damp, dusty or mossy by the ground they cross
 features.thresholds = thresholds; features.ecology = ecology; features.renderer = renderer;
+// an irrigation waterwheel's trough pours out over the tile behind it (toward the wheel: its front's way, DIRS)
+features.canalFeeds = () => objects.records.filter((r) => r.item === 'irrigationWheel').map((r) => {
+  const [tx, tz] = world.tileAt(r.x, r.z), d = [2, 0, 3, 1][r.rot % 4], [dx, dz] = DIRS[d];
+  return world.inBounds(tx - dx, tz - dz) ? [{ t: (tz - dz) * N + tx - dx, d }] : [];
+}).flat();
 features.deferPaint = true; // local repaints go over the next frames (see features.update)
 // what a path steps around (how far it keeps off, in tiles: a trunk, a rock, a lantern or basin, a shrub), and
 // the grown trees' roots that run across it
-const SHY: Partial<Record<ItemId, number>> = { rock: 0.3, bush: 0.28, camellia: 0.28, hydrangea: 0.28, sasa: 0.28, lantern: 0.2, tsukubai: 0.34, shishiOdoshi: 0.34 };
+const SHY: Partial<Record<ItemId, number>> = { rock: 0.3, bush: 0.28, camellia: 0.28, hydrangea: 0.28, sasa: 0.28, lantern: 0.2, tsukubai: 0.34, shishiOdoshi: 0.34, scarecrow: 0.16 };
 const shyOf = (item: ItemId) => ITEMS[item].canopy ? 0.14 : SHY[item] ?? 0;
 const near = (x: number, z: number, tx: number, tz: number, reach: number) => Math.abs(x + HALF - tx - 0.5) < reach && Math.abs(z + HALF - tz - 0.5) < reach;
 features.around = {
@@ -256,8 +263,12 @@ function refreshWaterLife() {
   // (traced with arriving objects at rest: the water shows where they'll stand, not their first frame)
   fx.atRest(() => reflectMap.build(world, trees, solids, `${features.bridgeVersion}|${bridgeFx.version}|${fx.version}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';')));
   life.build(trees);
-  // wakes form around bridge posts and stepping stones standing in running water
-  life.setPosts([...features.wetPosts, ...records.filter((r) => r.item === 'steppingStone')]);
+  // wakes form around bridge posts, stepping stones and waterwheels' feet standing in running water
+  const wheels = records.filter((r) => r.item === 'irrigationWheel').flatMap((r) => {
+    const a = r.rot * Math.PI / 2, x = r.x + Math.sin(a) * WHEEL_OFF, z = r.z + Math.cos(a) * WHEEL_OFF;
+    return [-0.45, 0, 0.45].map((k) => ({ x: x + Math.cos(a) * k, z: z - Math.sin(a) * k }));
+  });
+  life.setPosts([...features.wetPosts, ...records.filter((r) => r.item === 'steppingStone'), ...wheels]);
   waterSaw = mirrorKey(); waterLifeDirty = false;
 }
 /** The placed objects as the water last saw them: placing, moving or removing one refreshes its reflections. */
@@ -267,7 +278,7 @@ function mirrorKey() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bund: world.bund.slice(), canal: world.canal.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 /** The next land refresh replays an undo or redo (its settling, falling land and dust are quieter). */
 let landQuiet = false;
@@ -293,6 +304,8 @@ function refreshLandNow(): boolean {
   let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
   let fenceChanged = false, bridgeChanged = false, pinned = false, onlyPinned = true;
   let stairsNear = false;
+  // where rice fields were laid, lifted or cleared: the plots around may split or join anew (see paddyPlan)
+  let paddies: Rect | null = null;
   const banks = new Uint8Array(N * N), outlines = new Uint8Array(N * N), repaint = new Uint8Array(N * N);
   const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone || v === Surface.Gravel || v === Surface.Paddy; // drawn in the path image
   // A tile turning between grass, dirt and stone on flat ground (no level change or bridge beside it) can't move
@@ -329,6 +342,7 @@ function refreshLandNow(): boolean {
       if (leveled || surfaced || landed) onlyPinned = false;
       if (surfaced || leveled) stairsNear ||= nearStairs(x, z);
       if (pathy(was.surf[t]) || pathy(now.surf[t])) paths = mark(paths, x, z);
+      if (was.surf[t] === Surface.Paddy || now.surf[t] === Surface.Paddy) paddies = mark(paddies, x, z);
       pinned ||= padChanged;
     }
     if (was.bridge[t] !== now.bridge[t] || was.bridgeKind[t] !== now.bridgeKind[t]) {
@@ -336,6 +350,12 @@ function refreshLandNow(): boolean {
       if (pathy(was.surf[t]) || pathy(now.surf[t])) markTiles(repaint, [x, z, x, z], 3);
     }
     if (was.fence[t] !== now.fence[t]) fenceChanged = true;
+    if (was.bund[t] !== now.bund[t]) paddies = mark(paddies, x, z); // a bund raised or taken away: the field's plots change
+    if (was.canal[t] !== now.canal[t]) {
+      // a canal dug or filled in: its paint and grass, and the field it ends at (whose gate comes or goes)
+      paths = mark(paths, x, z); paddies = mark(paddies, x, z);
+      surfOnly[t] = 1; anySurfOnly = true;
+    }
     if (was.fence[t] !== now.fence[t] || was.occ[t] !== now.occ[t]) deco = mark(deco, x, z); // grass only grows around these
   }
   for (let i = 0; i < HN * HN; i++) if (was.hill[i] !== now.hill[i]) { // hills (an undone sculpt stroke)
@@ -358,6 +378,25 @@ function refreshLandNow(): boolean {
   changedLandings(was.landings, now.landings);
   drawn = now;
   if (paths) markTiles(repaint, paths, 3);
+  // the rice in every field touched, all of it (a field's rows are laid out over its whole extent, and the notches
+  // to the fields above and below it hang on them too), and in the fields beside ground that moved (a field's edge
+  // follows the lip of a step beside it)
+  const fields = new Uint8Array(N * N);
+  if (paddies) markTiles(fields, paddies, 1);
+  if (land) markTiles(fields, land, 2);
+  if (paddies || land) {
+    const isField = (i: number) => world.surf[i] === Surface.Paddy && world.land[i] > 0;
+    const q: number[] = [];
+    for (let i = 0; i < fields.length; i++) { fields[i] = fields[i] && isField(i) ? 1 : 0; if (fields[i]) q.push(i); }
+    while (q.length) {
+      const i = q.pop()!, x = i % N, z = (i / N) | 0;
+      for (const [dx, dz] of DIRS) {
+        const u = (z + dz) * N + x + dx;
+        if (world.inBounds(x + dx, z + dz) && !fields[u] && isField(u)) { fields[u] = 1; q.push(u); }
+      }
+    }
+    for (let i = 0; i < fields.length; i++) repaint[i] ||= fields[i];
+  }
   const pathRepaints = () => tileRegions(repaint);
   const ground = banks.slice();
   // (around a flight of steps, as far as it may reach: its ground follows the tiles about its head and foot)
@@ -376,6 +415,7 @@ function refreshLandNow(): boolean {
       grass.rebuild(area); snowDirty = true;
     }
     if (anySurfOnly) surfaceChanged(surfOnly);
+    if (paddies) grass.rebuildAreas(tileRegions(fields)); // (bunds alone: the rice in the fields they divide)
     return bridgeChanged || !!deco;
   }
 
@@ -428,7 +468,7 @@ function refreshLandNow(): boolean {
 
   const grassTiles = updated.slice();
   for (const area of updatedAreas) markTiles(grassTiles, area, 1);
-  for (let i = 0; i < grassTiles.length; i++) grassTiles[i] ||= ecoTiles[i];
+  for (let i = 0; i < grassTiles.length; i++) grassTiles[i] ||= ecoTiles[i] || fields[i];
   if (deco) markTiles(grassTiles, deco, 1);
   if (anySurfOnly) surfaceChanged(surfOnly);
   if (stroking) {
@@ -589,7 +629,8 @@ function applySeason(S: Season) {
   terrain.recolor(S.ground); grass.recolor(S.ground, S.snow, S.flowers); objects.setSeason(S); tools.setSeason(S);
   U.uIce.value = S.ice; U.uSnow.value = S.snow;
   life.setSeason(S);
-  features.setPaddyPhase(Math.max(0, ['Spring', 'Summer', 'Autumn', 'Winter'].indexOf(S.label)) as 0 | 1 | 2 | 3); // the rice fields' look
+  const paddy = Math.max(0, ['Spring', 'Summer', 'Autumn', 'Winter'].indexOf(S.label)) as PaddyPhase; // the rice fields' look
+  features.setPaddyPhase(paddy); grass.setPaddyPhase(paddy);
   // what the water mirrors: the season's grass on the banks and its tree colours, all a little darker
   const rc = (hex: string, out: THREE.Vector3, k: number) => { const c = new THREE.Color(hex); out.set(c.r * k, c.g * k, c.b * k); };
   rc(S.ground, U.uReflGround.value, 0.62);
@@ -793,6 +834,7 @@ function frame(now: number) {
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt, rig.k);
   objects.update(U.uTime.value);
+  features.animate(U.uTime.value);
   // settling land carries what stands on it; once it's still, the reflections trace things where they rest
   const wasSettling = terrain.settling, settling = terrain.updateSettle(dt * TUNE.fx.slowMotion);
   U.uSettleOn.value = settling ? 1 : 0;
