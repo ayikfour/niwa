@@ -47,6 +47,9 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
   const probe = (x: number, z: number, direction: number, width: number, height: number, length = PIER_HALF * 2, bankFoot = false): Bearing => {
     let low = Infinity, high = -Infinity, wet = false, waterLevel = -Infinity;
     const [ax, az] = DIRS[direction], top = deckBottom(height, BridgeKind.Stone);
+    // A building beside the bearing only meets its buried footing skirt, so only the masonry body
+    // (inset from its outer face, which lies on the tile edge) has to stay off a building's tiles.
+    const body = (u: number, v: number) => Math.abs(u) < length / 2 + 1e-6 && Math.abs(v) < width / 2 - 0.02;
     const sample = (u: number, v: number): string | undefined => {
       const px = x + ax * u + az * v, pz = z + az * u + ax * v, [tx, tz] = W.tileAt(px, pz);
       if (!W.hasLand(tx, tz) || !W.onDrawnLand(px, pz)) return 'stone piers need solid ground or a riverbed; use wood across empty sky';
@@ -60,7 +63,7 @@ export function stoneBridgeLayout(W: World, profiles: ReadonlyMap<number, DeckPr
         const d = DIRS.findIndex(([dx, dz]) => dx === mouth.dx && dz === mouth.dz);
         return !!profile && Math.abs(top - deckBottom(profile.faces[d], BridgeKind.Stone)) < 0.03;
       });
-      if (W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz) || ((!bankFoot || lowerPath) && !buriedApproach && pathAt(px, pz, 0.08)))
+      if ((W.pinned[W.idx(tx, tz)] && body(u, v)) || W.hasFence(tx, tz) || ((!bankFoot || lowerPath) && !buriedApproach && pathAt(px, pz, 0.08)))
         return 'a required stone pier would block a path, fence or building';
       if (inWater && !bankFoot) {
         const surfaceAt = (x: number, z: number) => { const y = W.waterAt(x, z); return Number.isFinite(y) ? y : water; };

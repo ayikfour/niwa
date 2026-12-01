@@ -5,7 +5,7 @@ import { WHEEL_OFF, WHEEL_REACH } from '../objects/fieldModels';
 import { makeRng, U } from '../render/shared';
 import type { Season } from './seasons';
 import type { Fx } from './fx';
-import { HALF, N, Surface, World } from './world';
+import { DIRS, HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/grown';
 import { houseSiteKey, sideAxes, type Edge, type HouseSite, type SideSite } from '../objects/house/site';
@@ -13,7 +13,7 @@ import { bounds, grid, partition, sideCells } from '../objects/house/blocks';
 import { houseMassing } from '../objects/house/massing';
 import { STOREY_UP } from '../objects/house/town';
 import { TUNE } from '../tune';
-import { BridgeKind, bridgeKind } from './bridges';
+import { BridgeKind, bridgeKind, bridgeLanding } from './bridges';
 import { harvested, paddyPlan, type PaddyPlan } from './paddy';
 import type { Dir } from '../objects/house/plan';
 
@@ -504,6 +504,8 @@ export class Objects {
       const lv = W.level(t0x, t0z), spans = !!def.sized;
       for (const [tx, tz] of tiles) {
         if (W.bridge[W.idx(tx, tz)] && bridgeKind(W, tx, tz) === BridgeKind.Stone) return no;
+        // (a stone bridge's landing and buried seat reach into the bank tile at its end: a gate may stand over it, a building can't)
+        if (item !== 'torii' && DIRS.some(([dx, dz], d) => bridgeLanding(W, tx + dx, tz + dz, d ^ 1) && bridgeKind(W, tx + dx, tz + dz) === BridgeKind.Stone)) return no;
         if (!W.inBounds(tx, tz) || !W.hasLand(tx, tz) || (!spans && W.level(tx, tz) !== lv) || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
       if (def.shore) {
