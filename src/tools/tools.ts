@@ -202,6 +202,8 @@ export class Tools {
 
   /** Left-drag pans the camera only with the hand tool, and not while holding an object. */
   get panning() { return this.tool === null && !this.grab && !this.bridgeGrab; }
+  /** The button is held with a tool (a stroke of any kind: land, a brush of objects, erasing). */
+  get pressing() { return this.down; }
   /** A land stroke is being dragged. */
   get stroking() { return this.down && this.wstroke !== null; }
   /** The tile a land stroke is on now (null between strokes). */
