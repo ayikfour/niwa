@@ -99,9 +99,11 @@ function cart(g: THREE.Object3D, x: number, z: number, y0: number) {
   }
 }
 
-/** The open doorway stacked to the lintel with bales, their ends out (behind the lattice inner door). */
+/** Room left over the bales stacked in the doorway, where the lamplight inside shows at dusk. */
+const DOOR_HEAD = 0.28;
+/** The open doorway stacked nearly to the lintel with bales, their ends out (behind the lattice inner door). */
 function fullDoor(g: THREE.Object3D, p: KuraPlan) {
-  const { x, w, h } = p.door, r = 0.12, cols = Math.floor(w / (2 * r + 0.02)), rows = Math.floor(h / (2 * r + 0.01));
+  const { x, w, h } = p.door, r = 0.12, cols = Math.floor(w / (2 * r + 0.02)), rows = Math.floor((h - DOOR_HEAD) / (2 * r + 0.01));
   for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
     cyl(g, r, r, 0.02, x - w / 2 + (i + 0.5) * w / cols + (j % 2 ? 0.04 : -0.04), p.base + r + 0.01 + j * (2 * r + 0.01), 0.117, j % 3 === 1 ? STRAW_D : STRAW, 'z');
   }

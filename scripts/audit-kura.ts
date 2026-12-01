@@ -5,9 +5,10 @@
  * or in the skirt, a window whose hood runs into the band, two windows (with their open shutters) touching, a window
  * past the end of its wall, a window into the door's hood, a kura with no window on a long side, a door
  * whose hood runs into the band, a crest that doesn't fit its gable, a patch of bare mud over something else, or a
- * kura out of scale with the houses (see TOWN).
+ * kura out of scale with the houses (see TOWN), or a harvest lantern not hung under the door's hood, in the way of
+ * the door leaves swung open, or hung on a party wall.
  */
-import { BASE_OUT, DOOR_SURROUND, KURA_LENGTH, KURA_STOREYS, KURA_VERGE, overlaps, planKura, STEP_DEEP, STEP_RISE, stepsReach, wallLen, windowBox, doorBox, type KuraPlan } from '../src/objects/house/kura';
+import { BASE_OUT, DOOR_OPEN, DOOR_SURROUND, HOOD_SLOPE, HOOD_THICK, LEAF_T, LEAF_Z, KURA_LENGTH, KURA_STOREYS, KURA_VERGE, overlaps, planKura, STEP_DEEP, STEP_RISE, stepsReach, wallLen, windowBox, doorBox, type KuraPlan } from '../src/objects/house/kura';
 import type { Edge, HouseSite, SideSite } from '../src/objects/house/site';
 import type { Dir } from '../src/objects/house/plan';
 
@@ -110,6 +111,25 @@ function check(p: KuraPlan, site?: HouseSite): string[] {
     }
   }
   for (const f of p.flank) if (Math.abs(f.x - door.x) < door.hood.w / 2) bad.push('a flank in the door\'s way');
+  // the harvest lantern: under the hood's edge, within its width, clear of the door leaves lying open
+  if (p.lantern) {
+    const L = p.lantern, eave = door.hood.y - HOOD_SLOPE * door.hood.out - HOOD_THICK;
+    if (p.party[door.d]) bad.push('a lantern on a party wall');
+    if (L.y + L.h / 2 + L.cap + L.cord > eave + e) bad.push('a lantern hung above the hood\'s edge');
+    if (Math.abs(L.x - door.x) + L.r > door.hood.w / 2 + e) bad.push('a lantern out past the hood');
+    if (L.z - L.r < 0.11) bad.push('a lantern against the wall');
+    let near = Infinity;
+    for (const sx of [-1, 1]) {
+      // (a leaf reaches from its hinge at the opening's side toward the middle, turned out about the hinge)
+      const hx = door.x + sx * door.w / 2, lsx = -sx, lw = door.w / 2, th = -lsx * DOOR_OPEN;
+      for (let i = 0; i <= 12; i++) for (let j = 0; j <= 3; j++) {
+        const x = lsx * lw * i / 12, z = LEAF_T * j / 3;
+        const wx = hx + x * Math.cos(th) + z * Math.sin(th), wz = LEAF_Z - x * Math.sin(th) + z * Math.cos(th);
+        near = Math.min(near, Math.hypot(wx - L.x, wz - L.z));
+      }
+    }
+    if (near < L.r + 0.02 && L.y - L.h / 2 - L.cap < p.base + door.h) bad.push(`a lantern in the way of the open door (${near.toFixed(2)} from it)`);
+  } else if (!p.party[door.d]) bad.push('no lantern by the door');
   if (p.bales < 4 || p.bales > 36) bad.push(`${p.bales} bales`);
   if (p.nio > 3) bad.push(`${p.nio} straw stacks`);
   // windows: high, clear of the skirt, the band, the wall's ends, each other, the door; none in a party wall

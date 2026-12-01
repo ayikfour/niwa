@@ -2,13 +2,14 @@ import * as THREE from 'three';
 import { boxGeo, colMat, texMat } from '../../render/textures';
 import { makeRng, U } from '../../render/shared';
 import type { Season } from '../../world/seasons';
-import type { Model, Rng } from '../build';
+import { lanternPaper, type Model, type Rng } from '../build';
 import { mergeStatic } from '../mergeStatic';
 import { box } from './houseMesh';
+import { chochinRed } from './propsMesh';
 import type { Dir } from './plan';
 import { mainRoof, roofMats, shade, skirtRoof, type RoofMats } from './roof';
 import { buildSeasons } from './kuraSeasons';
-import { BASE_OUT, DOOR_SURROUND, GANGI_DEEP, GANGI_DOWN, GANGI_RISE, planKura, STEP_DEEP, wallLen, WIN_FRAME, winReach, type KuraPlan, type KuraWindow } from './kura';
+import { BASE_OUT, DOOR_OPEN, DOOR_SURROUND, GANGI_DEEP, GANGI_DOWN, GANGI_RISE, HOOD_SLOPE, HOOD_THICK, LEAF_T, LEAF_Z, planKura, STEP_DEEP, wallLen, WIN_FRAME, winReach, type KuraPlan, type KuraWindow } from './kura';
 import type { Block } from './blocks';
 import type { HouseSite } from './site';
 
@@ -20,14 +21,24 @@ import type { HouseSite } from './site';
  * Its door leaves and window shutters are hinged and move: open on a fine day, the dark doorway and its lattice
  * inner door (amido) showing behind the leaves swung back against the surround; shut at night, in rain, snow or a
  * gale, and all winter. Each kura opens at its own hour of the morning; now and then one stays shut all day.
+ *
+ * At harvest a kura in use works on into the dusk: a paper lantern hangs lit under its hood, the doorway glows warm
+ * behind the lattice and the bales, and its light falls on the steps; it shuts, and the lantern comes in, as night
+ * comes on.
  */
 
 const AMIDO = colMat('#6b5437');
-/** How far the door leaves swing open (rad), and how fast the kura opens or shuts (share of the way a second). */
-const DOOR_OPEN = 2.8, OPEN_RATE = 0.45;
+/** How fast the kura opens or shuts (share of the way a second). */
+const OPEN_RATE = 0.45;
+/**
+ * The night (U.uNight) a harvest kura works on to (plus up to `spread`, by its own hour), and from which its lantern
+ * is hung out; the doorway warms over `glow` (as the paper lamps light, main.ts).
+ */
+const LATE = { until: 0.62, spread: 0.1, lamp: 0.14, glow: [0.2, 0.75] as const };
+const LACQUER = colMat('#2c2624');
 /** A hinged leaf, in a side's frame: its hinge at (x, z), from y0 up h, reaching `w` along the wall (+x or −x by `sx`), `t` thick. */
 interface Leaf { d: Dir; x: number; z: number; y0: number; h: number; w: number; t: number; sx: 1 | -1; open: number; kind: 'door' | 'shutter' }
-const GAP = colMat('#2a2622'), BAR = colMat('#2b2725'), TIMBER = colMat('#3a2c24'), IRON = colMat('#3a3634'), MUD = colMat('#a68d6a');
+const GAP_TONE = new THREE.Color('#2a2622'), GAP = colMat('#2a2622'), BAR = colMat('#2b2725'), TIMBER = colMat('#3a2c24'), IRON = colMat('#3a3634'), MUD = colMat('#a68d6a');
 const STONE = texMat('stone', '#a29f94'), STONE_D = colMat('#8d8b80');
 
 interface KMats { plaster: THREE.Material; leaf: THREE.Material; edge: THREE.Material; skirt: THREE.Material; joint: THREE.Material; ink: THREE.Material; roof: RoofMats }
@@ -117,11 +128,11 @@ function door(side: THREE.Object3D, p: KuraPlan, m: KMats, leaves: Leaf[]) {
   for (const y of [0.3, 0.7]) box(g, w, 0.035, 0.02, 0, y0 + h * y, 0.122, AMIDO);
   box(g, w, 0.05, 0.03, 0, y0 + h - 0.025, 0.12, AMIDO);
   // the two thick leaves, hinged at the opening's sides (built with the moving parts)
-  for (const sx of [-1, 1] as const) leaves.push({ d: p.door.d, x: p.door.x + sx * w / 2, z: 0.13, y0, h, w: w / 2 - 0.005, t: 0.1, sx: (-sx) as 1 | -1, open: DOOR_OPEN, kind: 'door' });
+  for (const sx of [-1, 1] as const) leaves.push({ d: p.door.d, x: p.door.x + sx * w / 2, z: LEAF_Z, y0, h, w: w / 2 - 0.005, t: LEAF_T, sx: (-sx) as 1 | -1, open: DOOR_OPEN, kind: 'door' });
   // a sill of stone under it
   box(g, w + 2 * s, 0.05, 0.16, 0, y0 + 0.025, 0.08, STONE_D);
   // the hood, on two plaster brackets
-  skirtRoof(g, -hood.w / 2, hood.w / 2, hood.out, hood.y, 0.38, 0.08, m.roof);
+  skirtRoof(g, -hood.w / 2, hood.w / 2, hood.out, hood.y, HOOD_SLOPE, HOOD_THICK, m.roof);
   for (const sx of [-1, 1]) box(g, 0.08, 0.16, hood.out * 0.55, sx * (hood.w / 2 - 0.12), hood.y - 0.1, hood.out * 0.27, m.plaster);
   // stone steps up from the ground, the lowest farthest out, each down into the ground under it
   const n = p.door.steps, g0 = p.door.ground;
@@ -129,6 +140,23 @@ function door(side: THREE.Object3D, p: KuraPlan, m: KMats, leaves: Leaf[]) {
     const top = g0 + (p.base - g0) * (n + 1 - i) / (n + 1), z0 = BASE_OUT + (i - 1) * STEP_DEEP, foot = g0 - 0.12;
     box(g, w + 0.3 + 0.08 * Math.min(i, 3), top - foot, STEP_DEEP, 0, (top + foot) / 2, z0 + STEP_DEEP / 2, STONE);
   }
+}
+
+/** The harvest lantern (a red chōchin, lit at night as the paper lamps are: main.ts), hung by its cord at its place in a door side's frame; returns what swings. */
+function hangLantern(g: THREE.Object3D, L: NonNullable<KuraPlan['lantern']>) {
+  const swing = new THREE.Group(), { r, h, cap } = L;
+  swing.position.set(L.x, L.y + h / 2 + cap + L.cord, L.z); g.add(swing);
+  box(swing, 0.025, L.cord, 0.025, 0, -L.cord / 2, 0, LACQUER);
+  const top = -L.cord - cap / 2, mid = top - cap / 2 - h / 2;
+  for (const y of [top, mid - h / 2 - cap / 2]) {
+    const c = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.56, r * 0.56, cap, 8), LACQUER); c.position.y = y; swing.add(c);
+  }
+  const belly = [[0.5, -0.5], [0.85, -0.38], [1, -0.16], [1, 0.16], [0.85, 0.38], [0.5, 0.5]];
+  const body = new THREE.Mesh(new THREE.LatheGeometry(belly.map(([a, b]) => new THREE.Vector2(a * r, b * h)), 10), chochinRed);
+  body.position.y = mid; swing.add(body);
+  // the family's mark in ink, on the face toward the street
+  box(swing, r * 0.32, h * 0.42, 0.02, 0, mid, r * 0.97, LACQUER);
+  return swing;
 }
 
 /**
@@ -243,13 +271,23 @@ export function buildKuraFromPlan(p: KuraPlan): Model {
     } else box(pivot, 0.03, l.h, 0.02, l.sx * (l.w - 0.015), l.y0 + l.h / 2, l.t + 0.01, m.edge);
     return { pivot, l };
   });
+  // the harvest lamplight: the lantern under the hood and the warm doorway, out only while it works on into the dusk
+  const lamp = new THREE.Group(), inner = new THREE.MeshBasicMaterial({ color: GAP_TONE.clone() });
+  let swing: THREE.Group | null = null;
+  lamp.visible = false;
+  if (p.lantern) {
+    frame(live, p, p.door.d).add(lamp);
+    // (just in front of the dark doorway: behind the lattice, and the bales stacked in it at harvest)
+    box(lamp, p.door.w - 0.02, p.door.h - 0.02, 0.004, p.door.x, p.base + p.door.h / 2, 0.123, inner);
+    swing = hangLantern(lamp, p.lantern);
+  }
   // the season's things (kuraSeasons.ts), each season its own group, shown in its season
   const sideOf = (grp: THREE.Group, d: Dir) => { const kk = new THREE.Group(); kk.scale.setScalar(p.scale); grp.add(kk); return frame(kk, p, d); };
   const year = buildSeasons(p, sideOf, makeRng(p.bales * 131 + p.door.d * 7 + Math.round(p.hd * 100)));
   for (const g of Object.values(year.groups)) { g.visible = false; root.add(g); }
-  root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = o.receiveShadow = true; });
+  root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = o.receiveShadow = (o as THREE.Mesh).material !== inner; });
   // open (1) or shut (0), easing toward what the day calls for; shutters a little ahead of the doors
-  let winter = false, v = 0, last = -1;
+  let winter = false, harvest = false, v = 0, last = -1;
   const pose = () => {
     for (const { pivot, l } of hinges) {
       const k = l.kind === 'shutter' ? Math.min(1, v * 1.25) : Math.max(0, v * 1.25 - 0.25), e = k * k * (3 - 2 * k);
@@ -260,26 +298,41 @@ export function buildKuraFromPlan(p: KuraPlan): Model {
   pose();
   const animate = (t: number) => {
     const dt = last < 0 ? 0 : Math.min(0.25, Math.max(0, t - last)); last = t;
-    // fair weather by day: open from its own hour of the morning; shut at night, in rain, snow or a gale, all winter
-    const fine = U.uNight.value < 0.12 + 0.2 * (1 - p.lag) && U.uRain.value < 0.15 && U.uSnow.value < 0.2 && U.uGale.value < 0.5;
+    // fair weather by day: open from its own hour of the morning; shut at night, in rain, snow or a gale, all winter.
+    // At harvest one in use works on into the dusk, shutting at its own hour as night comes on.
+    const night = U.uNight.value, fair = U.uRain.value < 0.15 && U.uSnow.value < 0.2 && U.uGale.value < 0.5;
+    const late = harvest && !p.idle && !!p.lantern && night < LATE.until + LATE.spread * (1 - p.lag);
+    const fine = fair && (night < 0.12 + 0.2 * (1 - p.lag) || late);
     const want = fine && !winter && !p.idle ? 1 : 0;
     // the season's things: set out on a fine day; the streamers turn with the wind
     year.update(t, fine && !winter, root.rotation.y);
-    if (v === want) return;
-    v = want > v ? Math.min(want, v + OPEN_RATE * dt) : Math.max(want, v - OPEN_RATE * dt);
-    pose();
+    if (v !== want) {
+      v = want > v ? Math.min(want, v + OPEN_RATE * dt) : Math.max(want, v - OPEN_RATE * dt);
+      pose();
+    }
+    // the lamplight: the lantern hung out once the light fails, while the doors stand open; the doorway warming as
+    // the paper lamps light, and its light falling out through the doors as far as they're open
+    lamp.visible = harvest && v > 0.05 && night > LATE.lamp;
+    const warm = lamp.visible ? v * THREE.MathUtils.smoothstep(night, LATE.glow[0], LATE.glow[1]) : 0;
+    if (lamp.visible) {
+      inner.color.copy(GAP_TONE).lerp(lanternPaper.color, warm);
+      const sway = 0.4 + Math.min(U.uSway.value, 1.4);
+      if (swing) { swing.rotation.x = Math.sin(t * 1.4 + p.lag * 9) * 0.06 * sway; swing.rotation.z = Math.sin(t * 1.05 + p.lag * 17) * 0.04 * sway; }
+    }
+    if (doors[0]) doors[0].spill = warm;
   };
   // where the path meets it: the foot of the door's steps
   const dg = frame(new THREE.Group(), p, p.door.d), foot = new THREE.Vector3(p.door.x, p.door.ground, BASE_OUT + p.door.steps * STEP_DEEP);
   foot.applyAxisAngle(new THREE.Vector3(0, 1, 0), dg.rotation.y).add(dg.position);
+  // (a kura walled in by others on every side has no door of its own)
+  const doors: NonNullable<Model['doors']> = p.party[p.door.d] ? [] : [{ at: foot.multiplyScalar(p.scale), d: p.door.d, spill: 0 }];
   return {
     root, recolor: (s: Season) => {
       winter = s.snow > 0.5;
       const name = s.label.toLowerCase();
+      harvest = name === 'autumn';
       for (const [k, grp] of Object.entries(year.groups)) grp.visible = k === name;
-    }, lights: [], box: new THREE.Box3().setFromObject(root), animate,
-    // (a kura walled in by others on every side has no door of its own)
-    doors: p.party[p.door.d] ? [] : [{ at: foot.multiplyScalar(p.scale), d: p.door.d }],
+    }, lights: [], box: new THREE.Box3().setFromObject(root), animate, doors,
   };
 }
 

@@ -92,6 +92,11 @@ export interface KuraPlan {
   aprons: Apron[];
   /** Either side of the door's steps (its side's frame): where a koinobori pole or the kadomatsu stand, if there's ground. */
   flank: { x: number; z: number; ground: number }[];
+  /**
+   * The paper lantern hung under a front corner of the door's hood (its side's frame: the middle of the lantern's
+   * body, its radius and height, its caps and cord), lit when the kura works on into the dusk at harvest; none on a party wall.
+   */
+  lantern: { x: number; y: number; z: number; r: number; h: number; cap: number; cord: number } | null;
   /** Autumn's harvest: bales (a few for any kura, many beside fields being reaped), straw stacks (niō), a loaded cart. */
   bales: number;
   nio: number;
@@ -155,6 +160,15 @@ export const winReach = (w: number) => w + 2 * WIN_FRAME;
 export const LEDGE_ROOM = 0.14;
 /** The door's stepped surround, past the opening at each side and above it. */
 export const DOOR_SURROUND = 0.18;
+/** How far the door leaves swing open (rad); where each leaf's hinge stands out from the wall, and its thickness. */
+export const DOOR_OPEN = 2.8, LEAF_Z = 0.13, LEAF_T = 0.1;
+/** The door hood's fall per ken out from the wall, and its tiles' thickness at the edge. */
+export const HOOD_SLOPE = 0.38, HOOD_THICK = 0.08;
+/**
+ * The harvest lantern (chōchin): its radius and height (twice life, or it doesn't read), the cord it hangs by from
+ * under the hood's edge, and how far in from the hood's corner it hangs.
+ */
+export const LANTERN = { r: 0.2, h: 0.5, cap: 0.045, cord: 0.07, inset: 0.21, out: 0.02 };
 
 /**
  * Autumn's harvest: bales (tawara) a kura with no fields near stacks, the most, and how many reaped paddy tiles
@@ -368,6 +382,12 @@ export function planKura(rng: Rng, block: Pick<Block, 'w' | 'd' | 'h'> = KURA_DE
       flank.push({ x, z, ground: z > margin(door.d) ? Math.min(0, groundOut(door.d, t)) : 0 });
     }
   }
+  // the lantern, under the hood's front corner nearer the wall's middle, out past where the door leaves lie open
+  const lantern = party[door.d] ? null : (() => {
+    const sx = door.x > 0 ? -1 : 1, { r, h, cap, cord } = LANTERN;
+    const eave = door.hood.y - HOOD_SLOPE * door.hood.out - HOOD_THICK;
+    return { x: door.x + sx * (door.hood.w / 2 - LANTERN.inset), y: eave - cord - cap - h / 2, z: door.hood.out + LANTERN.out, r, h, cap, cord };
+  })();
   const paddy = site?.paddy ?? { rice: 0, reaped: 0 };
   const bales = paddy.rice > 0 ? Math.min(HARVEST.most, HARVEST.farm + Math.floor(paddy.reaped / HARVEST.per)) : HARVEST.town;
   const nio = paddy.reaped >= HARVEST.nioFrom ? Math.min(3, 1 + Math.floor(paddy.reaped / HARVEST.nioPer)) : 0;
@@ -393,7 +413,7 @@ export function planKura(rng: Rng, block: Pick<Block, 'w' | 'd' | 'h'> = KURA_DE
   const idle = rng() < 0.2, lag = rng(), koi = rng() < 0.75;
   return {
     character, tw, td, scale, fw, fd, tall, cx, cz, hw, hd, party, base, under, band, plate, roof, skirt, door, landing, windows, crest, patches,
-    aprons, flank, bales, nio, cart: paddy.reaped >= HARVEST.cartFrom, rice: paddy.rice > 0, koi, idle, lag,
+    aprons, flank, lantern, bales, nio, cart: paddy.reaped >= HARVEST.cartFrom, rice: paddy.rice > 0, koi, idle, lag,
     plaster, leaf: black ? '#262729' : aged ? '#ddd5c3' : '#e9e4d8', roofTone, skirtTone,
     joint: aged ? '#e0dacb' : '#eeeae0', ink: black ? '#eeeae0' : '#2e2f31',
   };

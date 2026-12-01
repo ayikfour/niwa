@@ -785,11 +785,14 @@ export class Objects {
       }
       // light from each doorway, a little in from where its path meets the house and at the height of the lintel
       for (const d of model.doors ?? []) {
+        // (a storehouse's only while its doors stand open with a lamp lit inside)
+        const spill = d.spill ?? 1;
+        if (spill < 0.03) continue;
         if (n >= out.length) return n;
         const a = d.d * Math.PI / 2, w = model.root.localToWorld(tmpV.set(d.at.x - Math.sin(a) * 0.3, d.at.y + 0.9, d.at.z - Math.cos(a) * 0.3));
         if (kinds) kinds[n] = 2;
         shared[n] = 1;
-        out[n++].set(w.x, w.y, w.z, DOOR_R);
+        out[n++].set(w.x, w.y, w.z, DOOR_R * Math.sqrt(spill));
       }
     }
     return n;
