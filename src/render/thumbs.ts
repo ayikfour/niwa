@@ -1,7 +1,7 @@
 import { BridgeKind, DECK } from '../world/bridges';
 import * as THREE from 'three';
 import { ITEMS, type ItemId } from '../objects/catalog';
-import { glassMat } from '../objects/build';
+import { glassMat, lanternPaper } from '../objects/build';
 import type { WorldTool } from '../tools/tools';
 import { SEASONS, type Season } from '../world/seasons';
 import { Terrain } from '../world/terrain';
@@ -84,15 +84,15 @@ export class Thumbs {
     if (!this.jobs.length || this.pending.length >= 2) return;
     const r = this.renderer, prev = r.getRenderTarget();
     // daytime, no lamps: the night state is restored by this frame's sky update
-    const tint = U.uTint.value.clone(), night = U.uNight.value, lamps = U.uLampCount.value, glass = glassMat.color.clone();
+    const tint = U.uTint.value.clone(), night = U.uNight.value, lamps = U.uLampCount.value, glass = glassMat.color.clone(), paper = lanternPaper.color.clone();
     const bg = typeof document === 'undefined' ? '' : document.body.style.background;
-    U.uTint.value.set(1, 1, 1); U.uNight.value = 0; U.uLampCount.value = 0; glassMat.color.set('#9fb4ba');
+    U.uTint.value.set(1, 1, 1); U.uNight.value = 0; U.uLampCount.value = 0; glassMat.color.set('#9fb4ba'); lanternPaper.color.set('#e6d8b8');
     const snowMapOn = U.uSnowMapOn.value; U.uSnowMapOn.value = 0; // the map belongs to the real island
     r.clippingPlanes = this.planes;
     const [id, canvas] = this.jobs.shift()!;
     this.one(id, this.look, this.season, this.elev, canvas);
     r.clippingPlanes = [];
-    U.uSnowMapOn.value = snowMapOn; U.uTint.value.copy(tint); U.uNight.value = night; U.uLampCount.value = lamps; glassMat.color.copy(glass);
+    U.uSnowMapOn.value = snowMapOn; U.uTint.value.copy(tint); U.uNight.value = night; U.uLampCount.value = lamps; glassMat.color.copy(glass); lanternPaper.color.copy(paper);
     if (typeof document !== 'undefined') document.body.style.background = bg;
     r.setRenderTarget(prev);
   }

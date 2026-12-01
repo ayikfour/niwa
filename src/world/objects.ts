@@ -31,8 +31,16 @@ export type Size = Pick<Rec, 'h' | 's' | 'b'>;
 export interface Check { ok: boolean; clears: Rec[] }
 
 const tmpV = new THREE.Vector3();
-/** Night pools (world units): a stone lantern's, a lit window's, a doorway's spill; windows closer than WINDOW_MERGE share one. */
-const LANTERN_R = 4.2, WINDOW_R = 2.8, DOOR_R = 3, WINDOW_MERGE = 1.3;
+/** Night pools (world units): a lit window's, a doorway's spill (a lamp's is its own: ItemDef.light); windows closer than WINDOW_MERGE share one. */
+const WINDOW_R = 2.8, DOOR_R = 3, WINDOW_MERGE = 1.3;
+/** How far an open flame's pool breathes in and out, as a share of its reach. */
+const FLAME_FLICKER = 0.035;
+/** Rain heavy enough to put open fires out, and how little must be left before they're lit again (Weather.rain). */
+const DOUSE_RAIN = 0.35, DRY_RAIN = 0.1;
+/** Seconds a fire takes to die; then, after the rain, its wait (each its own) and the catching again. */
+const DOUSE_S = 2.5, RELIGHT_WAIT = 2, RELIGHT_SPREAD = 4, RELIGHT_S = 3;
+/** Seconds the steam takes to clear off a doused fire, and a signal fire's smoke to rise away. */
+const STEAM_S = 3, SMOKE_S = 8;
 /** Most a building's footprint may rise and fall (world units) and still count as flat. */
 const FLAT_ENOUGH = 0.12;
 /** Most a house's ground may fall from its highest to its lowest (two level steps, and a little slope). */
@@ -81,7 +89,16 @@ function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, numb
     case 'fieldShelter': return [[1.35, 1.05, 0.27]];
     case 'riceRack': return [[1.5, 0.55, 0.2]];
     case 'pondLanding': return [[1.1, 1.15, 0.23]];
-    case 'lantern': return [[0.28, 0.28, 0.35]];
+    case 'lantern': return [[0.16, 0.16, 0.35]];
+    case 'andon': return [[0.13, 0.13, 0.28]];
+    case 'kagaribi': return [[0.2, 0.2, 0.25]];
+    case 'chochin': return [[0.17, 0.17, 0.28]];
+    case 'taimatsu': return [[0.15, 0.15, 0.28]];
+    case 'tsujiAndon': return [[0.2, 0.2, 0.28]];
+    case 'takibi': return [[0.36, 0.36, 0.22]];
+    case 'akiba': return [[0.57, 0.53, 0.3]];
+    case 'joyato': return [[0.55, 0.55, 0.3]];
+    case 'noroshi': return [[0.58, 0.58, 0.3]];
     case 'tsukubai': return [[0.45, 0.45, 0.24]];
     case 'shishiOdoshi': return [[0.5, 0.5, 0.22]];
     case 'scarecrow': return [[0.3, 0.3, 0.2]];
@@ -122,7 +139,11 @@ function makeBlobs(rec: Rec, world: World) {
   return m;
 }
 
-interface Live { rec: Rec; model: Model; holder: THREE.Group; body: THREE.Group; blobs: THREE.Mesh | null; site?: string }
+interface Live {
+  rec: Rec; model: Model; holder: THREE.Group; body: THREE.Group; blobs: THREE.Mesh | null; site?: string;
+  /** An open fire's state (see Objects.tend): how well it burns, seconds yet to wait before it's lit again, the steam as it goes out, and how long its smoke still hangs. */
+  burn: number; wait: number; steam: number; smoke: number;
+}
 
 export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 
@@ -150,9 +171,39 @@ export class Objects {
   models() { return [...this.live.values()].map((l) => ({ rec: l.rec, root: l.model.root, crown: l.model.crown })); }
   /** Counts trees regrown to suit their place (what's built from the models, like the reflections, looks again). */
   grown = 0;
-  /** Run the moving parts of the objects that have them (t: seconds). */
-  update(t: number) {
-    for (const l of this.live.values()) if (l.model.animate && l.holder.visible) l.model.animate(t);
+  /** How hard it's raining (0..1), as last told. */
+  private rain = 0;
+  /** How a fire put down now would burn: out, in the rain. */
+  get kindled() { return this.rain > DOUSE_RAIN ? 0 : 1; }
+  /** An open fire goes out in heavy rain, steaming, and catches again a little after it stops. */
+  private tend(l: Live, dt: number) {
+    const wet = this.rain > DOUSE_RAIN;
+    l.steam = wet && l.burn > 0 ? 1 : Math.max(0, l.steam - dt / STEAM_S);
+    if (wet) {
+      l.burn = Math.max(0, l.burn - dt / DOUSE_S);
+      l.wait = RELIGHT_WAIT + (l.rec.seed % 101) / 101 * RELIGHT_SPREAD;
+    } else if (this.rain < DRY_RAIN) {
+      if (l.wait > 0) l.wait -= dt;
+      else l.burn = Math.min(1, l.burn + dt / RELIGHT_S);
+    }
+    l.smoke = l.burn > 0 ? SMOKE_S : Math.max(0, l.smoke - dt);
+  }
+  /** Tell something afloat which way the water runs where it is, in its own frame (see floatLanterns). */
+  private ride(root: THREE.Object3D, rec: Pick<Rec, 'x' | 'z'>) {
+    const fit = root.userData.fitFlow as ((x: number, z: number) => void) | undefined;
+    if (!fit) return;
+    const [vx, vz] = this.world.flowAt(rec.x, rec.z), a = root.rotation.y;
+    fit(vx * Math.cos(a) - vz * Math.sin(a), vx * Math.sin(a) + vz * Math.cos(a));
+  }
+  /** Run the moving parts of the objects that have them (t: seconds), after `dt` seconds of this much rain. */
+  update(t: number, dt = 0, rain = 0) {
+    this.rain = rain;
+    for (const l of this.live.values()) {
+      if (ITEMS[l.rec.item].light?.flame) this.tend(l, Math.max(0, dt)); // (never backward: burn stays within 0..1)
+      // (the water's course may change anywhere upstream: asked every frame, there are few)
+      this.ride(l.model.root, l.rec);
+      if (l.model.animate && l.holder.visible) l.model.animate(t, l.burn);
+    }
     // a few a frame after an edit (no hitch); all at once when many wait (an island loading: no visible regrowth)
     let budget = this.regrow.size > 6 ? Infinity : 3;
     for (const id of this.regrow) {
@@ -204,7 +255,7 @@ export class Objects {
       let gap: number, wide: number;
       // (a crown the player spread wider claims more of the gap)
       if (def.canopy) { const c = def.canopy * (o.s ?? 1); gap = d * 0.62 * (1.3 / (1.3 + (c - 1.3))); wide = c; }
-      else if (def.grid) { const [w, dd] = Objects.dims(o.item, o.rot, o); wide = Math.hypot(w, dd) / 2; gap = Math.max(0.2, d - wide * 0.85); }
+      else if (def.grid && !def.light) { const [w, dd] = Objects.dims(o.item, o.rot, o); wide = Math.hypot(w, dd) / 2; gap = Math.max(0.2, d - wide * 0.85); }
       else continue;
       const half = Math.atan2(wide, d) + 0.25, a0 = Math.atan2(dz, dx);
       for (let k = 0; k < ROOM_DIRS; k++) {
@@ -293,7 +344,7 @@ export class Objects {
           inner.push(-1);
           const [tx, tz] = world(i, j), lv = levelAt(i + inward[side][0], j + inward[side][1]);
           const o = W.inBounds(tx, tz) && W.hasLand(tx, tz) ? this.occ[W.idx(tx, tz)] : 0;
-          const id = o && o !== rec.id && this.live.get(o)?.rec.item !== 'torii' ? o : 0;
+          const id = o && o !== rec.id && this.live.get(o)?.rec.item !== 'torii' && !this.isLampTile(o) ? o : 0;
           ids.push(W.level(tx, tz) === lv ? id : 0);
           return edgeAt(tx, tz, out, id, lv);
         });
@@ -333,6 +384,8 @@ export class Objects {
     return id !== 0 && this.live.get(id)?.rec.item !== 'torii';
   }
   private blockedBy(tx: number, tz: number, ignore: number) { const o = this.occ[this.world.idx(tx, tz)]; return o !== 0 && o !== ignore; }
+  /** A large lamp holds its tile, but it's no building: crowns may hang over it and houses don't wall up to it. */
+  private isLampTile(id: number) { const r = this.live.get(id)?.rec; return !!r && !!ITEMS[r.item].light; }
 
   rec(item: ItemId, x: number, z: number, rot = 0, seed = newSeed()): Rec { return { id: this.nextId++, item, x, z, rot, seed }; }
 
@@ -457,7 +510,7 @@ export class Objects {
     const r = def.canopy ?? def.radius * 0.55;
     for (const [ox, oz] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
       const [qx, qz] = W.tileAt(x + ox, z + oz);
-      if (W.inBounds(qx, qz) && this.blockedBy(qx, qz, ignore)) return no;
+      if (W.inBounds(qx, qz) && this.blockedBy(qx, qz, ignore) && (!(ox || oz) || !this.isLampTile(this.occ[W.idx(qx, qz)]))) return no;
     }
     // stay inside the island and off step edges for the trunk
     if (Math.abs(x) > HALF - 0.12 || Math.abs(z) > HALF - 0.12) return no;
@@ -511,6 +564,7 @@ export class Objects {
     } else y = this.world.groundAt(rec.x, rec.z);
     root.position.set(rec.x, y, rec.z);
     root.rotation.y = def.rotates ? rec.rot * Math.PI / 2 : 0;
+    this.ride(root, rec);
     // a waterwheel fits its frame to the water ahead of it, and turns the way the current runs there
     const fit = root.userData.fitWater as ((dy: number, dir: number, speed: number) => void) | undefined;
     if (fit) {
@@ -532,7 +586,8 @@ export class Objects {
     if (blobs) { blobs.position.set(rec.x, 0, rec.z); holder.add(blobs); }
     holder.visible = !this.hidden.has(rec.id);
     this.group.add(holder);
-    this.live.set(rec.id, { rec, model, holder, body, blobs, site: keyOf(site) });
+    const burn = this.kindled;
+    this.live.set(rec.id, { rec, model, holder, body, blobs, site: keyOf(site), burn, wait: 0, steam: 0, smoke: burn * SMOKE_S });
     this.fx?.arrive(rec, body, blobs, model.root);
     this.nextId = Math.max(this.nextId, rec.id + 1);
     // (a house looks as far as its own size reaches, and more)
@@ -652,22 +707,26 @@ export class Objects {
   }
 
   /**
-   * Night light sources in world space, written into `out` as (x, y, z, radius), with `kinds` 1 for a lantern,
-   * 0 for windows and 2 for the light spilling from a doorway onto its path (window-coloured, no halo). Lanterns
-   * throw the widest pools, so a row of them along a path joins into one lit way. A house's neighbouring windows
-   * (the bays along one wall, on one floor) share a single wider pool: as bright, and far fewer lights for the
-   * shaders to loop over. Returns how many were written.
+   * Night light sources in world space, written into `out` as (x, y, z, radius), with `kinds` 1 for a lamp,
+   * 0 for windows and 2 for the light spilling from a doorway onto its path (window-coloured, no halo). Lamps
+   * throw the widest pools (an open flame's flickering), so a row of lanterns along a path joins into one lit way. A
+   * house's neighbouring windows (the bays along one wall, on one floor) share a single wider pool: as bright, and far fewer lights for the
+   * shaders to loop over. `halos` gets each lamp's share of the full halo. Returns how many were written.
    */
-  lights(out: THREE.Vector4[], kinds?: number[]) {
+  lights(out: THREE.Vector4[], kinds?: number[], halos?: number[]) {
     let n = 0;
     const shared = this.lightShare;
-    for (const { rec, model, holder } of this.live.values()) {
+    for (const { rec, model, holder, burn: fire } of this.live.values()) {
       if (!holder.visible) continue;
-      const lantern = rec.item === 'lantern', first = n;
+      const lamp = ITEMS[rec.item].light, first = n, burn = lamp?.flame ? fire : 1;
+      if (burn < 0.03) continue; // (a fire the rain has put out)
+      // two uneven beats, on each fire's own phase
+      const t = U.uTime.value, ph = rec.seed % 628 / 100;
+      const reach = !lamp ? WINDOW_R : lamp.radius * Math.sqrt(burn) * (lamp.flame ? 1 + FLAME_FLICKER * (0.4 + U.uSway.value) * (0.6 * Math.sin(t * 9.1 + ph) + 0.4 * Math.sin(t * 15.7 + ph * 2.3)) : 1);
       for (const p of model.lights) {
         const w = model.root.localToWorld(tmpV.copy(p));
         let j = -1;
-        if (!lantern) for (let k = first; k < n; k++) {
+        if (!lamp) for (let k = first; k < n; k++) {
           const o = out[k];
           if (Math.hypot(o.x - w.x, o.z - w.z) < WINDOW_MERGE && Math.abs(o.y - w.y) < 0.6) { j = k; break; }
         }
@@ -678,9 +737,10 @@ export class Objects {
           continue;
         }
         if (n >= out.length) return n;
-        if (kinds) kinds[n] = lantern ? 1 : 0;
+        if (kinds) kinds[n] = lamp ? 1 : 0;
+        if (halos) halos[n] = (lamp?.halo ?? 0) * burn;
         shared[n] = 1;
-        out[n++].set(w.x, w.y, w.z, lantern ? LANTERN_R : WINDOW_R);
+        out[n++].set(w.x, w.y, w.z, reach);
       }
       // light from each doorway, a little in from where its path meets the house and at the height of the lintel
       for (const d of model.doors ?? []) {
@@ -700,6 +760,27 @@ export class Objects {
   chimneys(out: THREE.Vector3[] = []) {
     out.length = 0;
     for (const { model, holder } of this.live.values()) if (holder.visible && model.chimney) out.push(model.root.localToWorld(model.chimney.clone()));
+    return out;
+  }
+
+  /** World positions where signal fires' smoke starts; `feed` gets how well each burns (0: only its last smoke is left). */
+  plumes(out: THREE.Vector3[] = [], feed: number[] = []) {
+    out.length = feed.length = 0;
+    for (const { model, holder, burn, smoke } of this.live.values()) {
+      if (!holder.visible || !model.plume || smoke <= 0) continue;
+      out.push(model.root.localToWorld(model.plume.clone())); feed.push(burn);
+    }
+    return out;
+  }
+
+  /** Where doused fires steam: world positions, w how thickly. */
+  steams(out: THREE.Vector4[] = []) {
+    out.length = 0;
+    for (const { model, holder, steam } of this.live.values()) {
+      if (!holder.visible || steam <= 0.01 || !model.lights[0]) continue;
+      const p = model.root.localToWorld(tmpV.copy(model.lights[0]));
+      out.push(new THREE.Vector4(p.x, p.y - 0.15, p.z, steam));
+    }
     return out;
   }
 

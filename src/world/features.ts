@@ -21,6 +21,7 @@ import { buildCanalNet, canalGroup, paintCanals, type CanalFeed, type CanalNet }
 import { rackGroup } from './paddyRacks';
 import { BED, bedOrigin, covered, HOOP, hoopStart, narukoGroup, nursery, nurseryGroup, strawGroup } from './paddyProps';
 import { BUND, canalSide, fieldShape, harvested, HARVEST_COLORS, hillOrigin, hillPitch, hillStands, PADDY_COLORS, paddyPlan, paddySheen, PATH_WATER, type PaddyPhase, type PaddyPlan } from './paddy';
+import { lanternPaper } from '../objects/build';
 
 // ---------- path painting ----------
 // One texel per art pixel; noise scales and edge widths are in 16-px units times S, so paths keep the same
@@ -522,8 +523,6 @@ function paintPaths(W: World, layer: PathLayer, net: PathNet, r: TileRect = [0, 
 
 /** The bridge's lacquer: vermilion railings and supports, with dark brown caps and beams. */
 const BRIDGE_RED = '#a34a37', BRIDGE_DARK = '#4a332c';
-/** Paper of the lanterns at a long crossing's landings: cream by day, lit like the windows at night (main.ts). */
-export const lanternPaper = new THREE.MeshBasicMaterial({ color: '#e6d8b8' });
 /** Crossings at least this long (tiles) carry a lantern at each landing. */
 const LANTERN_SPAN = 4;
 /** A bronze onion finial (giboshi) for the posts at a bridge's landings, from its base on the post cap. */
@@ -616,9 +615,9 @@ export class Features {
   private lamps: THREE.Vector3[] = [];
 
   /** Add the bridge lanterns to the night light pools after `start` lamps already set; returns the new count. */
-  lights(out: THREE.Vector4[], start: number, kinds?: number[]) {
+  lights(out: THREE.Vector4[], start: number, kinds?: number[], halos?: number[]) {
     let n = start;
-    for (const p of this.lamps) { if (n >= out.length) break; if (kinds) kinds[n] = 1; out[n++].set(p.x, p.y, p.z, 3.4); }
+    for (const p of this.lamps) { if (n >= out.length) break; if (kinds) kinds[n] = 1; if (halos) halos[n] = 1; out[n++].set(p.x, p.y, p.z, 3.4); }
     return n;
   }
 

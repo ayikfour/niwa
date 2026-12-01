@@ -5,6 +5,9 @@ export type WeatherKind = 'clear' | 'rain' | 'snow';
 export const WEATHER_ORDER: WeatherKind[] = ['clear', 'rain', 'snow'];
 export const WEATHER_LABEL: Record<WeatherKind, string> = { clear: 'Clear', rain: 'Rain', snow: 'Snow' };
 
+/** Which way the wind blows over the ground (x, z): flames lean along it, as the smoke and steam do. */
+export const WIND_DIR: readonly [number, number] = [0.94, -0.34];
+
 /** Chance that a spell of weather turns to rain or snow (by season), checked every few in-game hours. */
 const WET: Record<SeasonName, number> = { spring: 0.4, summer: 0.25, autumn: 0.45, winter: 0.45 };
 

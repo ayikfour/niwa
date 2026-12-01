@@ -23,7 +23,7 @@ import { Editor } from './world/edit';
 import { bridgeStudy } from './world/bridgeStudy';
 import { bankMouths, bridgeLandingState, offsetTile } from './world/bridges';
 import { markTiles, tileRegions, type TileRect } from './world/regions';
-import { Features, lanternPaper } from './world/features';
+import { Features } from './world/features';
 import { shojiPaper } from './objects/house/houseMesh';
 import { chochinRed } from './objects/house/propsMesh';
 import { RAINBOW, Water } from './world/water';
@@ -39,7 +39,7 @@ import { Weather, type WeatherKind } from './world/weather';
 import { Precip } from './world/precip';
 import { MIRROR, ReflectMap, mirroredTrees, type MirroredSolid } from './world/reflectMap';
 import { WaterLife } from './world/waterLife';
-import { glassMat } from './objects/build';
+import { glassMat, lanternPaper } from './objects/build';
 import { createShell } from './ui/shell';
 import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
@@ -113,7 +113,7 @@ bridgeFx.onIdle = () => { waterLifeDirty = true; }; // (done building: the water
 const life = new WaterLife(world), reflectMap = new ReflectMap();
 let waterSaw = '', waterLifeDirty = false;
 // what stands in raked gravel: the rake draws rings around it
-features.gravelIslands = () => objects.records.filter((r) => world.isGravel(...world.tileAt(r.x, r.z)) && !ITEMS[r.item].grid)
+features.gravelIslands = () => objects.records.filter((r) => world.isGravel(...world.tileAt(r.x, r.z)) && (!ITEMS[r.item].grid || ITEMS[r.item].light))
   .map((r) => ({ x: r.x, z: r.z, r: ITEMS[r.item].radius * 0.6 }));
 let gravelSaw = '';
 const gravelKey = () => features.gravelIslands!().map((o) => `${o.x.toFixed(2)},${o.z.toFixed(2)}`).join(';');
@@ -123,7 +123,7 @@ function thresholds(): Threshold[] {
   const out: Threshold[] = [];
   for (const r of objects.records) {
     const def = ITEMS[r.item];
-    if (!def.grid || !def.rotates || r.item === 'torii') continue;
+    if (!def.grid || !def.rotates || def.light || r.item === 'torii') continue; // (paths don't lead up to a lamp)
     const model = objects.modelOf(r.id);
     if (model?.doors) {
       // a house that knows its doors: the tile just outside each one
@@ -186,7 +186,7 @@ features.canalFeeds = () => objects.records.filter((r) => r.item === 'irrigation
 features.deferPaint = true; // local repaints go over the next frames (see features.update)
 // what a path steps around (how far it keeps off, in tiles: a trunk, a rock, a lantern or basin, a shrub), and
 // the grown trees' roots that run across it
-const SHY: Partial<Record<ItemId, number>> = { rock: 0.3, bush: 0.28, camellia: 0.28, hydrangea: 0.28, sasa: 0.28, lantern: 0.2, tsukubai: 0.34, shishiOdoshi: 0.34, scarecrow: 0.16 };
+const SHY: Partial<Record<ItemId, number>> = { rock: 0.3, bush: 0.28, camellia: 0.28, hydrangea: 0.28, sasa: 0.28, lantern: 0.12, andon: 0.08, chochin: 0.1, tsujiAndon: 0.12, taimatsu: 0.1, takibi: 0.28, kagaribi: 0.12, tsukubai: 0.34, shishiOdoshi: 0.34, scarecrow: 0.16 };
 const shyOf = (item: ItemId) => ITEMS[item].canopy ? 0.14 : SHY[item] ?? 0;
 const near = (x: number, z: number, tx: number, tz: number, reach: number) => Math.abs(x + HALF - tx - 0.5) < reach && Math.abs(z + HALF - tz - 0.5) < reach;
 features.around = {
@@ -682,7 +682,7 @@ applySeason(cur); // the starting (possibly saved) season, everywhere
 const sky = createSky();
 const moonSource = { light: moon, state: sky.moon };
 const DAY_CHOCHIN = new THREE.Color('#b5352b'), NIGHT_CHOCHIN = new THREE.Color('#ff8a4c');
-const DAY_SHOJI = new THREE.Color('#ddd6c2'), DAY_GLASS = new THREE.Color('#9fb4ba'), DAY_PAPER = new THREE.Color('#e6d8b8'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], center = new THREE.Vector3();
+const DAY_SHOJI = new THREE.Color('#ddd6c2'), DAY_GLASS = new THREE.Color('#9fb4ba'), DAY_PAPER = new THREE.Color('#e6d8b8'), NIGHT_GLASS = new THREE.Color(TUNE.buildings.windowGlow), chimneys: THREE.Vector3[] = [], plumes: THREE.Vector3[] = [], plumeFeed: number[] = [], steams: THREE.Vector4[] = [], center = new THREE.Vector3();
 const WINDOW_GLOW = new THREE.Color(), LANTERN_GLOW = new THREE.Color(), RED_GLOW = new THREE.Color();
 function warmGlow(out: THREE.Color, source: THREE.Color, warmth: number, brightness: number) {
   out.copy(source); out.r *= 1 + warmth * 0.18; out.g *= 1 - warmth * 0.08; out.b *= 1 - warmth * 0.6;
@@ -690,7 +690,7 @@ function warmGlow(out: THREE.Color, source: THREE.Color, warmth: number, brightn
 }
 
 // ---------- nature, world & building tuning ----------
-const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', 'lantern', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || ITEMS[id as keyof typeof ITEMS].category === 'House')]);
+const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].light || ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || ITEMS[id as keyof typeof ITEMS].category === 'House')]);
 function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWorldPanels>[0]>) {
   U.uStrata.value = TUNE.terrain.strata;
   if (groups.has('wind')) { U.uTreeSway.value = TUNE.wind.treeSway; U.uGrassSway.value = TUNE.wind.grassSway; }
@@ -725,12 +725,13 @@ if (import.meta.env.DEV) {
 // (window bays, paper lanterns), so a first-come cut silently dropped lanterns placed after a few houses.
 // Every fragment on screen loops over the lamps it's given, so a lamp whose pool can't reach the view is left out.
 const allLamps = Array.from({ length: 256 }, () => new THREE.Vector4()), allKinds: number[] = [], lampOrder: number[] = [], lampScore: number[] = [];
+const allHalos: number[] = [], haloShares: number[] = []; // each lamp's share of the full halo: all lamps, then those shown
 const viewProj = new THREE.Matrix4(), viewFrustum = new THREE.Frustum(), lampSphere = new THREE.Sphere();
 const lampGrid = new LampGrid(HALF);
 U.uLampGrid.value = lampGrid.tex; U.uLampGridInfo.value.set(lampGrid.origin, lampGrid.origin, 1 / LAMP_CELL, lampGrid.size);
 function gatherLamps() {
   if (sky.night <= 0.01) return 0; // daytime: the shaders skip lamp light anyway
-  const n = features.lights(allLamps, objects.lights(allLamps, allKinds), allKinds);
+  const n = features.lights(allLamps, objects.lights(allLamps, allKinds, allHalos), allKinds, allHalos);
   rig.renderCam.updateMatrixWorld();
   viewFrustum.setFromProjectionMatrix(viewProj.copy(rig.renderCam.matrixWorld).invert().premultiply(rig.renderCam.projectionMatrix));
   // lanterns before windows, then the nearest the middle of the view
@@ -742,7 +743,7 @@ function gatherLamps() {
   }
   if (lampOrder.length > MAX_LAMPS) lampOrder.sort((a, b) => lampScore[a] - lampScore[b]);
   const m = Math.min(MAX_LAMPS, lampOrder.length);
-  for (let i = 0; i < m; i++) { const j = lampOrder[i]; U.uLamps.value[i].copy(allLamps[j]); U.uLampKinds.value[i] = allKinds[j]; }
+  for (let i = 0; i < m; i++) { const j = lampOrder[i]; U.uLamps.value[i].copy(allLamps[j]); U.uLampKinds.value[i] = allKinds[j]; haloShares[i] = allHalos[j]; }
   lampGrid.fill(U.uLamps.value, m, U.uLampBounds.value);
   return m;
 }
@@ -771,7 +772,7 @@ function updateSky(dt: number) {
   shojiPaper.color.copy(DAY_SHOJI).lerp(WINDOW_GLOW, lit);
   chochinRed.color.copy(DAY_CHOCHIN).lerp(RED_GLOW, lit);
   U.uLampCount.value = gatherLamps();
-  ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind);
+  ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind, objects.plumes(plumes, plumeFeed), plumeFeed, objects.steams(steams));
   precip.update(dt, rig.target, weather.rain, weather.snow, weather.wind, rig.k);
   life.update(dt, weather.wind, weather.rain, rig.k);
   // the sky in the water: pale by day, greyer under cloud (the time of day tints it like everything else)
@@ -829,7 +830,7 @@ function frame(now: number) {
   // halos: this frame's view (not last render's), art pixels per world unit, and how far in front of its lamp a
   // surface must be to hide it (half a unit)
   viewProj.copy(rig.renderCam.matrixWorld).invert().premultiply(rig.renderCam.projectionMatrix);
-  post.setHalos(U.uLamps.value, U.uLampKinds.value, U.uLampCount.value, viewProj, PPU * rig.k, 0.5 / (rig.renderCam.far - rig.renderCam.near));
+  post.setHalos(U.uLamps.value, U.uLampKinds.value, haloShares, U.uLampCount.value, viewProj, PPU * rig.k, 0.5 / (rig.renderCam.far - rig.renderCam.near));
   const h0 = clock.hour, d0 = clock.day;
   clock.update(dt); shell?.update();
   if (weather.update(dt, Math.max(0, (clock.day - d0) * 24 + clock.hour - h0), season)) { shell?.setWeather(weather.kind); scheduleSave(); }
@@ -862,7 +863,7 @@ function frame(now: number) {
   if (waterLifeDirty && !worldDirty && !tools.stroking && !refreshed && !catching) refreshWaterLife();
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt, rig.k);
-  objects.update(U.uTime.value);
+  objects.update(U.uTime.value, dt, weather.rain);
   features.animate(U.uTime.value);
   // settling land carries what stands on it; once it's still, the reflections trace things where they rest
   const wasSettling = terrain.settling, settling = terrain.updateSettle(dt * TUNE.fx.slowMotion);
