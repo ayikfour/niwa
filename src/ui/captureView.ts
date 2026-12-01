@@ -32,11 +32,15 @@ export function createCaptureView(onOpen: () => void, trayH: TrayHandlers) {
 
   const print = document.createElement('div');
   print.className = 'print'; print.setAttribute('role', 'dialog'); print.setAttribute('aria-label', 'Your postcard');
-  // a moment's clips, in a glass strip above the dock: each a still of its first frame (click to play it, × to take
-  // it off), then the reel's length and Make video
+  // the moment bar, a glass strip above the dock: on the left what kind of moment (and, for Then & now, when "then"
+  // is), on the right the clips so far, each a still of its first frame (click to play it, × to take it off), then
+  // the reel's length and Make video
   const trayEl = document.createElement('div');
-  trayEl.className = 'tray glass'; trayEl.setAttribute('role', 'group'); trayEl.setAttribute('aria-label', 'Clips');
-  trayEl.addEventListener('click', (e) => {
+  trayEl.className = 'tray glass'; trayEl.setAttribute('role', 'group'); trayEl.setAttribute('aria-label', 'Moment');
+  const kindEl = document.createElement('div'); kindEl.className = 'mk';
+  const clipsEl = document.createElement('div'); clipsEl.className = 'clips';
+  trayEl.append(kindEl, clipsEl);
+  clipsEl.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-t]'); if (!b) return;
     const id = Number(b.dataset.id);
     if (b.dataset.t === 'play') trayH.play(id);
@@ -132,13 +136,17 @@ export function createCaptureView(onOpen: () => void, trayH: TrayHandlers) {
       const b = document.querySelector<HTMLElement>('.shoot.busy');
       if (b) b.style.setProperty('--p', String(p ?? 0));
     },
-    /** The clip tray shows this reel's clips (null, or an empty reel: no tray). */
+    /** The moment bar shows (in Moment mode). */
+    bar(on: boolean) { trayEl.classList.toggle('open', on); },
+    /** Where the moment's kind and "then" go (the shell fills it). */
+    kindEl,
+    /** The bar's clips are this reel's (none: an empty strip). */
     tray(reel: Reel | null) {
       const on = !!reel?.clips.length;
-      trayEl.classList.toggle('open', on);
-      if (!on) return;
+      clipsEl.classList.toggle('on', on);
+      if (!on) { clipsEl.replaceChildren(); return; }
       const [W, H] = reel!.format.out, h = 52, w = Math.round(h * W / H), secs = reel!.seconds;
-      trayEl.innerHTML = reel!.clips.map((c, i) => `<div class="clip" style="width:${w}px;height:${h}px">`
+      clipsEl.innerHTML = `<span class="vr"></span>` + reel!.clips.map((c, i) => `<div class="clip" style="width:${w}px;height:${h}px">`
         + `<button class="cl" data-t="play" data-id="${c.id}" aria-label="Play clip ${i + 1}" title="Play clip ${i + 1}"><img src="${c.poster}" alt=""><span>${Math.round(c.frames / FPS)} s</span></button>`
         + `<button class="cx" data-t="remove" data-id="${c.id}" aria-label="Remove clip ${i + 1}" title="Remove clip ${i + 1}">${ICON.close}</button></div>`).join('')
         + `<span class="vr"></span><button class="pb go" data-t="compile">${ICON.film}<span>Make video · ${Math.round(secs)} s</span></button>`;

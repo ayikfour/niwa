@@ -14,6 +14,7 @@ import { LENS_KEYS, type Look } from './render/look';
 import { ThumbClient } from './render/thumbClient';
 import { readSave, writeSave } from './world/save';
 import { EditLog } from './world/editLog';
+import { ThenNow } from './world/thenNow';
 import { ITEMS, type ItemId } from './objects/catalog';
 import { WHEEL_OFF } from './objects/fieldModels';
 import { History } from './tools/history';
@@ -554,6 +555,8 @@ const tools = new Tools(scene, world, objects, history, rig, renderer.domElement
 /** How the island was built, kept for playing back later (not in the studies: they aren't anyone's island). */
 const editLog = HOUSE_STUDY || BRIDGE_STUDY ? null : new EditLog(world, objects, () => [rig.target.x, rig.target.z, rig.quarter]);
 void editLog?.start();
+/** The island as it was (Then & now moments), shown from the edit log and grown back into what it is. */
+const thenNow = editLog ? new ThenNow({ world, objects, fx, log: editLog, rebuild: () => refreshWorld(), landChanged: () => { worldDirty = true; } }) : null;
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
@@ -601,6 +604,7 @@ let saveTimer = 0;
 function saveNow() {
   clearTimeout(saveTimer);
   if (HOUSE_STUDY || BRIDGE_STUDY) return;
+  if (thenNow?.holding) return; // an island from the past is showing: the real one is held aside, and is what's saved
   writeSave(world, objects.records, { hour: clock.hour, day: clock.day, speed: clock.speed, playing: clock.playing, season, letChange, weather: weather.kind, autoWeather: weather.auto });
 }
 /** Save shortly after a change (edits come in bursts: a stroke, then undo, …). */
@@ -710,6 +714,12 @@ shell = createShell({
     },
     shoot: () => new Promise<Uint8Array>((res) => { shotWanted = res; }),
     room: (px) => { rig.frameRoom = px; rig.resize(); },
+    then: {
+      points: async () => (thenNow ? thenNow.points() : null),
+      show: (k) => thenNow?.show(k),
+      restore: () => thenNow?.restore(),
+      script: (frames) => thenNow?.grow(frames, rig.target) ?? (() => {}),
+    },
     film: {
       begin: () => { renderer.setAnimationLoop(null); filmNow = last; },
       step: () => {

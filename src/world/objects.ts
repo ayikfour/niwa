@@ -716,6 +716,9 @@ export class Objects {
   }
 
   clear() { for (const id of [...this.live.keys()]) this.remove(id); this.nextId = 1; this.paddies = undefined; }
+  /** The next id a new object gets; ids below a saved one stay taken (the undo history may still hold them). */
+  get idCursor() { return this.nextId; }
+  set idCursor(n: number) { this.nextId = Math.max(this.nextId, n); }
   /** Rebuild the models of the placed objects that match (a tuning change to their builders); records stay as they are. */
   rebuild(match: (item: Rec['item']) => boolean) {
     for (const l of this.live.values()) {
