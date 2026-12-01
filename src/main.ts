@@ -5,6 +5,7 @@ import './style.css';
 import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
 import { applyLens, readLens } from './render/lens';
+import { FPS } from './render/film';
 import { LAMP_CELL, LampGrid, makeRng, MAX_LAMPS, PPU, U } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
@@ -708,6 +709,23 @@ shell = createShell({
       return { x: rig.center.x - w / 2, y: rig.center.y - h / 2, w, h };
     },
     shoot: () => new Promise<Uint8Array>((res) => { shotWanted = res; }),
+    room: (px) => { rig.frameRoom = px; rig.resize(); },
+    film: {
+      begin: () => { renderer.setAnimationLoop(null); filmNow = last; },
+      step: () => {
+        // exactly one frame later, rendered and read back at once
+        filmNow += 1000 / FPS; frame(filmNow);
+        const s = rig.shot!, px = new Uint8Array(s.w * s.h * 4);
+        renderer.readRenderTargetPixels(lastArt!, 2, 2, s.w, s.h, px);
+        return px;
+      },
+      end: () => {
+        // carry on from the film's last moment, so time doesn't jump back (or ahead) when the live loop resumes
+        clockShift = filmNow - performance.now(); last = filmNow;
+        renderer.setAnimationLoop((t) => frame(t + clockShift));
+      },
+      get ready() { return rig.k === 1 && !rig.rotating; },
+    },
   },
   reset: () => {
     // a total reset: empty, flat meadow. One undo step brings everything back.
@@ -869,6 +887,9 @@ addEventListener('blur', () => keys.clear());
 let last = performance.now();
 /** A postcard is waiting for the next frame's shot. */
 let shotWanted: ((px: Uint8Array) => void) | null = null;
+/** The last frame's art image, the time a moment's film has reached (ms), and how far the live loop's clock is
+ * shifted to carry on from it. */
+let lastArt: THREE.WebGLRenderTarget | null = null, filmNow = 0, clockShift = 0;
 /** In-game hours that passed this frame. */
 let hoursPassed = 0;
 function frame(now: number) {
@@ -935,7 +956,7 @@ function frame(now: number) {
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   const tScene = performance.now();
-  const art = post.render(renderer);
+  const art = lastArt = post.render(renderer);
   // the viewfinder's shot, read straight from the art image (inside the 2-pixel margin), once it's still
   const shot = rig.shot;
   if (shotWanted && shot && rig.k === 1 && !rig.rotating) {
@@ -950,7 +971,7 @@ function frame(now: number) {
   const sum = stats?.frame(now, frameMs, t1 - t0 - thumbMs, thumbMs, tScene - t1, t2 - tScene, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y });
   if (sum) hud.setStats(sum.fps, sum.lines);
 }
-renderer.setAnimationLoop(frame);
+renderer.setAnimationLoop((t) => frame(t + clockShift));
 
 // handy for debugging in the console (development only): window.niwa
 if (import.meta.env.DEV) Object.assign(window, { niwa: { objects, world, rig } });
@@ -1121,4 +1142,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { editLog, lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { editLog, lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + clockShift + t); } } });

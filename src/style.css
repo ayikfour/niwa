@@ -284,6 +284,30 @@ body.capturing .vf { display: block; }
 .lfoot { display: flex; justify-content: flex-end; margin-top: 8px; }
 .lreset { height: 30px; padding: 0 12px; border-radius: 10px; font-size: 13px; color: var(--g-muted); transition: background-color .15s, color .15s; }
 @media (hover: hover) { .lreset:hover { background: var(--g-hover); color: var(--g-fg); } }
+/* a moment: its length, the filming ring round the shutter, and the clips so far in a strip above the dock */
+.len { height: 44px; min-width: 52px; padding: 0 14px; border-radius: 22px; margin: 0 4px 0 6px; font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; background: var(--g-track); transition: background-color .15s; }
+@media (hover: hover) { .len:hover { background: var(--g-hover); } }
+.seg.fmt.locked button:not([aria-checked="true"]) { opacity: .35; cursor: default; }
+.shoot.busy { cursor: default; background: conic-gradient(var(--seal) calc(var(--p, 0) * 1turn), rgba(255, 255, 255, .16) 0); box-shadow: none; }
+.shoot.busy::after { content: ""; display: block; width: 32px; height: 32px; margin: 6px; border-radius: 50%; background: var(--g-bg); }
+body.filming canvas { pointer-events: none; }
+body.filming .vl b::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--seal); vertical-align: 1px; animation: rec 1s ease-in-out infinite alternate; }
+@keyframes rec { to { opacity: .3; } }
+.tray { left: 50%; bottom: 96px; z-index: 5; padding: 8px; border-radius: 22px; display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 112px); overflow-x: auto; scrollbar-width: none;
+  opacity: 0; visibility: hidden; transform: translateX(-50%) translateY(8px); transition: opacity .2s, transform .3s var(--ease), visibility 0s .3s; }
+.tray.open { opacity: 1; visibility: visible; transform: translateX(-50%); transition: opacity .2s, transform .4s var(--spring), visibility 0s; }
+.panel.open ~ .tray, body.printing .tray { opacity: 0; visibility: hidden; pointer-events: none; }
+body.filming .tray { opacity: .5; pointer-events: none; }
+.tray .clip { position: relative; flex: none; }
+.tray .cl { display: block; width: 100%; height: 100%; border-radius: 9px; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); transition: transform .16s var(--ease); }
+.tray .cl:active { transform: scale(.96); }
+.tray .cl img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tray .cl span { position: absolute; left: 5px; bottom: 4px; padding: 1px 5px; border-radius: 5px; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; background: rgba(0, 0, 0, .55); color: #fff; }
+.tray .cx { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: #2a2e2c; color: var(--g-fg); box-shadow: 0 1px 3px rgba(0, 0, 0, .4); opacity: 0; transition: opacity .15s; }
+.tray .cx svg { width: 12px; height: 12px; }
+.tray .clip:hover .cx, .tray .cx:focus-visible { opacity: 1; }
+.tray .vr { height: 36px; }
+.tray .pb { flex: none; }
 .flash { position: fixed; inset: 0; z-index: 7; background: #fff; opacity: 0; pointer-events: none; }
 .flash.go { animation: flash .5s ease-out; }
 @keyframes flash { 0% { opacity: .75; } 100% { opacity: 0; } }
@@ -295,7 +319,7 @@ body.capturing .vf { display: block; }
 .print.side .pcard { flex-direction: row; align-items: stretch; }
 /* the postcard on its paper, developing as it lands */
 .pf { padding: 14px; border-radius: 6px; background: #f5f0e2; box-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 24px 48px -18px rgba(0, 0, 0, .7); }
-.pf img { display: block; border-radius: 2px; }
+.pf img, .pf video { display: block; border-radius: 2px; }
 .print.open .pf img { animation: develop 1.2s ease-out both; }
 @keyframes develop { from { filter: sepia(.5) brightness(1.7) contrast(.55) blur(1.5px); } 60% { filter: sepia(.15) brightness(1.1) contrast(.9); } to { filter: none; } }
 .pa { display: flex; align-items: center; gap: 8px; }

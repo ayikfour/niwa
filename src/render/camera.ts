@@ -36,6 +36,8 @@ export class CameraRig {
   private frame: { w: number; h: number; lens: number } | null = null;
   /** Screen pixels per art pixel the shot is shown at, and where its middle is (client pixels). */
   show = 1;
+  /** More room kept below the shot (a moment's clip tray sits there), client pixels. */
+  frameRoom = 0;
   readonly center = new THREE.Vector2();
   /**
    * How close the shot is: art pixels per world unit as a share of the game's own (1 = as the island is drawn in
@@ -70,7 +72,7 @@ export class CameraRig {
     if (f) {
       // the shot fills the room between a strip at the top (its label) and the dock, as large as fits: every
       // format as tall as the screen allows (the preview may round its pixels unevenly; the export never does)
-      const top = FRAME_TOP, bottom = FRAME_BOTTOM, aw = innerWidth - 2 * FRAME_SIDE, ah = innerHeight - top - bottom;
+      const top = FRAME_TOP, bottom = FRAME_BOTTOM + this.frameRoom, aw = innerWidth - 2 * FRAME_SIDE, ah = innerHeight - top - bottom;
       this.show = Math.min(aw / f.w, ah / f.h);
       this.center.set(Math.round(innerWidth / 2), Math.round(top + ah / 2));
     } else this.center.set(innerWidth / 2, innerHeight / 2);

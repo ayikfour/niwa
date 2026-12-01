@@ -10,6 +10,7 @@ import { develop, FORMATS, postcardName, shotOf, type Shot } from '../render/pos
 import { SHOT_ZOOM } from '../render/camera';
 import { createBuildView } from './buildView';
 import { createCaptureView } from './captureView';
+import { FPS, LENGTHS, Reel } from '../render/film';
 import { createLensView } from './lensView';
 import { keepLens, type Lens } from '../render/lens';
 import { createCursorHint } from './cursorHint';
@@ -46,19 +47,31 @@ export interface ShellDeps {
     rect(): { x: number; y: number; w: number; h: number };
     /** The shot's art pixels as the next frame draws them (rows bottom-up, RGBA). */
     shoot(): Promise<Uint8Array>;
+    /** Keep `px` more room below the shot (a moment's clip tray). */
+    room(px: number): void;
+    /**
+     * Filming a moment: `begin` stops the live loop, each `step` renders the next frame exactly 1/60 s on and
+     * returns its shot, `end` carries the live loop on from there. `ready`: the view isn't mid-turn.
+     */
+    film: { begin(): void; step(): Uint8Array; end(): void; readonly ready: boolean };
   };
   /** How the postcard is finished (the viewfinder applies it while it's up). */
   lens: Lens;
 }
 
+/** The room a moment's clip tray takes below the shot (client pixels). */
+const TRAY_ROOM = 96;
 /** The viewfinder's format and zoom are kept for next time. */
 const CAP_KEY = 'niwa:postcard';
 const clampZoom = (z: unknown) => (typeof z === 'number' && Number.isFinite(z) ? Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], z)) : 1);
 function readCap() {
   try {
     const v = JSON.parse(localStorage.getItem(CAP_KEY) ?? '{}');
-    return { fmt: v.fmt >= 0 && v.fmt < FORMATS.length ? v.fmt as number : 0, zoom: clampZoom(v.zoom) };
-  } catch { return { fmt: 0, zoom: 1 }; }
+    return {
+      fmt: v.fmt >= 0 && v.fmt < FORMATS.length ? v.fmt as number : 0, zoom: clampZoom(v.zoom),
+      moment: v.moment === true, len: v.len >= 0 && v.len < LENGTHS.length ? v.len as number : 1,
+    };
+  } catch { return { fmt: 0, zoom: 1, moment: false, len: 1 }; }
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
@@ -114,9 +127,23 @@ export function createShell(d: ShellDeps) {
   const toggleView = (v: View) => (panel.view === v ? closePanel() : openView(v));
 
   // ---------- the postcard camera ----------
-  /** The viewfinder's format and zoom (null: the viewfinder is away). */
-  let cap: { fmt: number; zoom: number } | null = null, shooting = false, keepTimer = 0;
-  const capView = createCaptureView(() => openCapture());
+  /** The viewfinder's format, zoom, whether it takes moments (videos) and their length (null: it's away). */
+  let cap: ReturnType<typeof readCap> | null = null, shooting = false, keepTimer = 0;
+  /** The moment's clips so far (kept while the page is open, the viewfinder in or out), and the one being filmed. */
+  let reel: Reel | null = null, filming: { cancel: boolean } | null = null;
+  const capView = createCaptureView(() => openCapture(), {
+    play: (id) => void showFilm(reel!.clips.filter((c) => c.id === id)),
+    remove: (id) => { reel?.remove(id); if (reel && !reel.clips.length) { reel.close(); reel = null; } capView.tray(reel); dock.render(specs(), fill); },
+    compile: () => void showFilm(reel!.clips),
+  });
+  /** Show clips (one, or the whole reel) as a video on the print. */
+  const showFilm = async (clips: Reel['clips']) => {
+    if (!reel || !clips.length) return;
+    const f = reel.format, secs = clips.reduce((n, c) => n + c.frames, 0) / FPS;
+    capView.print(await reel.compile(clips), postcardName(f, 'mp4'), f.out, { video: true, label: `${FPS} fps · ${Math.round(secs)} s` });
+  };
+  /** Moment mode keeps room below the shot for the clip tray (so the frame doesn't jump when the first clip lands). */
+  const roomFor = () => d.capture.room(cap?.moment ? TRAY_ROOM : 0);
   const shotNow = () => shotOf(FORMATS[cap!.fmt]);
   const keepCap = () => { clearTimeout(keepTimer); keepTimer = window.setTimeout(() => { try { localStorage.setItem(CAP_KEY, JSON.stringify(cap ?? readCap())); } catch { /* not kept */ } }, 400); };
   const layout = () => {
@@ -126,7 +153,7 @@ export function createShell(d: ShellDeps) {
     capView.frame(r, `<b>${f.label}</b><span>${f.out[0]} × ${f.out[1]}</span><span>${f.use}</span>${r.w >= 720 ? '<em>Drag to frame · click to focus · wheel to zoom</em>' : ''}`);
   };
   const setFormat = (fmt: number) => {
-    if (!cap || cap.fmt === fmt) return;
+    if (!cap || cap.fmt === fmt || (cap.moment && reel)) return; // a reel's clips all share one format
     cap.fmt = fmt; keepCap();
     d.capture.set(shotNow()); layout(); dock.render(specs(), fill);
   };
@@ -134,13 +161,38 @@ export function createShell(d: ShellDeps) {
     if (cap) return;
     closePanel(); more.close();
     cap = readCap();
-    d.capture.open(shotNow(), cap.zoom);
-    capView.show(true); layout(); sync();
+    if (reel) cap.fmt = FORMATS.indexOf(reel.format);
+    d.capture.open(shotNow(), cap.zoom); roomFor();
+    capView.show(true); capView.tray(cap.moment ? reel : null); layout(); sync();
   }
+  const setMoment = (on: boolean) => {
+    if (!cap || cap.moment === on || filming) return;
+    cap.moment = on; keepCap();
+    if (on && reel && FORMATS[cap.fmt] !== reel.format) { cap.fmt = FORMATS.indexOf(reel.format); d.capture.set(shotNow()); }
+    roomFor(); capView.tray(on ? reel : null); layout(); dock.render(specs(), fill);
+  };
+  /** Film a clip of the chosen length onto the reel. */
+  const film = async () => {
+    if (!cap || filming || !d.capture.film.ready) return;
+    const f = FORMATS[cap.fmt];
+    reel ??= new Reel(f, shotNow());
+    filming = { cancel: false }; closePanel();
+    document.body.classList.add('filming'); dock.render(specs(), fill);
+    const job = filming, frames = LENGTHS[cap.len] * FPS;
+    d.capture.film.begin();
+    try {
+      await reel.record(frames, d.capture.film.step, (p) => capView.progress(p), () => job.cancel);
+    } catch (e) { console.error(e); } finally {
+      d.capture.film.end();
+      filming = null; document.body.classList.remove('filming'); capView.progress(null);
+      if (reel && !reel.clips.length) { reel.close(); reel = null; }
+      capView.tray(reel); dock.render(specs(), fill);
+    }
+  };
   const closeCapture = () => {
     if (!cap) return false;
     cap = null; closePanel();
-    d.capture.close(); capView.show(false); sync();
+    d.capture.room(0); d.capture.close(); capView.show(false); capView.tray(null); sync();
     return true;
   };
   const shoot = async () => {
@@ -177,7 +229,10 @@ export function createShell(d: ShellDeps) {
   const deselect = () => { tools.selected = null; tools.selectedBridge = null; tools.onChange?.(); };
   const dock = createDock((a, b) => {
     if (a.startsWith('fmt:')) setFormat(+a.slice(4));
-    else if (a === 'shoot') void shoot();
+    else if (a === 'shoot') void (cap?.moment ? film() : shoot());
+    else if (a === 'mode:0' || a === 'mode:1') setMoment(a === 'mode:1');
+    else if (a === 'len' && cap && !filming) { cap.len = (cap.len + 1) % LENGTHS.length; keepCap(); dock.render(specs(), fill); }
+    else if (a === 'film-cancel') { if (filming) filming.cancel = true; }
     else if (a === 'capture-done') closeCapture();
     else if (a === 'build') toggleView('build');
     else if (a === 'scene') toggleView('scene');
@@ -206,14 +261,21 @@ export function createShell(d: ShellDeps) {
   const specs = (): PillSpec[] => {
     if (cap) {
       return [
-        { key: 'how-0', kind: 'acts', html: seg('fmt', 'Format', FORMATS.map((f) => ({ html: `${ratio(f.out[0], f.out[1])}${f.label}`, title: `${f.use} · ${f.out[0]} × ${f.out[1]}` })), cap.fmt, 'fmt') },
+        { key: 'how-0', kind: 'acts', html: seg('fmt', 'Format', FORMATS.map((f) => ({ html: `${ratio(f.out[0], f.out[1])}${f.label}`,
+          title: cap!.moment && reel ? 'Every clip on the reel has one format (remove the clips to change it)' : `${f.use} · ${f.out[0]} × ${f.out[1]}` })), cap.fmt, 'fmt')
+          .replace('class="seg fmt"', `class="seg fmt${cap.moment && reel ? ' locked' : ''}"`) },
         { key: 'how-1', kind: 'slider', slider: { id: 'shot-zoom', options: {
           label: 'Zoom', min: Math.round(SHOT_ZOOM[0] * 100), max: Math.round(SHOT_ZOOM[1] * 100), step: 1, value: Math.round(cap.zoom * 100), width: 172,
           format: (n) => `${n}%`, onInput: (n) => d.capture.zoom(n / 100),
         } } },
         { key: 'how-2', kind: 'btn', html: sceneBtn },
         { key: 'how-3', kind: 'btn', html: `<button class="fill lens" data-act="lens" aria-label="Lens: focus and light">${ICON.lens}Lens</button>` },
-        { key: 'do', kind: 'acts', html: `<button class="shoot" data-act="shoot" aria-label="Take the postcard · Space" title="Take the postcard · Space"></button>` + DIVIDER + done('capture-done', ICON.check) },
+        { key: 'do', kind: 'acts', html: filming
+          ? `<button class="shoot busy" aria-label="Filming" disabled></button><button class="done" data-act="film-cancel">Cancel <kbd>Esc</kbd></button>`
+          : seg('mode', 'Photo or moment', [{ html: 'Photo', title: 'A still postcard' }, { html: 'Moment', title: `A short video, ${FPS} frames a second` }], cap.moment ? 1 : 0, 'mode')
+            + (cap.moment ? `<button class="len" data-act="len" title="Clip length (click to change)">${LENGTHS[cap.len]} s</button>` : '')
+            + `<button class="shoot${cap.moment ? ' rec' : ''}" data-act="shoot" aria-label="${cap.moment ? 'Film a clip' : 'Take the postcard'} · Space" title="${cap.moment ? 'Film a clip' : 'Take the postcard'} · Space"></button>`
+            + DIVIDER + done('capture-done', ICON.check) },
       ];
     }
     const t = tools.tool, sel = tools.selection;
@@ -349,13 +411,14 @@ export function createShell(d: ShellDeps) {
     key(e: KeyboardEvent) {
       const k = e.key.toLowerCase();
       if (panel.view === 'keys' && k !== 'escape' && e.key !== '?') { e.preventDefault(); keys.keydown(e); return true; }
+      if (filming) { if (k === 'escape') filming.cancel = true; e.preventDefault(); return true; } // nothing else while filming
       if (k === 'escape') return more.close() || closePanel() || capView.closePrint() || closeCapture();
       if (e.metaKey || e.ctrlKey || e.altKey) return false;
       if (e.key === '?') { toggleView('keys'); return true; }
       if (k === 'c') { if (cap) closeCapture(); else openCapture(); return true; }
       if (cap) {
         // the viewfinder: Space takes the postcard; the camera's keys (pan, turn, + −) and P still work
-        if (e.key === ' ') { e.preventDefault(); if (!capView.printing) void shoot(); return true; }
+        if (e.key === ' ') { e.preventDefault(); if (!capView.printing) void (cap.moment ? film() : shoot()); return true; }
         return k === 'b';
       }
       if (k === 'b') { toggleView('build'); return true; }
