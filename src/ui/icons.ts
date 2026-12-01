@@ -16,6 +16,7 @@ export const ICON = {
   rotate: line('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4v5h-5"/>'),
   camera: line('<path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.4-2h5l1.4 2h1.6A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.6"/>'),
   lens: line('<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5 15 9M20.3 10.2 14.1 12.3M16.9 19 13 14.4M8.1 19.6 10.2 13.4M3.6 11.3l6.2 1.9M7.2 5.4 10.4 10.4"/>'),
+  film: line('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/>'),
   download: line('<path d="M12 4v11"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20h14"/>'),
   copy: line('<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5A2 2 0 0 0 13.5 4.5h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>'),
   close: line('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>'),

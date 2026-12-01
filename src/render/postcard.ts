@@ -78,40 +78,48 @@ export function drawSeal(px: number, seed: number) {
 export const sealReady = () => document.fonts.load(SEAL_FONT, '庭').catch(() => []);
 
 /**
- * Develop a shot: `px` is the art image as the GPU reads it (rows bottom-up, RGBA), `w` × `h` art pixels. It's
- * scaled up `lens` times pixel for pixel, the seal is pressed in its corner, and the result is a PNG.
+ * A printer for one format: it takes the art image as the GPU reads it (rows bottom-up, RGBA) and draws it scaled
+ * up pixel for pixel onto a full-size canvas, with the seal pressed in its corner. The canvas is reused for every
+ * print (a video's frames each go through it); one printer presses one seal, so a video's seal holds still.
  */
-export async function develop(px: Uint8Array, shot: Shot, format: Format, seed = Math.floor(Math.random() * 1e9)): Promise<Blob> {
-  const { w, h } = shot;
+export async function createPrinter(format: Format, shot: Shot, seed = Math.floor(Math.random() * 1e9)) {
+  const { w, h } = shot, [W, H] = format.out;
   const small = document.createElement('canvas');
   small.width = w; small.height = h;
-  const img = new ImageData(w, h), row = w * 4;
-  for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
-  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255; // a postcard has no see-through sky
-  small.getContext('2d')!.putImageData(img, 0, 0);
-
-  const [W, H] = format.out, big = document.createElement('canvas');
-  big.width = W; big.height = H;
-  const g = big.getContext('2d')!;
-  g.imageSmoothingEnabled = false;
-  g.drawImage(small, 0, 0, W, H);
-
-  // the seal sits where a postage stamp does: the top-right corner, upright, as far from the top as from the side.
-  // On a tall 9:16 image it comes down to clear the top strip Reels and Stories lay their own buttons over.
+  const sg = small.getContext('2d')!, img = new ImageData(w, h), row = w * 4;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const g = canvas.getContext('2d')!;
+  // the seal sits where a postage stamp does: the top-right corner, upright, as far from the top as from the side
   await sealReady();
   const short = Math.min(W, H), size = Math.round(short * 0.075), margin = Math.round(short * 0.042);
-  const r = rng(seed ^ 0x5ea1), seal = drawSeal(size, seed);
-  const cx = W - margin - size / 2, cy = (format.id === 'tall' ? Math.round(H * 0.11) : margin) + size / 2;
-  g.save();
-  g.translate(cx, cy); g.rotate((r() - 0.5) * 0.05); g.globalAlpha = 0.95;
-  g.drawImage(seal, -size / 2, -size / 2);
-  g.restore();
-
-  return new Promise((res, rej) => big.toBlob((b) => (b ? res(b) : rej(new Error('Could not develop the postcard'))), 'image/png'));
+  const r = rng(seed ^ 0x5ea1), seal = drawSeal(size, seed), tilt = (r() - 0.5) * 0.05;
+  const cx = W - margin - size / 2, cy = margin + size / 2;
+  return {
+    canvas,
+    print(px: Uint8Array) {
+      for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+      for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255; // a postcard has no see-through sky
+      sg.putImageData(img, 0, 0);
+      g.imageSmoothingEnabled = false;
+      g.drawImage(small, 0, 0, W, H);
+      g.save();
+      g.translate(cx, cy); g.rotate(tilt); g.globalAlpha = 0.95;
+      g.drawImage(seal, -size / 2, -size / 2);
+      g.restore();
+      return canvas;
+    },
+  };
 }
 
-/** A name for the file: niwa-2026-12-02-143005-16x9.png */
-export function postcardName(format: Format, d = new Date()) {
+/** Develop a shot into a PNG (see createPrinter). */
+export async function develop(px: Uint8Array, shot: Shot, format: Format, seed?: number): Promise<Blob> {
+  const canvas = (await createPrinter(format, shot, seed)).print(px);
+  return new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not develop the postcard'))), 'image/png'));
+}
+
+/** A name for the file: niwa-2026-12-02-143005-16x9.png (or .mp4) */
+export function postcardName(format: Format, ext = 'png', d = new Date()) {
   const p = (n: number) => String(n).padStart(2, '0');
-  return `niwa-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${format.label.replace(':', 'x')}.png`;
+  return `niwa-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${format.label.replace(':', 'x')}.${ext}`;
 }

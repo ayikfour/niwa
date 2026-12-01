@@ -1,4 +1,8 @@
 import { ICON } from './icons';
+import { FPS, type Reel } from '../render/film';
+
+/** What the clip tray asks for: play one clip, take it off the reel, or make the whole reel into one video. */
+export interface TrayHandlers { play(id: number): void; remove(id: number): void; compile(): void }
 
 const REDUCE = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** The print's room: around it, its paper mount, between it and its actions, and the actions' column beside it (px). */
@@ -7,9 +11,9 @@ const PRINT_MARGIN = 56, PRINT_MOUNT = 14, PRINT_GAP = 22, PRINT_SIDE = 188;
 /**
  * The postcard camera's own parts of the interface: its round glass button beside More, the viewfinder's frame
  * (corner marks around the shot and a label above it; the island beyond the shot isn't drawn at all), the shutter's
- * flash, and the print: the developed postcard on a card, with Copy and Download.
+ * flash, the print (the developed postcard, or a moment's video, with Copy and Download), and a moment's clip tray.
  */
-export function createCaptureView(onOpen: () => void) {
+export function createCaptureView(onOpen: () => void, trayH: TrayHandlers) {
   const btn = document.createElement('button');
   btn.className = 'corner cam glass'; btn.innerHTML = ICON.camera;
   btn.setAttribute('aria-label', 'Postcard camera · C'); btn.title = 'Postcard camera · C';
@@ -28,7 +32,18 @@ export function createCaptureView(onOpen: () => void) {
 
   const print = document.createElement('div');
   print.className = 'print'; print.setAttribute('role', 'dialog'); print.setAttribute('aria-label', 'Your postcard');
-  document.body.append(vf, flashEl, print, btn);
+  // a moment's clips, in a glass strip above the dock: each a still of its first frame (click to play it, × to take
+  // it off), then the reel's length and Make video
+  const trayEl = document.createElement('div');
+  trayEl.className = 'tray glass'; trayEl.setAttribute('role', 'group'); trayEl.setAttribute('aria-label', 'Clips');
+  trayEl.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-t]'); if (!b) return;
+    const id = Number(b.dataset.id);
+    if (b.dataset.t === 'play') trayH.play(id);
+    if (b.dataset.t === 'remove') trayH.remove(id);
+    if (b.dataset.t === 'compile') trayH.compile();
+  });
+  document.body.append(vf, flashEl, trayEl, print, btn);
 
   let url = '', blob: Blob | null = null, name = '', copyTimer = 0, size: [number, number] = [1, 1];
   /**
@@ -36,7 +51,7 @@ export function createCaptureView(onOpen: () => void) {
    * beneath it, or in a column beside it when that lets the picture be larger (a tall card on a wide screen).
    */
   const fit = () => {
-    const img = print.querySelector<HTMLImageElement>('img');
+    const img = print.querySelector<HTMLElement>('.pf img, .pf video');
     if (!img) return;
     const [W, H] = size, room = 2 * (PRINT_MARGIN + PRINT_MOUNT);
     const below = Math.min((innerWidth - room) / W, (innerHeight - room - PRINT_GAP - 44) / H, 1);
@@ -94,15 +109,17 @@ export function createCaptureView(onOpen: () => void) {
       if (REDUCE()) return;
       flashEl.classList.remove('go'); void flashEl.offsetWidth; flashEl.classList.add('go');
     },
-    /** Show the developed postcard. */
-    print(png: Blob, fileName: string, out: readonly [number, number]) {
+    /** Show the developed postcard, or a moment's video (`video`, with what to say about it). */
+    print(file: Blob, fileName: string, out: readonly [number, number], film?: { video: true; label: string }) {
       if (url) URL.revokeObjectURL(url);
-      blob = png; name = fileName; url = URL.createObjectURL(png); size = [out[0], out[1]];
-      const kb = png.size / 1024, mb = kb > 1000 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`;
-      print.innerHTML = `<div class="pcard"><div class="pf"><img src="${url}" alt="Your postcard of the island"></div>`
-        + `<div class="pa"><span class="pn"><b>Postcard</b><span>${out[0]} × ${out[1]} · ${mb}</span></span>`
-        + `<button class="pb ghost" data-a="back" title="Back to the viewfinder · Esc">${ICON.close}<span>Retake</span></button>`
-        + `<button class="pb" data-a="copy">${ICON.copy}<span>Copy</span></button>`
+      blob = file; name = fileName; url = URL.createObjectURL(file); size = [out[0], out[1]];
+      const kb = file.size / 1024, mb = kb > 1000 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`;
+      print.innerHTML = `<div class="pcard"><div class="pf">${film
+        ? `<video src="${url}" autoplay loop muted playsinline aria-label="Your moment of the island"></video>`
+        : `<img src="${url}" alt="Your postcard of the island">`}</div>`
+        + `<div class="pa"><span class="pn"><b>${film ? 'Moment' : 'Postcard'}</b><span>${out[0]} × ${out[1]} · ${film ? `${film.label} · ` : ''}${mb}</span></span>`
+        + `<button class="pb ghost" data-a="back" title="Back to the viewfinder · Esc">${ICON.close}<span>${film ? 'Back' : 'Retake'}</span></button>`
+        + (film ? '' : `<button class="pb" data-a="copy">${ICON.copy}<span>Copy</span></button>`)
         + `<button class="pb go" data-a="download">${ICON.download}<span>Download</span></button></div></div>`;
       fit();
       print.classList.add('open'); document.body.classList.add('printing');
@@ -110,5 +127,21 @@ export function createCaptureView(onOpen: () => void) {
     },
     closePrint,
     get printing() { return print.classList.contains('open'); },
+    /** Filming: how far along (0 … 1), shown as a ring round the shutter; null when done. */
+    progress(p: number | null) {
+      const b = document.querySelector<HTMLElement>('.shoot.busy');
+      if (b) b.style.setProperty('--p', String(p ?? 0));
+    },
+    /** The clip tray shows this reel's clips (null, or an empty reel: no tray). */
+    tray(reel: Reel | null) {
+      const on = !!reel?.clips.length;
+      trayEl.classList.toggle('open', on);
+      if (!on) return;
+      const [W, H] = reel!.format.out, h = 52, w = Math.round(h * W / H), secs = reel!.seconds;
+      trayEl.innerHTML = reel!.clips.map((c, i) => `<div class="clip" style="width:${w}px;height:${h}px">`
+        + `<button class="cl" data-t="play" data-id="${c.id}" aria-label="Play clip ${i + 1}" title="Play clip ${i + 1}"><img src="${c.poster}" alt=""><span>${Math.round(c.frames / FPS)} s</span></button>`
+        + `<button class="cx" data-t="remove" data-id="${c.id}" aria-label="Remove clip ${i + 1}" title="Remove clip ${i + 1}">${ICON.close}</button></div>`).join('')
+        + `<span class="vr"></span><button class="pb go" data-t="compile">${ICON.film}<span>Make video · ${Math.round(secs)} s</span></button>`;
+    },
   };
 }
