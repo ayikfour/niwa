@@ -3,7 +3,7 @@ import { THUMB, type ThumbId } from '../render/thumbs';
 import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 import { useText } from './usage';
 
-const CATEGORIES = ['Paths', 'Water & land', 'Nature', 'Houses', 'Decor'] as const;
+const CATEGORIES = ['Paths', 'Water & land', 'Nature', 'Houses', 'Decor', 'Lights'] as const;
 type Cat = typeof CATEGORIES[number];
 /** The plants offered so far: only the trees grown to suit their place (the older models stay out of the menu). */
 const NATURE: readonly ItemId[] = ['oak'];
@@ -29,8 +29,9 @@ export function createBuildView(h: BuildViewHandlers) {
     ...NATURE.map((id) => ({ id, label: ITEMS[id].label, cat: 'Nature' as Cat })),
     // one procedural house, refined until it's right (earlier designs and sizes stay loadable but out of the menu)
     { id: 'townhouse' as const, label: ITEMS.townhouse.label, cat: 'Houses' as Cat },
-    // garden decorations (stone lantern, water features); the other object categories stay out of the menu
-    ...ITEM_IDS.filter((id) => ITEMS[id].category === 'Decor').map((id) => ({ id, label: ITEMS[id].label, cat: 'Decor' as Cat })),
+    // garden decorations (water features, field things), and the lamps on a tab of their own; the other object
+    // categories stay out of the menu
+    ...ITEM_IDS.filter((id) => ITEMS[id].category === 'Decor').map((id) => ({ id, label: ITEMS[id].label, cat: (ITEMS[id].light ? 'Lights' : 'Decor') as Cat })),
   ];
   const el = document.createElement('div'); el.className = 'v-build';
   el.innerHTML = `<div class="sgm tabs" role="tablist" aria-label="Categories"><i class="hl"></i></div><div class="grid" role="group"></div><div class="bfoot"><span class="txt"></span></div>`;
@@ -65,7 +66,7 @@ export function createBuildView(h: BuildViewHandlers) {
   const stale = new Set<Cat>(CATEGORIES);
   const footDefault = () => {
     const n = items.get(cat)!.length;
-    return `${n} ${n === 1 ? 'item' : 'items'} · press <kbd>1</kbd>${n > 1 ? `–<kbd>${n}</kbd>` : ''} to pick`;
+    return `${n} ${n === 1 ? 'item' : 'items'} · press <kbd>1</kbd>${n > 1 ? `–<kbd>${Math.min(n, 9)}</kbd>` : ''} to pick`;
   };
   let footHtml = '';
   const setFoot = (e: Entry | null) => {

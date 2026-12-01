@@ -10,6 +10,7 @@ import * as V from './buildingModels';
 import * as N from './natureModels';
 import * as GM from './gardenModels';
 import * as FM from './fieldModels';
+import * as LM from './lampModels';
 import { sakura, type Shape, type Site } from './sakura';
 import { buildShrineStudy, SELECTED_SHRINE_NUMBERS, SHRINE_STUDIES } from './shrineStudies';
 
@@ -17,7 +18,7 @@ export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
 export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 export { HOME_SIZES };
 export type HomeId = `home${typeof HOME_SIZES[number][0]}x${typeof HOME_SIZES[number][1]}`;
-export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
 export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
@@ -45,6 +46,12 @@ export interface ItemDef {
   varies?: boolean;
   /** Grows to suit where it stands (its neighbours, slope, water and the rim): built with a Site, regrown when that changes. */
   adapts?: boolean;
+  /**
+   * A lamp: how far its pool of light reaches at night (world units), the glow in the air round it
+   * (size and strength, as a share of the full halo: a small lamp's full halo would swamp it), and whether it burns
+   * an open flame (its pool flickers). Lamps list in the Build menu's Lights tab.
+   */
+  light?: { radius: number; halo: number; flame?: boolean };
   /** `shape`: a tree's height and spread, or a house's size (its storeys, frontage, blocks) and seed. */
   build(rng: Rng, site?: Site | HouseSite[], shape?: Shape & { b?: number[]; seed?: number }): Model;
 }
@@ -107,7 +114,19 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   fieldShelter: { label: 'Thatched field shelter', category: 'Buildings', grid: [3, 2], radius: 1.3, density: 0, rotates: true, build: V.fieldShelter },
   riceRack: { label: 'Rice drying rack', category: 'Buildings', grid: [3, 1], radius: 1.5, density: 0, rotates: true, build: V.riceRack },
   pondLanding: { label: 'Pond landing', category: 'Buildings', grid: [2, 2], radius: 1.2, density: 0, rotates: true, shore: 'landing', build: V.pondLanding },
-  lantern:   { label: 'Stone lantern', category: 'Decor', radius: 0.3, density: 0.08, rotates: true, build: B.lantern },
+  // lamps: a row of stone lanterns joins into one lit way; floating lanterns and the andon are the smallest lights
+  lantern:   { label: 'Stone lantern', category: 'Decor', radius: 0.18, density: 0.08, rotates: true, light: { radius: 3.2, halo: 0.65 }, build: B.lantern },
+  andon:     { label: 'Andon lamp', category: 'Decor', radius: 0.14, density: 0.08, rotates: true, light: { radius: 2.2, halo: 0.5 }, build: LM.andon },
+  chochin:   { label: 'Chōchin post', category: 'Decor', radius: 0.15, density: 0.06, rotates: true, light: { radius: 2.9, halo: 0.55 }, build: LM.chochin },
+  tsujiAndon: { label: 'Tsuji-andon', category: 'Decor', radius: 0.18, density: 0.06, rotates: true, light: { radius: 3.0, halo: 0.55 }, build: LM.tsujiAndon },
+  floatLantern: { label: 'Floating lanterns', category: 'Decor', radius: 0.32, density: 0.12, habitat: 'water', rotates: true, light: { radius: 1.3, halo: 0.32 }, build: LM.floatLanterns },
+  taimatsu:  { label: 'Taimatsu torch', category: 'Decor', radius: 0.13, density: 0.06, rotates: true, light: { radius: 3.1, halo: 0.4, flame: true }, build: LM.taimatsu },
+  takibi:    { label: 'Takibi fire', category: 'Decor', radius: 0.32, density: 0.04, rotates: true, light: { radius: 3.8, halo: 0.55, flame: true }, build: LM.takibi },
+  kagaribi:  { label: 'Kagaribi fire', category: 'Decor', radius: 0.2, density: 0.05, rotates: true, light: { radius: 3.8, halo: 0.5, flame: true }, build: LM.kagaribi },
+  // the large ones take a whole tile, so paths and plants keep off them
+  joyato:    { label: 'Jōyatō lamp', category: 'Decor', grid: [1, 1], radius: 0.5, density: 0, rotates: true, light: { radius: 4.8, halo: 0.75 }, build: LM.joyato },
+  akiba:     { label: 'Akiba lantern', category: 'Decor', grid: [1, 1], radius: 0.5, density: 0, rotates: true, light: { radius: 3.4, halo: 0.6 }, build: LM.akiba },
+  noroshi:   { label: 'Noroshi beacon', category: 'Decor', grid: [1, 1], radius: 0.5, density: 0, rotates: true, light: { radius: 5.2, halo: 0.5, flame: true }, build: LM.noroshi },
   tsukubai:  { label: 'Tsukubai basin', category: 'Decor', radius: 0.5, density: 0.05, rotates: true, build: GM.tsukubai },
   shishiOdoshi: { label: 'Shishi-odoshi', category: 'Decor', radius: 0.55, density: 0.05, rotates: true, build: GM.shishiOdoshi },
   scarecrow: { label: 'Scarecrow', category: 'Decor', radius: 0.3, density: 0.04, rotates: true, varies: true, build: FM.scarecrow },

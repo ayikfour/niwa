@@ -19,8 +19,13 @@ export interface Model {
   /** Local points that glow at night (windows, lamps) — used by milestone 4. */
   lights: THREE.Vector3[];
   chimney?: THREE.Vector3;
-  /** Moving parts (a shishi-odoshi tipping, water trickling), run each frame with the time in seconds. */
-  animate?: (t: number) => void;
+  /** A signal fire's smoke: where its column starts (local space), rising while the fire burns. */
+  plume?: THREE.Vector3;
+  /**
+   * Moving parts (a shishi-odoshi tipping, water trickling), run each frame with the time in seconds. `burn` is how
+   * well an open fire is burning (1 dry; 0 put out by rain; see Objects.update).
+   */
+  animate?: (t: number, burn?: number) => void;
   /** A grown tree's crown as it came out (world units, offset from where it stands): for the reflections. */
   crown?: { x: number; z: number; r: number; top: number };
   /** A grown tree's extent (world units, relative to where it stands): the box its handles are drawn on. */
@@ -39,6 +44,8 @@ export interface Model {
 const UP = new THREE.Vector3(0, 1, 0), WHITE = new THREE.Color(1, 1, 1);
 const tuftMat = toonMat({ map: atlas, alphaTest: 0.5, vertexColors: true, billboard: 'upright', side: THREE.DoubleSide });
 export const glassMat = new THREE.MeshBasicMaterial({ color: '#f4d48a' });
+/** Lamp paper (an andon, a chōchin, a long bridge's lanterns): cream by day, lit at night (main.ts). */
+export const lanternPaper = new THREE.MeshBasicMaterial({ color: '#e6d8b8' });
 
 const put = <T extends THREE.Object3D>(o: T, parent: THREE.Object3D, x = 0, y = 0, z = 0) => { o.position.set(x, y, z); parent.add(o); return o; };
 const tbox = (w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) =>
@@ -550,16 +557,17 @@ export function torii(_rng: Rng): Model {
   return finish(root);
 }
 
-/** Stone tōrō: broad cap, open lamp box and a warm light at night. */
+/** Stone tōrō: broad cap, open lamp box and a warm light at night. Stands a little over a house door. */
 export function lantern(_rng: Rng): Model {
   const root = new THREE.Group(), stone = texMat('stone', '#92958a'), cap = colMat('#6c726d');
   tbox(0.42, 0.12, 0.42, stone, 0, 0.06, 0, root);
   tbox(0.18, 0.75, 0.18, stone, 0, 0.48, 0, root);
   tbox(0.46, 0.1, 0.46, cap, 0, 0.88, 0, root);
   tbox(0.28, 0.27, 0.28, glassMat, 0, 1.06, 0, root);
-  for (const x of [-0.17, 0.17]) for (const z of [-0.17, 0.17]) tbox(0.055, 0.3, 0.055, stone, x, 1.06, z, root);
+  for (const x of [-0.17, 0.17]) for (const z of [-0.17, 0.17]) tbox(0.075, 0.3, 0.075, stone, x, 1.06, z, root);
   tbox(0.58, 0.09, 0.58, cap, 0, 1.25, 0, root);
   put(new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.25, 4).rotateY(Math.PI / 4), stone), root, 0, 1.4, 0);
   tbox(0.12, 0.07, 0.12, cap, 0, 1.55, 0, root);
+  root.scale.setScalar(0.5);
   return finish(root, undefined, { lights: [new THREE.Vector3(0, 1.06, 0)] });
 }

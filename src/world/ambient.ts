@@ -4,6 +4,9 @@ import { NOISE, U } from '../render/shared';
 import { Surface, World, HALF, N } from './world';
 
 const PUFFS = 22, MAX_CHIMNEYS = 12, FLIES = 44;
+/** A signal fire's smoke: a denser, taller column than a chimney's, counted apart from them. */
+const SIGNAL_PUFFS = 48, MAX_SIGNALS = 8;
+const STEAM_PUFFS = 16, MAX_STEAM = 12;
 
 /** Soft round puffs, dithered out as they rise; tinted by the time of day like everything else. */
 const smokeMat = new THREE.ShaderMaterial({
@@ -23,6 +26,41 @@ const smokeMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false,
 });
 
+/** Signal smoke: broad dark billows, lit orange at the foot by their fire, paling as they climb. */
+const signalMat = new THREE.ShaderMaterial({
+  uniforms: { uTint: U.uTint, uPx: { value: 1 }, uAmount: { value: 0 } },
+  vertexShader: `attribute float aLife; uniform float uPx; varying float vLife;
+    void main(){ vLife = aLife; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = (4.0 + aLife * 13.0) * uPx; }`,
+  fragmentShader: `${NOISE} uniform vec3 uTint; uniform float uAmount; varying float vLife;
+    void main(){
+      vec2 d = gl_PointCoord - 0.5; if (dot(d, d) > 0.25) discard;
+      float a = (1.0 - vLife * vLife) * 0.85 * smoothstep(0.0, 0.05, vLife) * uAmount;
+      if (bayer4(gl_FragCoord.xy) >= a) discard;
+      // (it must still show against the night: the tint dims it only so far)
+      vec3 c = mix(vec3(0.36, 0.34, 0.34), vec3(0.66, 0.66, 0.69), vLife) * max(uTint, vec3(0.62));
+      c = mix(vec3(0.95, 0.5, 0.2), c, smoothstep(0.02, 0.22, vLife));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+  transparent: true, depthWrite: false,
+});
+
+/** Steam off a fire the rain is putting out: small pale puffs, gone in a moment. */
+const steamMat = new THREE.ShaderMaterial({
+  uniforms: { uTint: U.uTint, uPx: { value: 1 } },
+  vertexShader: `attribute float aLife; attribute float aAmount; uniform float uPx; varying float vLife; varying float vAmount;
+    void main(){ vLife = aLife; vAmount = aAmount; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = (3.0 + aLife * 6.0) * uPx; }`,
+  fragmentShader: `${NOISE} uniform vec3 uTint; varying float vLife; varying float vAmount;
+    void main(){
+      vec2 d = gl_PointCoord - 0.5; if (dot(d, d) > 0.25) discard;
+      float a = (1.0 - vLife) * 0.9 * smoothstep(0.0, 0.1, vLife) * vAmount;
+      if (bayer4(gl_FragCoord.xy) >= a) discard;
+      gl_FragColor = vec4(vec3(0.88, 0.9, 0.93) * max(uTint, vec3(0.65)), 1.0);
+    }`,
+  transparent: true, depthWrite: false,
+});
+
 /** Fireflies glow on their own: not tinted, a bright core blinking slowly. */
 const flyMat = new THREE.ShaderMaterial({
   uniforms: { uPx: { value: 1 } },
@@ -34,12 +72,16 @@ const flyMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false,
 });
 
-/** Chimney smoke and fireflies. */
+/** Chimney smoke, signal fires' smoke, the steam off doused fires, and fireflies. */
 export class Ambient {
   readonly group = new THREE.Group();
   private smoke: THREE.Points;
   private puffs = Array.from({ length: PUFFS * MAX_CHIMNEYS }, (_, i) => ({ life: (i % PUFFS) / PUFFS, dx: Math.random() - 0.5, dz: Math.random() - 0.5, w: Math.random() }));
   private flies: THREE.Points;
+  private signal: THREE.Points;
+  private billows = Array.from({ length: SIGNAL_PUFFS * MAX_SIGNALS }, (_, i) => ({ life: (i % SIGNAL_PUFFS) / SIGNAL_PUFFS, dx: Math.random() - 0.5, dz: Math.random() - 0.5, w: Math.random(), fed: true }));
+  private steam: THREE.Points;
+  private wisps = Array.from({ length: STEAM_PUFFS * MAX_STEAM }, (_, i) => ({ life: (i % STEAM_PUFFS) / STEAM_PUFFS, dx: Math.random() - 0.5, dz: Math.random() - 0.5 }));
   private anchors: { x: number; y: number; z: number; ph: number; sp: number }[] = [];
   private t = 0;
 
@@ -52,8 +94,16 @@ export class Ambient {
     fg.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(FLIES * 3), 3));
     fg.setAttribute('aGlow', new THREE.Float32BufferAttribute(new Float32Array(FLIES), 1));
     this.flies = new THREE.Points(fg, flyMat);
-    this.smoke.frustumCulled = this.flies.frustumCulled = false;
-    this.group.add(this.smoke, this.flies);
+    const bg = new THREE.BufferGeometry();
+    bg.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(SIGNAL_PUFFS * MAX_SIGNALS * 3), 3));
+    bg.setAttribute('aLife', new THREE.Float32BufferAttribute(new Float32Array(SIGNAL_PUFFS * MAX_SIGNALS), 1));
+    this.signal = new THREE.Points(bg, signalMat);
+    const wg = new THREE.BufferGeometry();
+    wg.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(STEAM_PUFFS * MAX_STEAM * 3), 3));
+    for (const name of ['aLife', 'aAmount']) wg.setAttribute(name, new THREE.Float32BufferAttribute(new Float32Array(STEAM_PUFFS * MAX_STEAM), 1));
+    this.steam = new THREE.Points(wg, steamMat);
+    this.smoke.frustumCulled = this.flies.frustumCulled = this.signal.frustumCulled = this.steam.frustumCulled = false;
+    this.group.add(this.smoke, this.flies, this.signal, this.steam);
     this.placeFlies();
   }
 
@@ -77,9 +127,52 @@ export class Ambient {
     }
   }
 
+  /** Steam off doused fires (w: how thickly), only where there was a flame to put out: after dusk. */
+  private updateSteam(dt: number, from: THREE.Vector4[], night: number, px: number, wind: number) {
+    const lit = THREE.MathUtils.smoothstep(night, 0.2, 0.75), n = Math.min(from.length, MAX_STEAM);
+    this.steam.visible = n > 0 && lit > 0.02;
+    if (!this.steam.visible) return;
+    steamMat.uniforms.uPx.value = px;
+    const g = this.steam.geometry.attributes, at = g.position as THREE.BufferAttribute, age = g.aLife as THREE.BufferAttribute, thick = g.aAmount as THREE.BufferAttribute;
+    for (let c = 0; c < n; c++) for (let k = 0; k < STEAM_PUFFS; k++) {
+      const i = c * STEAM_PUFFS + k, p = this.wisps[i], o = from[c];
+      p.life += Math.max(0, dt) / 1.6;
+      if (p.life >= 1) { p.life %= 1; p.dx = Math.random() - 0.5; p.dz = Math.random() - 0.5; }
+      const l = p.life;
+      at.setXYZ(i, o.x + p.dx * (0.15 + l * 0.5) + l * l * 0.3 * wind, o.y + l * 0.85, o.z + p.dz * (0.15 + l * 0.5) - l * l * 0.12 * wind);
+      age.setX(i, l); thick.setX(i, o.w * lit);
+    }
+    this.steam.geometry.setDrawRange(0, n * STEAM_PUFFS);
+    at.needsUpdate = age.needsUpdate = thick.needsUpdate = true;
+  }
+
+  /** Signal smoke rises while the fires burn (they catch with the dusk): each fire owns SIGNAL_PUFFS billows. */
+  private updateSignals(dt: number, fires: THREE.Vector3[], feed: number[], night: number, px: number, wind: number) {
+    const lit = THREE.MathUtils.smoothstep(night, 0.2, 0.75), n = Math.min(fires.length, MAX_SIGNALS);
+    this.signal.visible = n > 0 && lit > 0.02;
+    if (!this.signal.visible) return;
+    signalMat.uniforms.uPx.value = px; signalMat.uniforms.uAmount.value = lit;
+    const at = this.signal.geometry.attributes.position as THREE.BufferAttribute, age = this.signal.geometry.attributes.aLife as THREE.BufferAttribute;
+    for (let c = 0; c < n; c++) for (let k = 0; k < SIGNAL_PUFFS; k++) {
+      const i = c * SIGNAL_PUFFS + k, p = this.billows[i], o = fires[c];
+      p.life += Math.max(0, dt) / 8; // (never backward: a billow below 0 wouldn't be seen again for as long)
+      // (each billow rises off the fire as it was then: a doused one sends up no more, and the last drift away)
+      if (p.life >= 1) { p.life -= 1; p.w = Math.random(); p.dx = Math.random() - 0.5; p.dz = Math.random() - 0.5; p.fed = Math.random() < (feed[c] ?? 1); }
+      // a column that climbs steadily, rolling a little, and only leans over as the wind rises
+      const l = p.life, lean = 0.2 + wind * 0.8, roll = Math.sin(this.t * 0.7 + p.w * 6 + l * 5) * 0.14 * l;
+      at.setXYZ(i, o.x + l * l * 1.2 * lean + p.dx * (0.12 + l * 0.55) + roll, o.y + l * (4 - l * 0.8) / (0.8 + lean * 0.35),
+        o.z - l * l * 0.45 * lean + p.dz * (0.12 + l * 0.55) + roll * 0.5);
+      age.setX(i, p.fed ? l : 1); // (at the end of its life a billow isn't drawn)
+    }
+    this.signal.geometry.setDrawRange(0, n * SIGNAL_PUFFS);
+    at.needsUpdate = age.needsUpdate = true;
+  }
+
   /** `night` 0..1, `flies` 0..1 for the season, `px` = render pixels per art pixel, `wind` bends the smoke. */
-  update(dt: number, chimneys: THREE.Vector3[], night: number, flies: number, px: number, wind = 0.6) {
+  update(dt: number, chimneys: THREE.Vector3[], night: number, flies: number, px: number, wind = 0.6, signals: THREE.Vector3[] = [], feed: number[] = [], steam: THREE.Vector4[] = []) {
     this.t += dt;
+    this.updateSignals(dt, signals, feed, night, px, wind);
+    this.updateSteam(dt, steam, night, px, wind);
     smokeMat.uniforms.uPx.value = flyMat.uniforms.uPx.value = px;
 
     // smoke: each chimney owns PUFFS particles that rise, drift downwind and widen

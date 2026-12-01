@@ -294,6 +294,10 @@ const TOON_BODY = `
       float q = floor(min(total * 2.0, 1.5) * 4.0 + bayer4(gl_FragCoord.xy) * 0.95) / 4.0; // the core overshoots: hot
       vec3 lampColor = (uLampColor * lantern + uWindowLightColor * windowLight) / total;
       vec3 lit = mix(albedo, vec3(dot(albedo, vec3(0.299, 0.587, 0.114))), uLampHue);
+#ifdef ON_WATER
+      // water gives back the flame's colour, not its own blue-green (mixed with that, a pool came out milky)
+      lit = vec3(dot(albedo, vec3(0.299, 0.587, 0.114))) * 0.45;
+#endif
       c += lit * lampColor * q * uNight * 1.25;
     }
     }
@@ -725,7 +729,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
       (pathFallback ? '\n  if (sampledDiffuseColor.a < 0.5) diffuseColor = vec4(uPathFallback, 1.0);' : ''));
     if (pathFallback) { s.uniforms.uPathFallback = { value: new THREE.Color(pathFallback) }; fs = 'uniform vec3 uPathFallback;\n' + fs; }
     if (pathCodes) fs = PADDY_WATER_HEAD + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + PADDY_WATER_BODY);
-    if (water) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
+    if (water) fs = '#define ON_WATER\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
     if (billboard && wave) fs = 'varying float vWave;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= 1.0 + 0.3 * vWave;');
     if (rock) fs = 'uniform sampler2D uRockMap;\nvarying float vLip;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + ROCK_BODY);
     if (clumps) fs = 'uniform vec3 uAccent; uniform float uAccentShare; uniform float uAccentOn;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + CLUMP_BODY);

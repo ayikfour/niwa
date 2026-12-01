@@ -55,7 +55,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       tBlur: { value: blurB.texture }, uTiltBlur: { value: 0 }, uFocus: { value: new THREE.Vector2() }, uFocusSize: { value: 0.35 },
-      // halos: the on-screen night lamps, already projected to art pixels (x, y, depth, 1 lantern / 0 window) by setHalos
+      // halos: the on-screen night lamps, already projected to art pixels (x, y, depth, a lamp's halo share / 0 window) by setHalos
       uHalos: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uHaloCount: { value: 0 },
       uNight: U.uNight, uLampColor: U.uLampColor, uPxPerUnit: { value: 32 }, uDepthTol: { value: 0.002 }, uHalo: { value: 0 }, uHaloSize: { value: 1 },
       tGlow: { value: null as THREE.Texture | null }, uGlowOn: { value: 0 },
@@ -240,14 +240,14 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
         for (int i = 0; i < ${MAX_LAMPS}; i++) {
           if (i >= uHaloCount) break;
           vec4 h = uHalos[i];
-          bool lantern = h.w > 0.5;
+          bool lantern = h.w > 0.0; // (its w: a lamp's share of the full halo)
           vec2 dv = px + 0.5 - h.xy;
-          float r = uHaloSize * uPxPerUnit * (lantern ? 1.0 : 0.65), d2 = dot(dv, dv);
+          float r = uHaloSize * uPxPerUnit * (lantern ? h.w : 0.65), d2 = dot(dv, dv);
           if (d2 >= r * r) continue;
           float d = sqrt(d2) / r;
           if (D(floor(h.xy)) < h.z - uDepthTol * (lantern ? 1.0 : 2.5)) continue; // windows sit under eaves
           float f = 1.0 - d, flicker = 0.85 + 0.15 * vnoise(vec2(uTime * 3.1 + float(i) * 7.3, float(i) * 1.7));
-          glow += f * f * flicker * (lantern ? 1.0 : 0.45);
+          glow += f * f * flicker * (lantern ? h.w : 0.45);
         }
         return glow;
       }
@@ -284,7 +284,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
      * Project the night lamps for the halos once per frame (not once per art pixel): their art-pixel position and
      * depth, keeping only those whose glow reaches the screen. `viewProj` is the render camera's, this frame.
      */
-    setHalos(lamps: THREE.Vector4[], kinds: number[], count: number, viewProj: THREE.Matrix4, pxPerUnit: number, depthTol: number) {
+    setHalos(lamps: THREE.Vector4[], kinds: number[], shares: number[], count: number, viewProj: THREE.Matrix4, pxPerUnit: number, depthTol: number) {
       const u = mat.uniforms, res = u.uRes.value as THREE.Vector2, out = u.uHalos.value as THREE.Vector4[];
       u.uPxPerUnit.value = pxPerUnit; u.uDepthTol.value = depthTol;
       let n = 0;
@@ -293,7 +293,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
         hv.set(lamps[i].x, lamps[i].y, lamps[i].z).applyMatrix4(viewProj);
         const x = (hv.x * 0.5 + 0.5) * res.x, y = (hv.y * 0.5 + 0.5) * res.y, r = u.uHaloSize.value * pxPerUnit;
         if (x < -r || y < -r || x > res.x + r || y > res.y + r) continue;
-        out[n++].set(x, y, hv.z * 0.5 + 0.5, kinds[i] === 1 ? 1 : 0);
+        out[n++].set(x, y, hv.z * 0.5 + 0.5, kinds[i] === 1 ? shares[i] : 0);
       }
       u.uHaloCount.value = n;
     },

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { CameraRig } from '../render/camera';
-import { makeRng } from '../render/shared';
+import { makeRng, U } from '../render/shared';
 import { BridgeKind, bridgeUnderpass, deckCode, linkBit, pickDeck, straightDeck, type BridgeTile, type DeckProfile } from '../world/bridges';
 import { pickStoneDeck } from '../world/stoneBridge';
 import { Editor } from '../world/edit';
@@ -1034,6 +1034,8 @@ export class Tools {
     }
     // (placing it may rebuild parts of it to suit the spot, a waterwheel's frame to the water: ghost those too)
     this.objects.place(this.ghost.model.root, r);
+    // (and its moving parts show as they are now: a fire basket is unlit by day, or in the rain)
+    this.ghost.model.animate?.(U.uTime.value, this.objects.kindled);
     this.ghostify(this.ghost);
     for (const { m, base } of this.ghost.mats) { m.color.copy(base); if (!ok) m.color.multiply(GHOST_BAD); }
   }
