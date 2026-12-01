@@ -6,7 +6,7 @@ const GROUPS: [string, Row[]][] = [
     ['v', 'V', 'Another design'], ['x', 'X|Right-click', 'Erase'], ['escape', 'Esc', 'Close, then Done'],
   ]],
   ['Camera', [
-    ['drag', 'Drag', 'Pan, or move a thing'], ['w a s d', 'W|A|S|D', 'Pan'], ['wheel', 'Wheel|Pinch', 'Zoom'], ['+ - =', '+|−', 'Zoom in and out'], ['q e', 'Q|E', 'Turn the view 90°'],
+    ['drag', 'Drag', 'Pan, or move a thing'], ['w a s d', 'W|A|S|D', 'Pan'], ['wheel', 'Wheel|Pinch', 'Zoom'], ['+ - =', '+|−', 'Zoom in and out'], ['q e', 'Q|E', 'Turn the view 90°'], ['c', 'C', 'Postcard camera'],
   ]],
   ['Garden', [
     ['undo', '⌘|Z', 'Undo'], ['redo', '⇧|⌘|Z', 'Redo'], ['delete backspace', 'Delete', 'Erase the selection'], ['p', 'P', 'Pause or play time'], ['?', '?', 'This sheet'],

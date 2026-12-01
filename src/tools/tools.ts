@@ -158,7 +158,7 @@ export class Tools {
     this.hideOverlay();
 
     // Registered before the camera's listeners, so a press on an object can claim the drag.
-    el.addEventListener('pointermove', (e) => { this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey; });
+    el.addEventListener('pointermove', (e) => { if (this.paused) return; this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey; });
     el.addEventListener('pointerleave', () => { if (!this.down && !this.grab && !this.bridgeGrab) this.pointer = null; });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     // Shift held (straight strokes: a path, fence or bund locks to one axis): read on the press and as the key goes
@@ -167,6 +167,7 @@ export class Tools {
     addEventListener('keydown', shiftKey); addEventListener('keyup', shiftKey);
     addEventListener('blur', () => { this.shift = false; });
     el.addEventListener('pointerdown', (e) => {
+      if (this.paused) return;
       this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey;
       if (e.button === 2) { this.deleteOnce(); return; }
       if (e.button !== 0) return;
@@ -186,6 +187,18 @@ export class Tools {
       else up();
     });
   }
+
+  /**
+   * The island is being looked at, not edited (a viewfinder is framing a shot): no tool, no selection, nothing
+   * hovered or outlined, and presses only pan the view.
+   */
+  get paused() { return this._paused; }
+  set paused(on: boolean) {
+    if (on === this._paused) return;
+    if (on) { this.setTool(null); this.selected = null; this.selectedBridge = null; this.hovered = null; this.hoveredBridge = false; this.pointer = null; this.onChange?.(); }
+    this._paused = on;
+  }
+  private _paused = false;
 
   /** Left-drag pans the camera only with the hand tool, and not while holding an object. */
   get panning() { return this.tool === null && !this.grab && !this.bridgeGrab; }

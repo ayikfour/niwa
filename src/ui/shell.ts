@@ -6,7 +6,12 @@ import { WORLD_TOOLS, type Tools, type ToolId } from '../tools/tools';
 import type { SeasonName } from '../world/seasons';
 import type { Clock } from '../world/sky';
 import type { WeatherKind } from '../world/weather';
+import { develop, FORMATS, postcardName, shotOf, type Shot } from '../render/postcard';
+import { SHOT_ZOOM } from '../render/camera';
 import { createBuildView } from './buildView';
+import { createCaptureView } from './captureView';
+import { createLensView } from './lensView';
+import { keepLens, type Lens } from '../render/lens';
 import { createCursorHint } from './cursorHint';
 import { act, createDock, DIVIDER, done, type PillSpec } from './dock';
 import { ICON } from './icons';
@@ -29,6 +34,31 @@ export interface ShellDeps {
   reset(): void;
   /** Where a point in the world shows on screen (client pixels). */
   toScreen(p: Vector3): Vector2;
+  /** The postcard camera's viewfinder. */
+  capture: {
+    /** Frame `shot` at `zoom` (the island stops taking edits), change it, or put the viewfinder away. */
+    open(shot: Shot, zoom: number): void;
+    set(shot: Shot): void;
+    /** Glide the shot's zoom to `z` (a share of the game's own pixel density). */
+    zoom(z: number): void;
+    close(): void;
+    /** Where the shot shows on screen (client pixels). */
+    rect(): { x: number; y: number; w: number; h: number };
+    /** The shot's art pixels as the next frame draws them (rows bottom-up, RGBA). */
+    shoot(): Promise<Uint8Array>;
+  };
+  /** How the postcard is finished (the viewfinder applies it while it's up). */
+  lens: Lens;
+}
+
+/** The viewfinder's format and zoom are kept for next time. */
+const CAP_KEY = 'niwa:postcard';
+const clampZoom = (z: unknown) => (typeof z === 'number' && Number.isFinite(z) ? Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], z)) : 1);
+function readCap() {
+  try {
+    const v = JSON.parse(localStorage.getItem(CAP_KEY) ?? '{}');
+    return { fmt: v.fmt >= 0 && v.fmt < FORMATS.length ? v.fmt as number : 0, zoom: clampZoom(v.zoom) };
+  } catch { return { fmt: 0, zoom: 1 }; }
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
@@ -51,6 +81,8 @@ export function createShell(d: ShellDeps) {
     thumbs: d.thumbs, cancelThumbs: d.cancelThumbs, brush: () => tools.brush,
   });
   const sceneView = createSceneView(clock, d.scene);
+  let lensTimer = 0;
+  const lensView = createLensView(d.lens, () => { clearTimeout(lensTimer); lensTimer = window.setTimeout(() => keepLens(d.lens), 300); });
   const keys = createKeysView();
   let season: SeasonName = 'spring';
   /** The item in hand when Erase was switched on from it (Erase off goes back to it). */
@@ -59,6 +91,7 @@ export function createShell(d: ShellDeps) {
   const views = {
     build: { label: 'Build', el: build.el, shown: (on: boolean) => build.shown(on) },
     scene: { label: 'Time, weather and season', el: sceneView.el, shown: (on: boolean) => { if (on) sceneView.shown(); } },
+    lens: { label: 'Lens', el: lensView.el, shown: (on: boolean) => { if (on) lensView.shown(); } },
     keys: { label: 'Keyboard shortcuts', el: keys.el, shown: (on: boolean) => { if (!on) keys.clear(); } },
   };
   type View = keyof typeof views;
@@ -80,6 +113,58 @@ export function createShell(d: ShellDeps) {
   };
   const toggleView = (v: View) => (panel.view === v ? closePanel() : openView(v));
 
+  // ---------- the postcard camera ----------
+  /** The viewfinder's format and zoom (null: the viewfinder is away). */
+  let cap: { fmt: number; zoom: number } | null = null, shooting = false, keepTimer = 0;
+  const capView = createCaptureView(() => openCapture());
+  const shotNow = () => shotOf(FORMATS[cap!.fmt]);
+  const keepCap = () => { clearTimeout(keepTimer); keepTimer = window.setTimeout(() => { try { localStorage.setItem(CAP_KEY, JSON.stringify(cap ?? readCap())); } catch { /* not kept */ } }, 400); };
+  const layout = () => {
+    if (!cap) return;
+    const f = FORMATS[cap.fmt], r = d.capture.rect();
+    // the how-to beside the label, when the frame is wide enough to hold both
+    capView.frame(r, `<b>${f.label}</b><span>${f.out[0]} × ${f.out[1]}</span><span>${f.use}</span>${r.w >= 720 ? '<em>Drag to frame · click to focus · wheel to zoom</em>' : ''}`);
+  };
+  const setFormat = (fmt: number) => {
+    if (!cap || cap.fmt === fmt) return;
+    cap.fmt = fmt; keepCap();
+    d.capture.set(shotNow()); layout(); dock.render(specs(), fill);
+  };
+  function openCapture() {
+    if (cap) return;
+    closePanel(); more.close();
+    cap = readCap();
+    d.capture.open(shotNow(), cap.zoom);
+    capView.show(true); layout(); sync();
+  }
+  const closeCapture = () => {
+    if (!cap) return false;
+    cap = null; closePanel();
+    d.capture.close(); capView.show(false); sync();
+    return true;
+  };
+  const shoot = async () => {
+    if (!cap || shooting) return;
+    shooting = true; closePanel();
+    const f = FORMATS[cap.fmt], shot = shotNow();
+    capView.flash();
+    try {
+      const png = await develop(await d.capture.shoot(), shot, f);
+      if (cap) capView.print(png, postcardName(f), f.out);
+    } finally { shooting = false; }
+  };
+  addEventListener('resize', layout);
+  // click the shot (a press that doesn't drag) to choose what's sharp
+  let press: { x: number; y: number; t: number } | null = null;
+  tools.el.addEventListener('pointerdown', (e) => { press = cap && e.button === 0 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; });
+  tools.el.addEventListener('pointerup', (e) => {
+    if (!cap || !press || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4 || performance.now() - press.t > 500) return;
+    const r = d.capture.rect(), fx = (e.clientX - r.x - r.w / 2) / (r.w / 2), fy = -(e.clientY - r.y - r.h / 2) / (r.h / 2);
+    if (Math.abs(fx) > 1 || Math.abs(fy) > 1) return;
+    d.lens.focusX = fx; d.lens.focusY = fy; keepLens(d.lens);
+    capView.focusAt(e.clientX, e.clientY);
+  });
+
   const more = createMore({
     shortcuts: () => openView('keys'),
     hints: (on) => hint.setEnabled(on),
@@ -91,8 +176,12 @@ export function createShell(d: ShellDeps) {
   const thumbHtml = (id: string | null) => `<span class="th">${id ? `<canvas width="40" height="40" data-thumb="${id}"></canvas>` : ''}</span>`;
   const deselect = () => { tools.selected = null; tools.selectedBridge = null; tools.onChange?.(); };
   const dock = createDock((a, b) => {
-    if (a === 'build') toggleView('build');
+    if (a.startsWith('fmt:')) setFormat(+a.slice(4));
+    else if (a === 'shoot') void shoot();
+    else if (a === 'capture-done') closeCapture();
+    else if (a === 'build') toggleView('build');
     else if (a === 'scene') toggleView('scene');
+    else if (a === 'lens') toggleView('lens');
     else if (a === 'undo') { history.undo(); tools.validateSelection(); }
     else if (a === 'redo') { history.redo(); tools.validateSelection(); }
     else if (a === 'erase') {
@@ -106,7 +195,27 @@ export function createShell(d: ShellDeps) {
     void b;
   });
 
+  /** A row of choices in a pill (one is on). */
+  const seg = (name: string, label: string, items: { html: string; title?: string }[], on: number, act: string) =>
+    `<div class="seg ${name}" role="radiogroup" aria-label="${label}">${items.map((it, i) =>
+      `<button role="radio" aria-checked="${i === on}" data-act="${act}:${i}"${it.title ? ` title="${it.title}"` : ''}>${it.html}</button>`).join('')}</div>`;
+  /** A format's shape, drawn small. */
+  const ratio = (w: number, h: number) => { const m = Math.max(w, h); return `<i class="ar" style="width:${Math.round(14 * w / m)}px;height:${Math.round(14 * h / m)}px"></i>`; };
+  const sceneBtn = `<button class="fill sc" data-act="scene" aria-label="Time, weather and season"><i class="dot"></i><b></b><span class="t"></span></button>`;
+
   const specs = (): PillSpec[] => {
+    if (cap) {
+      return [
+        { key: 'how-0', kind: 'acts', html: seg('fmt', 'Format', FORMATS.map((f) => ({ html: `${ratio(f.out[0], f.out[1])}${f.label}`, title: `${f.use} · ${f.out[0]} × ${f.out[1]}` })), cap.fmt, 'fmt') },
+        { key: 'how-1', kind: 'slider', slider: { id: 'shot-zoom', options: {
+          label: 'Zoom', min: Math.round(SHOT_ZOOM[0] * 100), max: Math.round(SHOT_ZOOM[1] * 100), step: 1, value: Math.round(cap.zoom * 100), width: 172,
+          format: (n) => `${n}%`, onInput: (n) => d.capture.zoom(n / 100),
+        } } },
+        { key: 'how-2', kind: 'btn', html: sceneBtn },
+        { key: 'how-3', kind: 'btn', html: `<button class="fill lens" data-act="lens" aria-label="Lens: focus and light">${ICON.lens}Lens</button>` },
+        { key: 'do', kind: 'acts', html: `<button class="shoot" data-act="shoot" aria-label="Take the postcard · Space" title="Take the postcard · Space"></button>` + DIVIDER + done('capture-done', ICON.check) },
+      ];
+    }
     const t = tools.tool, sel = tools.selection;
     if (t) {
       const erasing = t === 'delete';
@@ -151,14 +260,14 @@ export function createShell(d: ShellDeps) {
     }
     return [
       { key: 'what', kind: 'btn', html: `<button class="fill build" data-act="build"><span class="chip">${ICON.plus}</span>Build</button>` },
-      { key: 'how-0', kind: 'btn', html: `<button class="fill sc" data-act="scene" aria-label="Time, weather and season"><i class="dot"></i><b></b><span class="t"></span></button>` },
+      { key: 'how-0', kind: 'btn', html: sceneBtn },
       { key: 'do', kind: 'acts', html: act('erase', 'Erase · X', ICON.erase) + DIVIDER + act('undo', 'Undo · ⌘Z', ICON.undo) + act('redo', 'Redo · ⇧⌘Z', ICON.redo) },
     ];
   };
 
   /** The live parts of the pills: the clock, the hint line, thumbnails, buttons' states, slider values. */
   const fill = () => {
-    const sc = dock.pill('how-0')?.querySelector<HTMLElement>('.sc');
+    const sc = dock.el.querySelector<HTMLElement>('.pill:not(.leaving) .sc');
     if (sc) {
       sc.style.setProperty('--sd', SEASON_DOT[season]);
       sc.querySelector('b')!.textContent = SEASONS[season].label;
@@ -197,7 +306,7 @@ export function createShell(d: ShellDeps) {
     if (tools.tool !== 'delete') before = null;
     build.setTool(tools.tool);
     dock.render(specs(), fill);
-    dock.setOpen(panel.view === 'build' || panel.view === 'scene' ? panel.view : null);
+    dock.setOpen(panel.view === 'build' || panel.view === 'scene' || panel.view === 'lens' ? panel.view : null);
   };
 
   // ---------- the hint by the cursor ----------
@@ -220,7 +329,7 @@ export function createShell(d: ShellDeps) {
   addEventListener('pointerdown', (e) => {
     if (!panel.view) return;
     const n = e.target as Node;
-    if (panel.contains(n) || dock.el.contains(n)) return;
+    if (panel.contains(n) || dock.el.contains(n) || capView.button.contains(n)) return;
     closePanel();
     if (n === tools.el) { e.stopPropagation(); e.preventDefault(); }
   }, true);
@@ -240,9 +349,15 @@ export function createShell(d: ShellDeps) {
     key(e: KeyboardEvent) {
       const k = e.key.toLowerCase();
       if (panel.view === 'keys' && k !== 'escape' && e.key !== '?') { e.preventDefault(); keys.keydown(e); return true; }
-      if (k === 'escape') return more.close() || closePanel();
+      if (k === 'escape') return more.close() || closePanel() || capView.closePrint() || closeCapture();
       if (e.metaKey || e.ctrlKey || e.altKey) return false;
       if (e.key === '?') { toggleView('keys'); return true; }
+      if (k === 'c') { if (cap) closeCapture(); else openCapture(); return true; }
+      if (cap) {
+        // the viewfinder: Space takes the postcard; the camera's keys (pan, turn, + −) and P still work
+        if (e.key === ' ') { e.preventDefault(); if (!capView.printing) void shoot(); return true; }
+        return k === 'b';
+      }
       if (k === 'b') { toggleView('build'); return true; }
       if (panel.view === 'build' && /^[1-9]$/.test(k)) return build.pick(+k);
       if (k === 'x' && tools.tool !== 'delete') before = tools.tool;
@@ -254,6 +369,15 @@ export function createShell(d: ShellDeps) {
     invalidateThumbs() { build.invalidate(); dock.el.querySelectorAll<HTMLCanvasElement>('canvas[data-thumb]').forEach((c) => { c.dataset.ready = ''; c.dataset.asked = ''; }); fill(); },
     /** The panel or menu is open (Escape closes it before anything else). */
     get busy() { return !!panel.view || more.open; },
+    /** The viewfinder is framing a shot. */
+    get capturing() { return cap !== null; },
+    /** The shot's zoom was set (the wheel, a pinch, + −, or the slider): the slider follows, and it's kept. */
+    shotZoomed(z: number) {
+      if (!cap) return;
+      cap.zoom = z; keepCap();
+      const sl = dock.slider('how-1'), n = Math.round(z * 100);
+      if (sl && Math.abs(sl.get() - n) >= 1) sl.set(n);
+    },
     setSeason(s: SeasonName) { season = s; sceneView.setSeason(s); dock.render(specs(), fill); },
     setLetChange(on: boolean) { sceneView.setLetChange(on); },
     setWeather(k: WeatherKind) { sceneView.setWeather(k); },

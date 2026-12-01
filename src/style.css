@@ -189,6 +189,8 @@ kbd { font: 500 11px/1 var(--f-ui); padding: 2px 5px; border-radius: 4px; backgr
 .corner svg { width: 21px; height: 21px; }
 .corner[aria-expanded="true"] { background: var(--g-on); }
 body.tuning-open .corner, body.tuning-open .menu { right: 316px; }
+.corner.cam { right: 92px; }
+body.tuning-open .corner.cam { right: 382px; }
 .menu { right: 26px; bottom: 94px; width: 272px; padding: 6px; border-radius: 20px; z-index: 6; transform-origin: 100% 100%;
   opacity: 0; visibility: hidden; transform: translateY(8px) scale(.96); transition: opacity .16s, transform .2s var(--ease), visibility 0s .2s; }
 .menu.open { opacity: 1; visibility: visible; transform: none; transition: opacity .2s, transform .32s var(--ease), visibility 0s; }
@@ -247,6 +249,73 @@ canvas.grabbing, canvas.grabbing:active { cursor: grabbing; }
 .tuning .dialkit-button[aria-pressed="true"] { background: #c4c78e; color: #20241c; }
 .tuning button:focus-visible { outline: 2px solid #c4c78e; outline-offset: 2px; }
 
+/* ---------- the postcard camera: the viewfinder, the shutter's flash and the print ---------- */
+body.capturing .corner, body.capturing .menu, body.capturing .tag, body.capturing .cursor-tip, body.capturing .ground-seal { display: none; }
+.vf { position: fixed; z-index: 4; pointer-events: none; display: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, .1); }
+body.capturing .vf { display: block; }
+.vf .c { position: absolute; width: 18px; height: 18px; border: 0 solid rgba(255, 255, 255, .85); }
+.vf .tl { left: -7px; top: -7px; border-width: 2px 0 0 2px; border-top-left-radius: 4px; }
+.vf .tr { right: -7px; top: -7px; border-width: 2px 2px 0 0; border-top-right-radius: 4px; }
+.vf .bl { left: -7px; bottom: -7px; border-width: 0 0 2px 2px; border-bottom-left-radius: 4px; }
+.vf .br { right: -7px; bottom: -7px; border-width: 0 2px 2px 0; border-bottom-right-radius: 4px; }
+.vl { position: absolute; left: -4px; right: -4px; bottom: calc(100% + 14px); display: flex; align-items: baseline; gap: 10px; font-size: 13px; white-space: nowrap; }
+.vl em { margin-left: auto; font-style: normal; color: var(--g-muted); }
+.vl b { font-size: 14px; font-weight: 700; }
+.vl span { color: var(--g-muted); font-variant-numeric: tabular-nums; }
+.vl span + span::before { content: "·"; margin-right: 10px; }
+.seg { display: flex; gap: 2px; }
+.seg button { height: 44px; padding: 0 15px; border-radius: 22px; display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 500; color: var(--g-muted); transition: background-color .2s, color .2s; }
+.seg button[aria-checked="true"] { background: var(--g-pill); color: var(--g-fg); }
+@media (hover: hover) { .seg button:hover { color: var(--g-fg); } .seg button:hover:not([aria-checked="true"]) { background: var(--g-hover); } }
+.seg .ar { display: inline-block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2.5px; flex: none; }
+.shoot { width: 44px; height: 44px; border-radius: 50%; background: var(--seal); flex: none; margin: 0 2px;
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .18), 0 1px 2px rgba(120, 30, 15, .35); transition: transform .16s var(--ease), filter .15s; }
+@media (hover: hover) { .shoot:hover { filter: brightness(1.08); } }
+.shoot:active { transform: scale(.92); }
+.fill.lens { padding: 0 24px 0 18px; gap: 9px; font-size: 15px; font-weight: 700; }
+.fill.lens svg { width: 20px; height: 20px; }
+.focus-mark { position: fixed; z-index: 5; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; pointer-events: none; opacity: 0; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, .9), 0 0 0 4px rgba(0, 0, 0, .15); }
+.focus-mark.go { animation: focus-mark .9s var(--ease) both; }
+@keyframes focus-mark { 0% { opacity: 0; transform: scale(1.5); } 25% { opacity: 1; transform: scale(1); } 70% { opacity: 1; } 100% { opacity: 0; transform: scale(.85); } }
+.panel.peek { opacity: .12; transition: opacity .2s; }
+.v-lens .lgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 6px 0 2px; }
+.v-lens .dk { background: var(--g-track); }
+.v-lens .row.sub { min-height: 26px; margin-top: -4px; }
+.lfoot { display: flex; justify-content: flex-end; margin-top: 8px; }
+.lreset { height: 30px; padding: 0 12px; border-radius: 10px; font-size: 13px; color: var(--g-muted); transition: background-color .15s, color .15s; }
+@media (hover: hover) { .lreset:hover { background: var(--g-hover); color: var(--g-fg); } }
+.flash { position: fixed; inset: 0; z-index: 7; background: #fff; opacity: 0; pointer-events: none; }
+.flash.go { animation: flash .5s ease-out; }
+@keyframes flash { 0% { opacity: .75; } 100% { opacity: 0; } }
+.print { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; background: rgba(14, 16, 16, .9); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  opacity: 0; visibility: hidden; transition: opacity .18s, visibility 0s .2s; }
+.print.open { opacity: 1; visibility: visible; transition: opacity .26s, visibility 0s; }
+.pcard { display: flex; flex-direction: column; gap: 22px; transform: translateY(18px) scale(.97); transition: transform .2s var(--ease); }
+.print.open .pcard { transform: none; transition: transform .5s var(--spring); }
+.print.side .pcard { flex-direction: row; align-items: stretch; }
+/* the postcard on its paper, developing as it lands */
+.pf { padding: 14px; border-radius: 6px; background: #f5f0e2; box-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 24px 48px -18px rgba(0, 0, 0, .7); }
+.pf img { display: block; border-radius: 2px; }
+.print.open .pf img { animation: develop 1.2s ease-out both; }
+@keyframes develop { from { filter: sepia(.5) brightness(1.7) contrast(.55) blur(1.5px); } 60% { filter: sepia(.15) brightness(1.1) contrast(.9); } to { filter: none; } }
+.pa { display: flex; align-items: center; gap: 8px; }
+.print.side .pa { width: 188px; flex-direction: column; align-items: stretch; justify-content: flex-end; }
+.pn { display: flex; flex-direction: column; line-height: 1.3; margin-right: auto; padding: 0 18px 0 4px; }
+.print.side .pn { margin: 0 0 auto; padding: 4px 0 0; }
+.pn b { font-size: 15px; font-weight: 700; }
+.pn > span { font-size: 13px; color: var(--g-muted); font-variant-numeric: tabular-nums; }
+.pb { height: 44px; padding: 0 20px 0 15px; border-radius: 22px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 15px; font-weight: 700; background: var(--g-pill); transition: background-color .15s, transform .16s var(--ease), filter .15s; }
+.pb svg { width: 18px; height: 18px; }
+.pb:active { transform: scale(.96); }
+.pb.ghost { background: transparent; color: var(--g-muted); }
+.pb.go { background: var(--seal); color: #fff; box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .18); }
+.print.side .pb.go { order: 1; } .print.side .pb[data-a="copy"] { order: 2; } .print.side .pb.ghost { order: 3; }
+@media (hover: hover) { .pb:hover { background: rgba(255, 255, 255, .22); } .pb.ghost:hover { background: var(--g-hover); color: var(--g-fg); } .pb.go:hover { background: var(--seal); filter: brightness(1.08); } }
+body.printing .dock-bar { opacity: 0; transform: translateX(-50%) translateY(24px); pointer-events: none; }
+body.printing .vf { opacity: 0; }
+.dock-bar { transition: opacity .24s, transform .4s var(--ease); }
+
 @media (prefers-reduced-motion: reduce) {
+  .print, .pcard, .print .pf img, .shoot, .focus-mark,
   .dock-bar *, .pill, .panel, .panel *, .menu, .menu *, .corner, .tag, .ground-seal { animation-duration: 1ms !important; transition-property: opacity, background-color, color !important; }
 }

@@ -1,0 +1,117 @@
+/**
+ * Postcards: a shot of the island at a size made for posting. Each format is its art-pixel canvas scaled up three
+ * times, so every art pixel lands on the platform's size as a crisp 3 × 3 block (no resampling). How close the shot
+ * is doesn't change the pixels: the camera takes in more or less of the island instead (see CameraRig.zoomShot).
+ */
+export interface Format {
+  id: 'wide' | 'square' | 'portrait' | 'tall';
+  /** The ratio, as it's written. */
+  label: string;
+  /** Where it's for. */
+  use: string;
+  /** The exported size in pixels (each a multiple of PIXEL). */
+  out: readonly [number, number];
+}
+
+export const FORMATS: readonly Format[] = [
+  { id: 'wide', label: '16:9', use: 'Landscape, for X', out: [1920, 1080] },
+  { id: 'square', label: '1:1', use: 'Square post', out: [1080, 1080] },
+  { id: 'portrait', label: '4:5', use: 'Instagram portrait', out: [1080, 1350] },
+  { id: 'tall', label: '9:16', use: 'Reels and Stories', out: [1080, 1920] },
+];
+/**
+ * Export pixels per art pixel. Three keeps the pixel art legible after the platforms recompress it, and fits
+ * every format exactly (640 × 360, 360 × 360, 360 × 450, 360 × 640 art pixels).
+ */
+export const PIXEL = 3;
+
+/** A shot in art pixels, and how many times it's scaled up on export. */
+export interface Shot { w: number; h: number; lens: number }
+export const shotOf = (f: Format): Shot => ({ w: f.out[0] / PIXEL, h: f.out[1] / PIXEL, lens: PIXEL });
+
+/** A small seeded random (each press of the seal differs, but one press is one look). */
+function rng(seed: number) {
+  let s = seed >>> 0 || 1;
+  return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 4294967296; };
+}
+
+const SEAL_FONT = '800 29px "Shippori Mincho", "Hiragino Mincho ProN", "Yu Mincho", serif';
+
+/**
+ * The Niwa mark: the carved hanko the island presses on every placement, with 庭 (niwa, garden) cut out in relief.
+ * Drawn on a canvas `px` pixels square, in the seal's own 60-unit design: a vermilion block, a thin carved border,
+ * the kanji; ink that thins toward one side and skips in small speckles, and an edge that isn't quite straight.
+ */
+export function drawSeal(px: number, seed: number) {
+  const c = document.createElement('canvas');
+  c.width = c.height = px;
+  const g = c.getContext('2d')!, r = rng(seed), k = px / 60;
+  g.scale(k, k);
+  // the block, its corners nudged a little off true
+  const j = () => (r() - 0.5) * 0.9;
+  g.beginPath();
+  g.moveTo(9 + j(), 4 + j()); g.lineTo(51 + j(), 4 + j()); g.quadraticCurveTo(56, 4, 56 + j(), 9 + j());
+  g.lineTo(56 + j(), 51 + j()); g.quadraticCurveTo(56, 56, 51 + j(), 56 + j());
+  g.lineTo(9 + j(), 56 + j()); g.quadraticCurveTo(4, 56, 4 + j(), 51 + j());
+  g.lineTo(4 + j(), 9 + j()); g.quadraticCurveTo(4, 4, 9 + j(), 4 + j()); g.closePath();
+  const a = r() * Math.PI * 2, ca = Math.cos(a) * 30, sa = Math.sin(a) * 30;
+  const ink = g.createLinearGradient(30 - ca, 30 - sa, 30 + ca, 30 + sa);
+  ink.addColorStop(0, 'rgba(196, 63, 40, .98)'); ink.addColorStop(1, 'rgba(184, 54, 31, .86)');
+  g.fillStyle = ink; g.fill();
+  // carved away: the border line and the kanji
+  g.globalCompositeOperation = 'destination-out';
+  g.lineWidth = 1.6; g.strokeStyle = '#000';
+  g.beginPath(); g.roundRect(9, 9, 42, 42, 3); g.stroke();
+  g.font = SEAL_FONT; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillStyle = '#000';
+  g.fillText('庭', 30, 40.5);
+  // where the ink skipped: fine speckles, more of them on the thin side
+  for (let i = 0; i < 170; i++) {
+    const x = 4 + r() * 52, y = 4 + r() * 52, thin = ((x - 30) * Math.cos(a) + (y - 30) * Math.sin(a)) / 30; // -1 … 1
+    if (r() > 0.45 + thin * 0.35) continue;
+    g.globalAlpha = 0.5 + r() * 0.5;
+    g.beginPath(); g.arc(x, y, 0.2 + r() * r() * 0.75, 0, Math.PI * 2); g.fill();
+  }
+  return c;
+}
+
+/** The kanji in the seal's face has loaded (the page only fetches the glyphs it uses). */
+export const sealReady = () => document.fonts.load(SEAL_FONT, '庭').catch(() => []);
+
+/**
+ * Develop a shot: `px` is the art image as the GPU reads it (rows bottom-up, RGBA), `w` × `h` art pixels. It's
+ * scaled up `lens` times pixel for pixel, the seal is pressed in its corner, and the result is a PNG.
+ */
+export async function develop(px: Uint8Array, shot: Shot, format: Format, seed = Math.floor(Math.random() * 1e9)): Promise<Blob> {
+  const { w, h } = shot;
+  const small = document.createElement('canvas');
+  small.width = w; small.height = h;
+  const img = new ImageData(w, h), row = w * 4;
+  for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255; // a postcard has no see-through sky
+  small.getContext('2d')!.putImageData(img, 0, 0);
+
+  const [W, H] = format.out, big = document.createElement('canvas');
+  big.width = W; big.height = H;
+  const g = big.getContext('2d')!;
+  g.imageSmoothingEnabled = false;
+  g.drawImage(small, 0, 0, W, H);
+
+  // the seal sits where a postage stamp does: the top-right corner, upright, as far from the top as from the side.
+  // On a tall 9:16 image it comes down to clear the top strip Reels and Stories lay their own buttons over.
+  await sealReady();
+  const short = Math.min(W, H), size = Math.round(short * 0.075), margin = Math.round(short * 0.042);
+  const r = rng(seed ^ 0x5ea1), seal = drawSeal(size, seed);
+  const cx = W - margin - size / 2, cy = (format.id === 'tall' ? Math.round(H * 0.11) : margin) + size / 2;
+  g.save();
+  g.translate(cx, cy); g.rotate((r() - 0.5) * 0.05); g.globalAlpha = 0.95;
+  g.drawImage(seal, -size / 2, -size / 2);
+  g.restore();
+
+  return new Promise((res, rej) => big.toBlob((b) => (b ? res(b) : rej(new Error('Could not develop the postcard'))), 'image/png'));
+}
+
+/** A name for the file: niwa-2026-12-02-143005-16x9.png */
+export function postcardName(format: Format, d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `niwa-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${format.label.replace(':', 'x')}.png`;
+}
