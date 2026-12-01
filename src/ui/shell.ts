@@ -11,6 +11,8 @@ import { SHOT_ZOOM } from '../render/camera';
 import { createBuildView } from './buildView';
 import { createCaptureView } from './captureView';
 import { FPS, LENGTHS, Reel } from '../render/film';
+import type { ThenPoint } from '../world/thenNow';
+import { createSlider } from './slider';
 import { createLensView } from './lensView';
 import { keepLens, type Lens } from '../render/lens';
 import { createCursorHint } from './cursorHint';
@@ -54,6 +56,16 @@ export interface ShellDeps {
      * returns its shot, `end` carries the live loop on from there. `ready`: the view isn't mid-turn.
      */
     film: { begin(): void; step(): Uint8Array; end(): void; readonly ready: boolean };
+    /**
+     * Then & now: the points the island can be shown at (null: nothing to compare yet), show it at one (the real
+     * island held aside) or put the real one back, and a script growing "then" into now over a clip's frames.
+     */
+    then: {
+      points(): Promise<ThenPoint[] | null>;
+      show(k: number): void;
+      restore(): void;
+      script(frames: number): (frame: number) => void;
+    };
   };
   /** How the postcard is finished (the viewfinder applies it while it's up). */
   lens: Lens;
@@ -61,6 +73,8 @@ export interface ShellDeps {
 
 /** The room a moment's clip tray takes below the shot (client pixels). */
 const TRAY_ROOM = 96;
+/** A point in the island's history, as it's written: 2 Dec, 14:05. */
+const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 /** The viewfinder's format and zoom are kept for next time. */
 const CAP_KEY = 'niwa:postcard';
 const clampZoom = (z: unknown) => (typeof z === 'number' && Number.isFinite(z) ? Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], z)) : 1);
@@ -70,8 +84,9 @@ function readCap() {
     return {
       fmt: v.fmt >= 0 && v.fmt < FORMATS.length ? v.fmt as number : 0, zoom: clampZoom(v.zoom),
       moment: v.moment === true, len: v.len >= 0 && v.len < LENGTHS.length ? v.len as number : 1,
+      then: v.then === true, at: Number.isInteger(v.at) && v.at >= 0 ? v.at as number : 0,
     };
-  } catch { return { fmt: 0, zoom: 1, moment: false, len: 1 }; }
+  } catch { return { fmt: 0, zoom: 1, moment: false, len: 1, then: false, at: 0 }; }
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
@@ -148,9 +163,55 @@ export function createShell(d: ShellDeps) {
   const keepCap = () => { clearTimeout(keepTimer); keepTimer = window.setTimeout(() => { try { localStorage.setItem(CAP_KEY, JSON.stringify(cap ?? readCap())); } catch { /* not kept */ } }, 400); };
   const layout = () => {
     if (!cap) return;
-    const f = FORMATS[cap.fmt], r = d.capture.rect();
-    // the how-to beside the label, when the frame is wide enough to hold both
-    capView.frame(r, `<b>${f.label}</b><span>${f.out[0]} × ${f.out[1]}</span><span>${f.use}</span>${r.w >= 720 ? '<em>Drag to frame · click to focus · wheel to zoom</em>' : ''}`);
+    const f = FORMATS[cap.fmt], r = d.capture.rect(), then = thenShown();
+    // the how-to beside the label, when the frame is wide enough to hold both (and while "then" shows, when it is)
+    capView.frame(r, `<b>${f.label}</b><span>${f.out[0]} × ${f.out[1]}</span><span>${f.use}</span>`
+      + (then ? `<span class="then">Then · ${when(then.t)}</span>` : '')
+      + (r.w >= 720 ? '<em>Drag to frame · click to focus · wheel to zoom</em>' : ''));
+  };
+
+  // ---------- Then & now ----------
+  /** The points "then" can be (null: nothing to compare yet; undefined: not asked since the moment bar opened). */
+  let points: ThenPoint[] | null | undefined;
+  /** The point showing as "then" (null: the real island shows). */
+  const thenShown = () => (cap?.moment && cap.then && points ? points[Math.min(cap.at, points.length - 1)] : null);
+  /** Show the island as it should be: "then" for a Then & now moment, else the real one. */
+  const showIsland = () => {
+    const p = thenShown();
+    if (p) d.capture.then.show(p.k); else d.capture.then.restore();
+    layout();
+  };
+  /** The kind of moment, and for Then & now when "then" is: on the left of the moment bar. */
+  const renderKind = () => {
+    const el = capView.kindEl;
+    if (!cap?.moment) { el.replaceChildren(); return; }
+    const none = points === null, then = !!(cap.then && points);
+    el.innerHTML = seg('kind', 'Kind of moment', [
+      { html: 'Now', title: 'The island as it is' },
+      { html: 'Then & now', title: none ? 'Nothing to compare yet: the island hasn’t changed since its history began' : 'Grow the island from how it was into how it is' },
+    ], then ? 1 : 0, 'kind').replace('data-act="kind:1"', `data-act="kind:1"${none ? ' disabled' : ''}`);
+    if (!then) return;
+    const ps = points!, at = Math.min(cap.at, ps.length - 1);
+    if (ps.length === 1) { el.insertAdjacentHTML('beforeend', `<span class="then-one">Then <b>${when(ps[0].t)}</b></span>`); return; }
+    const sl = createSlider({
+      label: 'Then', min: 0, max: ps.length - 1, step: 1, value: at, width: 260, format: (i) => when(ps[i].t),
+      onCommit: (i) => { if (!cap) return; cap.at = i; keepCap(); showIsland(); },
+    });
+    el.append(sl.el);
+  };
+  capView.kindEl.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-act^="kind:"]');
+    if (!b || b.disabled || !cap || filming) return;
+    const then = b.dataset.act === 'kind:1';
+    if (then === cap.then) return;
+    cap.then = then; keepCap(); renderKind(); showIsland();
+  });
+  /** The moment bar opened: ask the edit log what "then" can be, and show the island accordingly. */
+  const openBar = async () => {
+    points = undefined; renderKind();
+    const ps = await d.capture.then.points();
+    if (!cap?.moment) return;
+    points = ps; renderKind(); showIsland();
   };
   const setFormat = (fmt: number) => {
     if (!cap || cap.fmt === fmt || (cap.moment && reel)) return; // a reel's clips all share one format
@@ -163,13 +224,15 @@ export function createShell(d: ShellDeps) {
     cap = readCap();
     if (reel) cap.fmt = FORMATS.indexOf(reel.format);
     d.capture.open(shotNow(), cap.zoom); roomFor();
-    capView.show(true); capView.tray(cap.moment ? reel : null); layout(); sync();
+    capView.show(true); capView.bar(cap.moment); capView.tray(reel); layout(); sync();
+    if (cap.moment) void openBar();
   }
   const setMoment = (on: boolean) => {
     if (!cap || cap.moment === on || filming) return;
     cap.moment = on; keepCap();
     if (on && reel && FORMATS[cap.fmt] !== reel.format) { cap.fmt = FORMATS.indexOf(reel.format); d.capture.set(shotNow()); }
-    roomFor(); capView.tray(on ? reel : null); layout(); dock.render(specs(), fill);
+    roomFor(); capView.bar(on); capView.tray(reel); layout(); dock.render(specs(), fill);
+    if (on) void openBar(); else { renderKind(); showIsland(); }
   };
   /** Film a clip of the chosen length onto the reel. */
   const film = async () => {
@@ -179,11 +242,16 @@ export function createShell(d: ShellDeps) {
     filming = { cancel: false }; closePanel();
     document.body.classList.add('filming'); dock.render(specs(), fill);
     const job = filming, frames = LENGTHS[cap.len] * FPS;
+    // Then & now: the island grows from "then" into now as the clip runs
+    const grow = thenShown() ? d.capture.then.script(frames) : null;
+    let n = 0;
+    const step = () => { grow?.(n++); return d.capture.film.step(); };
     d.capture.film.begin();
     try {
-      await reel.record(frames, d.capture.film.step, (p) => capView.progress(p), () => job.cancel);
+      await reel.record(frames, step, (p) => capView.progress(p), () => job.cancel);
     } catch (e) { console.error(e); } finally {
       d.capture.film.end();
+      if (grow) showIsland(); // back to "then", ready for another take
       filming = null; document.body.classList.remove('filming'); capView.progress(null);
       if (reel && !reel.clips.length) { reel.close(); reel = null; }
       capView.tray(reel); dock.render(specs(), fill);
@@ -191,8 +259,9 @@ export function createShell(d: ShellDeps) {
   };
   const closeCapture = () => {
     if (!cap) return false;
-    cap = null; closePanel();
-    d.capture.room(0); d.capture.close(); capView.show(false); capView.tray(null); sync();
+    cap = null; closePanel(); points = undefined;
+    d.capture.then.restore(); renderKind();
+    d.capture.room(0); d.capture.close(); capView.show(false); capView.bar(false); capView.tray(null); sync();
     return true;
   };
   const shoot = async () => {
