@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GUST_GLSL, WIND_DIR } from '../world/weather';
 
 /**
  * Art pixels per world unit (one tile): 32, so objects get enough pixels for fine detail and the island is
@@ -97,6 +98,8 @@ export const U = {
   /** Strength of the ledge lines on steep ground at every level (TUNE.terrain.strata). */
   uStrata: { value: 1 },
   uTime: { value: 0 }, uSway: { value: 0 }, uTreeSway: { value: 1 }, uGrassSway: { value: 1 },
+  // a windy day (0..1), which way the wind blows, and the gust clock (world/weather: gustAt)
+  uGale: { value: 0 }, uWindDir: { value: new THREE.Vector2(WIND_DIR[0], WIND_DIR[1]) }, uWindRun: { value: 0 },
   // weather: how wet the ground is (rain darkens up-facing surfaces)
   uWet: { value: 0 },
   uT1: { value: 0.72 }, uT2: { value: 1.1 }, uT3: { value: 1.6 }, uHalfMix: { value: 0.55 }, uDither: { value: 0.14 },
@@ -105,7 +108,8 @@ export const U = {
   uSunTint: { value: new THREE.Vector3(1, 1, 1) }, uSkyTint: { value: new THREE.Vector3(1, 1, 1) }, uBounceTint: { value: new THREE.Vector3(1, 1, 1) },
   uBounceStrength: { value: 1 },
   uDitherPattern: { value: 0 }, uDitherSize: { value: 1 },
-  uCloud: { value: 0 }, uCloudScale: { value: 0.12 }, uCloudSpeed: { value: 0.35 },
+  // cloud shadows: how many, how big, how fast, and how far they've drifted downwind (uCloudRun, from the speed)
+  uCloud: { value: 0 }, uCloudScale: { value: 0.12 }, uCloudSpeed: { value: 0.35 }, uCloudRun: { value: new THREE.Vector2() },
   // form light: the sun's compass direction (xz), so slopes read even when the sun is overhead
   uFormDir: { value: new THREE.Vector2(0, 1) },
   uFormStrength: { value: 1 },
@@ -173,7 +177,7 @@ uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float 
 uniform sampler2D uSnowMap; uniform float uSnowMapOn;
 uniform vec2 uFormDir; uniform float uForm; uniform float uFormStrength; uniform vec3 uShadowTint; uniform float uShadowHue; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
 uniform float uT1; uniform float uT2; uniform float uT3; uniform float uHalfMix;
-uniform float uCloud; uniform float uCloudScale; uniform float uCloudSpeed; uniform float uTime;
+uniform float uCloud; uniform float uCloudScale; uniform vec2 uCloudRun; uniform float uTime;
 float pathCode = 0.0;
 ${NOISE}
 ${DITHER}
@@ -185,7 +189,7 @@ const TOON_BODY = `
   float base = max(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), 1e-4);
   float L = dot(outgoingLight, vec3(0.299, 0.587, 0.114)) / base;
   if (uCloud > 0.0) {
-    vec2 q = vWPos.xz * uCloudScale + vec2(uTime * uCloudSpeed, uTime * uCloudSpeed * 0.4);
+    vec2 q = vWPos.xz * uCloudScale + uCloudRun;
     float n = vnoise(q) * 0.65 + vnoise(q * 2.1 + 7.0) * 0.35;
     L *= 1.0 - uCloud * smoothstep(0.5, 0.64, n);
   }
@@ -306,23 +310,49 @@ const TOON_BODY = `
 }
 #include <opaque_fragment>`;
 
-/** Tree crowns lean with the wind: more the higher up, each tree on its own phase (a pixel or so at the top). */
+/** How a kind of tree gives in the wind (toonMat's `sway`). */
+export interface Sway { bend?: number; from?: number; curve?: number; flutter?: number }
+
+const WIND_HEAD ='uniform float uGale;\nuniform vec2 uWindDir;\nuniform float uWindRun;\n' + GUST_GLSL + '\n';
+const SWAY_HEAD = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\nuniform float uBend;\nuniform float uSwayFrom;\nuniform float uCurve;\nuniform float uFlutter;\n' + WIND_HEAD;
+
+/**
+ * Tree crowns lean with the wind: more the higher up, each tree on its own phase (a pixel or so at the top).
+ * On a windy day the whole tree gives way downwind, further as each gust (gustAt) rolls through and rocking back
+ * as it passes, and the leaves shiver at the edges. `position` is the tree's own space (its base at the origin):
+ * builders bake their parts into it (bakeSway). uBend: how far a kind gives (a pine little, bamboo a lot), uCurve:
+ * how much more the top bends than the middle, uSwayFrom: the height it starts bending from, uFlutter: leaves.
+ */
 const CROWN_SWAY = `#include <begin_vertex>
   {
-    float h = max(0.0, position.y - 0.8);
+    float h = max(0.0, position.y - uSwayFrom), hs = h * (1.0 + uCurve * h);
     vec3 o = vec3(modelMatrix[3][0], 0.0, modelMatrix[3][2]);
-    float t = uTime * 1.1 + o.x * 0.61 + o.z * 0.37;
-    transformed.x += (sin(t) * 0.7 + sin(t * 2.3) * 0.3 + 0.4) * 0.022 * h * uSway * uTreeSway;
-    transformed.z += (cos(t * 0.8) * 0.6 + 0.2) * 0.014 * h * uSway * uTreeSway;
+    float t = uTime * 1.1 + o.x * 0.61 + o.z * 0.37, calm = min(uSway, 1.4) * (1.0 - 0.5 * uGale);
+    transformed.x += (sin(t) * 0.7 + sin(t * 2.3) * 0.3 + 0.4) * 0.022 * hs * calm * uTreeSway;
+    transformed.z += (cos(t * 0.8) * 0.6 + 0.2) * 0.014 * hs * calm * uTreeSway;
+    if (uGale > 0.0) {
+      // the wind in the model's own frame (it may be turned and scaled)
+      vec3 wl = normalize((vec4(uWindDir.x, 0.0, uWindDir.y, 0.0) * modelMatrix).xyz);
+      float g = gustAt(o.xz);
+      float rock = sin(uTime * 2.1 + o.x * 1.3 + o.z * 0.7) * (0.3 + 0.7 * g);
+      float push = uGale * (0.03 + 0.08 * g + 0.016 * rock) * hs * uBend * uTreeSway;
+      transformed.xz += wl.xz * push;
+      transformed.y -= push * push * 0.5 / max(0.6, h); // a limb keeps about its length as it bends over
+      float f = sin(uTime * 9.0 + position.x * 11.0 + position.y * 7.0 + position.z * 13.0 + o.x);
+      transformed += vec3(f, 0.5 * f, -f) * 0.012 * uFlutter * uGale * (0.4 + g) * min(h, 1.5);
+    }
   }`;
 
-const BB_HEAD = 'attribute vec2 aCorner;\nattribute float aSway;\nuniform float uTime;\nuniform float uSway;\nuniform float uGrassSway;\n';
+const BB_HEAD = 'attribute vec2 aCorner;\nattribute float aSway;\nuniform float uTime;\nuniform float uSway;\nuniform float uGrassSway;\n' + WIND_HEAD;
+/** Grass and flowers flicker in the breeze; on a windy day their tips are pressed over downwind, harder in a gust. */
 const bbBody = (type: string) => `
   vec3 camR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
   vec3 camU = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
   ${type === 'upright' ? 'camR = normalize(vec3(camR.x, 0.0, camR.z)); camU = vec3(0.0, 1.0, 0.0);' : ''}
   vec3 transformed = position + camR * aCorner.x + camU * aCorner.y;
-  transformed.xz += vec2(sin(uTime * 1.7 + position.x * 0.9 + position.z * 0.7), cos(uTime * 1.3 + position.z)) * 0.045 * aSway * uSway * uGrassSway;`;
+  transformed.xz += vec2(sin(uTime * 1.7 + position.x * 0.9 + position.z * 0.7), cos(uTime * 1.3 + position.z)) * 0.045 * aSway * min(uSway, 1.4) * uGrassSway;
+  if (uGale > 0.0) transformed.xz += uWindDir * aSway * uGale * (0.025 + 0.06 * gustAt(position.xz)
+    + 0.012 * sin(uTime * 6.0 + position.x * 3.1 + position.z * 2.3)) * uGrassSway;`;
 
 /**
  * Inami: gusts rolling across a field of rice as broad bands, bending the blades over and turning up their paler
@@ -331,9 +361,10 @@ const bbBody = (type: string) => `
 const WAVE_HEAD = 'attribute float aWave;\nvarying float vWave;\n';
 const WAVE_BODY = `
   {
-    vec2 wd = vec2(0.86, 0.51);
+    vec2 wd = uWindDir;
     float across = dot(position.xz, vec2(-wd.y, wd.x));
-    float ph = dot(position.xz, wd) * 0.7 - uTime * 1.1 + 1.3 * sin(across * 0.23 + uTime * 0.13);
+    // (rolling in on the gust clock: quicker the harder it blows)
+    float ph = dot(position.xz, wd) * 0.7 - uWindRun * 1.3 + 1.3 * sin(across * 0.23 + uTime * 0.13);
     float g = pow(0.5 + 0.5 * sin(ph), 6.0) * aWave * min(1.0, uGrassSway);
     float top = aCorner.y > 0.0 ? 1.0 : 0.0;
     transformed.xz += wd * g * top * 0.06 * (0.5 + uSway);
@@ -462,6 +493,19 @@ const WATER_BODY = `
       float keep = moving > 0.0 ? hash2(vec2(floor(dot(ap, fs) * uPPU), floor((dot(ap, fd) - uTime * 0.6) * uPPU / 4.0))) : 1.0;
       if (keep > moving * 0.6) wc = mix(wc, rc, 0.72 * clear);
     } else wc = mix(wc, uSkyRefl, 0.1 * clear * (1.0 - shallow * 0.5));
+  }
+
+  // a gust crossing the water on a windy day roughens it: a darker, fretted patch (a cat's paw) sweeping
+  // downwind, breaking up the mirror image, ticked with little ripples across the wind
+  if (uGale > 0.0) {
+    float gp = gustAt(vWPos.xz) * uGale * (0.55 + 0.9 * vnoise(ap * 0.9 - uWindDir * uWindRun * 1.4));
+    float cat = smoothstep(0.22, 0.55, gp) * (1.0 - moving * 0.5);
+    if (cat > dith * 0.85 + 0.08) {
+      wc = mix(wc, uWaterDeep * 0.9, 0.5);
+      vec2 ws = vec2(-uWindDir.y, uWindDir.x);
+      float tick = hash2(vec2(floor(dot(ap, ws) * uPPU / 3.0), floor((dot(ap, uWindDir) - uWindRun * 0.5) * uPPU / 2.0)));
+      if (tick > 0.88) wc = mix(wc, lite, 0.55);
+    }
   }
 
   // running water: short light streaks scrolling downstream, in columns across the flow
@@ -662,8 +706,12 @@ export interface ToonOpts {
    * 'bridge': smooth, and builds itself (and comes apart) by the bridge build clock (see BUILD_VS_BODY).
    */
   settle?: Settle;
-  /** Sway in the wind like a tree crown (clumps always do): branches that carry a crown. */
-  sway?: boolean;
+  /**
+   * Sway in the wind like a tree crown (clumps always do): branches that carry a crown. Or how the kind gives in a
+   * windy day (see CROWN_SWAY): `bend` (1 = a sakura), `from` (height it starts bending, default 0.8), `curve`
+   * (the top bends more, for bamboo), `flutter` (leaves shiver: on for clumps, off for bare wood by default).
+   */
+  sway?: boolean | Sway;
   /** Billboards: gusts roll across them as bands (inami, over rice), by their aWave attribute. */
   wave?: boolean;
   /**
@@ -715,7 +763,12 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     let vs = 'varying vec3 vWPos;\nvarying vec3 vWNrm;\n' + (billboard ? BB_HEAD : '') + (water ? WATER_VHEAD : '') + s.vertexShader;
     if (billboard) vs = (wave ? WAVE_HEAD : '') + vs.replace('#include <begin_vertex>', bbBody(billboard) + (wave ? WAVE_BODY : ''));
     if (water) vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vShore = aShore; vDepth = aDepth; vFlow = aFlow; vSteep = aSteep; vFoot = aFoot;');
-    if (clumps || sway) vs = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\n' + vs.replace('#include <begin_vertex>', CROWN_SWAY);
+    if (clumps || sway) {
+      const o = typeof sway === 'object' ? sway : {};
+      s.uniforms.uBend = { value: o.bend ?? 1 }; s.uniforms.uSwayFrom = { value: o.from ?? 0.8 };
+      s.uniforms.uCurve = { value: o.curve ?? 0 }; s.uniforms.uFlutter = { value: o.flutter ?? (clumps ? 1 : 0) };
+      vs = SWAY_HEAD + vs.replace('#include <begin_vertex>', CROWN_SWAY);
+    }
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
     if (settle) vs = SETTLE_HEAD + (settle === 'bridge' ? BUILD_VS_HEAD : '') + vs.replace('#include <project_vertex>',
@@ -729,7 +782,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
       (pathFallback ? '\n  if (sampledDiffuseColor.a < 0.5) diffuseColor = vec4(uPathFallback, 1.0);' : ''));
     if (pathFallback) { s.uniforms.uPathFallback = { value: new THREE.Color(pathFallback) }; fs = 'uniform vec3 uPathFallback;\n' + fs; }
     if (pathCodes) fs = PADDY_WATER_HEAD + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + PADDY_WATER_BODY);
-    if (water) fs = '#define ON_WATER\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
+    if (water) fs = '#define ON_WATER\n' + WIND_HEAD + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + WATER_BODY);
     if (billboard && wave) fs = 'varying float vWave;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= 1.0 + 0.3 * vWave;');
     if (rock) fs = 'uniform sampler2D uRockMap;\nvarying float vLip;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + ROCK_BODY);
     if (clumps) fs = 'uniform vec3 uAccent; uniform float uAccentShare; uniform float uAccentOn;\n' + fs.replace('#include <color_fragment>', '#include <color_fragment>\n' + CLUMP_BODY);

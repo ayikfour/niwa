@@ -2,8 +2,8 @@ import { TUNE } from '../tune';
 import * as THREE from 'three';
 import { Billboards } from '../render/billboards';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { hash3, SPRITE, SPRITE_COUNT, sstep, toonMat } from '../render/shared';
-import { atlas, boxGeo, CELLS, colMat, texMat, type TexName } from '../render/textures';
+import { hash3, SPRITE, SPRITE_COUNT, sstep, toonMat, type Sway } from '../render/shared';
+import { atlas, bakeSway, boxGeo, CELLS, colMat, swayMat, texMat, type TexName } from '../render/textures';
 import type { Season } from '../world/seasons';
 import type { Shape } from './sakura';
 
@@ -66,11 +66,16 @@ function finish(root: THREE.Group, recolor: (s: Season) => void = () => {}, extr
 
 
 // one material per kind: the season sets its colour; vertex colours carry only the baked occlusion
+/** How each kind gives in a windy day (toonMat's `sway`): pines stand stiff, bamboo bows low. */
+const BEND = {
+  oak: { bend: 1 }, maple: { bend: 1 }, pine: { bend: 0.4, flutter: 0.4 }, bush: { bend: 0.6, from: 0.1 },
+  bamboo: { bend: 0.85, from: 0.1, curve: 0.15 },
+} satisfies Record<string, Sway>;
 const CANOPY = {
-  oak: toonMat({ vertexColors: true, clumps: true, accent: true }),
-  bush: toonMat({ vertexColors: true, clumps: true, accent: true }),
-  pine: toonMat({ vertexColors: true, clumps: true }),
-  maple: toonMat({ vertexColors: true, clumps: true }),
+  oak: toonMat({ vertexColors: true, clumps: true, accent: true, sway: BEND.oak }),
+  bush: toonMat({ vertexColors: true, clumps: true, accent: true, sway: BEND.bush }),
+  pine: toonMat({ vertexColors: true, clumps: true, sway: BEND.pine }),
+  maple: toonMat({ vertexColors: true, clumps: true, sway: BEND.maple }),
 };
 
 /** Per-vertex baked occlusion. */
@@ -137,8 +142,8 @@ function painter(geo: THREE.BufferGeometry, paint: Paint, kind: 'oak' | 'bush' |
   return (S: Season) => { CANOPY[kind].color.set(S[kind]); };
 }
 
-function trunk(root: THREE.Group, rBottom: number, rTop: number, h: number) {
-  put(new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBottom, h, 8), texMat('bark')), root, 0, h / 2 - 0.1, 0);
+function trunk(root: THREE.Group, rBottom: number, rTop: number, h: number, bark: THREE.Material) {
+  put(new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBottom, h, 8), bark), root, 0, h / 2 - 0.1, 0);
 }
 function branch(parts: THREE.BufferGeometry[], from: THREE.Vector3, to: THREE.Vector3, radius: number) {
   const d = to.clone().sub(from), g = new THREE.CylinderGeometry(radius * 0.55, radius, d.length(), 6);
@@ -156,11 +161,12 @@ export function oak(rng: Rng): Model {
   const cx = (rng() - 0.5) * 0.2, cz = (rng() - 0.5) * 0.2;
   const R = new THREE.Vector3(1.65 * s * (0.9 + rng() * 0.2), 0.86 * s * (0.9 + rng() * 0.2), 1.65 * s * (0.9 + rng() * 0.2)).multiplyScalar(1.12 * T.crown);
   const c = new THREE.Vector3(cx, th + R.y * 0.75, cz);
-  trunk(root, 0.24 * s, 0.14 * s, th + 0.6 * s);
+  const bark = swayMat('#ffffff', BEND.oak, 'bark');
+  trunk(root, 0.24 * s, 0.14 * s, th + 0.6 * s, bark);
   put(new THREE.Mesh(new THREE.CylinderGeometry(0.2 * s, 0.36 * s, 0.32, 8), texMat('bark')), root, 0, 0.06, 0); // root flare
   // two limbs fork from the top of the trunk into the crown
   for (const sgn of [1, -1]) {
-    const limb = put(new THREE.Mesh(new THREE.CylinderGeometry(0.06 * s, 0.1 * s, 0.9 * s, 6), texMat('bark')), root, sgn * 0.2 * s, th + 0.05, 0.05 * sgn);
+    const limb = put(new THREE.Mesh(new THREE.CylinderGeometry(0.06 * s, 0.1 * s, 0.9 * s, 6), bark), root, sgn * 0.2 * s, th + 0.05, 0.05 * sgn);
     limb.rotation.z = -sgn * 0.6; limb.rotation.y = rng() * Math.PI;
   }
   const branches: THREE.BufferGeometry[] = [];
@@ -171,12 +177,12 @@ export function oak(rng: Rng): Model {
     branch(branches, new THREE.Vector3(0, th - 0.12, 0), elbow, 0.09 * s);
     branch(branches, elbow, tip, 0.052 * s);
   }
-  root.add(new THREE.Mesh(mergeGeometries(branches)!, texMat('bark')));
+  root.add(new THREE.Mesh(mergeGeometries(branches)!, bark));
   const { geo, paint } = canopy(rng, c, R, Math.max(4, Math.round(11 * T.puffs)), 0.72 * s * T.crown);
   const leaves = new THREE.Mesh(geo, CANOPY.oak);
   root.add(leaves);
   const recolor = painter(geo, paint, 'oak');
-  return finish(outer, (season) => { recolor(season); leaves.visible = season.snow < 0.5; });
+  return finish(bakeSway(outer), (season) => { recolor(season); leaves.visible = season.snow < 0.5; });
 }
 
 /** Japanese maple: a lower, wide canopy with several visible arms and warm autumn colour. */
@@ -184,10 +190,11 @@ export function maple(rng: Rng): Model {
   const outer = new THREE.Group(), root = put(new THREE.Group(), outer);
   root.scale.setScalar(TUNE.trees.scale * 0.9);
   const s = 0.86 + rng() * 0.25, h = 1.55 * s * TUNE.trees.trunk;
-  trunk(root, 0.2 * s, 0.1 * s, h);
+  const bark = swayMat('#ffffff', BEND.maple, 'bark');
+  trunk(root, 0.2 * s, 0.1 * s, h, bark);
   for (let i = 0; i < 4; i++) {
     const a = i * Math.PI / 2 + rng() * 0.35, len = (0.75 + rng() * 0.35) * s;
-    const limb = put(new THREE.Mesh(new THREE.CylinderGeometry(0.055 * s, 0.1 * s, len, 6), texMat('bark')), root,
+    const limb = put(new THREE.Mesh(new THREE.CylinderGeometry(0.055 * s, 0.1 * s, len, 6), bark), root,
       Math.cos(a) * len * 0.35, h + len * 0.3, Math.sin(a) * len * 0.35);
     limb.rotation.z = -Math.cos(a) * 0.65; limb.rotation.x = Math.sin(a) * 0.65;
   }
@@ -198,12 +205,12 @@ export function maple(rng: Rng): Model {
     branch(branches, new THREE.Vector3(0, h - 0.2, 0), elbow, 0.075 * s);
     branch(branches, elbow, new THREE.Vector3(Math.cos(a) * reach, h + 0.5 * s, Math.sin(a) * reach), 0.045 * s);
   }
-  root.add(new THREE.Mesh(mergeGeometries(branches)!, texMat('bark')));
+  root.add(new THREE.Mesh(mergeGeometries(branches)!, bark));
   const c = new THREE.Vector3(0, h + 0.5 * s, 0), R = new THREE.Vector3(1.3 * s * TUNE.trees.crown, 0.57 * s * TUNE.trees.crown, 1.25 * s * TUNE.trees.crown);
   const { geo, paint } = canopy(rng, c, R, Math.max(5, Math.round(9 * TUNE.trees.puffs)), 0.59 * s * TUNE.trees.crown, 0.3);
   const leaves = new THREE.Mesh(geo, CANOPY.maple); root.add(leaves);
   const recolor = painter(geo, paint, 'maple');
-  return finish(outer, (season) => { recolor(season); leaves.visible = season.snow < 0.5; });
+  return finish(bakeSway(outer), (season) => { recolor(season); leaves.visible = season.snow < 0.5; });
 }
 
 export function bush(rng: Rng): Model {
@@ -217,7 +224,7 @@ export function bush(rng: Rng): Model {
     petals.push(new THREE.IcosahedronGeometry(0.045 + rng() * 0.018, 0)
       .translate(Math.cos(a) * r, c.y + R.y * (0.35 + rng() * 0.65), Math.sin(a) * r));
   }
-  const bloom = new THREE.Mesh(mergeGeometries(petals)!, colMat('#d395a7')); root.add(bloom);
+  const bloom = new THREE.Mesh(mergeGeometries(petals)!, swayMat('#d395a7', BEND.bush)); root.add(bloom);
   const recolor = painter(geo, paint, 'bush');
   return finish(root, (season) => { recolor(season); bloom.visible = season.flowers; });
 }
@@ -227,13 +234,14 @@ export function pine(rng: Rng): Model {
   const outer = new THREE.Group(), root = put(new THREE.Group(), outer);
   root.scale.setScalar(TUNE.trees.scale);
   const s = 0.85 + rng() * 0.25, h = 2.8 * s * TUNE.trees.trunk;
-  trunk(root, 0.22 * s, 0.1 * s, h);
+  const bark = swayMat('#ffffff', BEND.pine, 'bark');
+  trunk(root, 0.22 * s, 0.1 * s, h, bark);
   put(new THREE.Mesh(new THREE.CylinderGeometry(0.18 * s, 0.3 * s, 0.28, 8), texMat('bark')), root, 0, 0.05, 0);
   const pads: THREE.BufferGeometry[] = [], paints: number[] = [];
   for (let k = 0; k < 5; k++) {
     const a = k * 2.35 + rng() * 0.55, f = k / 4, reach = (0.65 + (1 - f) * 0.55) * s * TUNE.trees.crown;
     const y = h * (0.58 + f * 0.43), cx = Math.cos(a) * reach * 0.45, cz = Math.sin(a) * reach * 0.45;
-    const branch = put(new THREE.Mesh(new THREE.CylinderGeometry(0.045 * s, 0.09 * s, reach, 6), texMat('bark')), root, cx * 0.55, y - 0.18, cz * 0.55);
+    const branch = put(new THREE.Mesh(new THREE.CylinderGeometry(0.045 * s, 0.09 * s, reach, 6), bark), root, cx * 0.55, y - 0.18, cz * 0.55);
     branch.rotation.z = -Math.cos(a) * 0.9; branch.rotation.x = Math.sin(a) * 0.9;
     const { geo, paint } = canopy(rng, new THREE.Vector3(cx, y, cz),
       new THREE.Vector3(reach * 0.76, 0.23 * s, reach * 0.64), 4, 0.28 * s * TUNE.trees.crown, 0.28);
@@ -242,7 +250,7 @@ export function pine(rng: Rng): Model {
   const geo = mergeGeometries(pads)!;
   geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3));
   root.add(new THREE.Mesh(geo, CANOPY.pine));
-  return finish(outer, painter(geo, { ao: Float32Array.from(paints) }, 'pine'));
+  return finish(bakeSway(outer), painter(geo, { ao: Float32Array.from(paints) }, 'pine'));
 }
 
 /** A few slim segmented culms and narrow leaves, merged into two meshes per cluster. */
@@ -251,7 +259,7 @@ export function bamboo(rng: Rng): Model {
   const n = 4 + Math.floor(rng() * 3);
   for (let i = 0; i < n; i++) {
     const x = (rng() - 0.5) * 0.65, z = (rng() - 0.5) * 0.65, h = (2.2 + rng() * 1.1) * TUNE.trees.scale;
-    stems.push(new THREE.CylinderGeometry(0.035, 0.05, h, 6).translate(x, h / 2, z));
+    stems.push(new THREE.CylinderGeometry(0.035, 0.05, h, 6, 7).translate(x, h / 2, z)); // (in segments, so it curves in the wind)
     for (let j = 1; j < 7; j++) stems.push(new THREE.CylinderGeometry(0.057, 0.057, 0.035, 6).translate(x, h * j / 7, z));
     for (let j = 0; j < 3; j++) {
       const y = h * (0.58 + j * 0.16), a = rng() * Math.PI * 2, reach = 0.3 + rng() * 0.16;
@@ -260,8 +268,8 @@ export function bamboo(rng: Rng): Model {
       leaves.push(g);
     }
   }
-  root.add(new THREE.Mesh(mergeGeometries(stems)!, colMat('#668454')));
-  root.add(new THREE.Mesh(mergeGeometries(leaves)!, colMat('#426d4c')));
+  root.add(new THREE.Mesh(mergeGeometries(stems)!, swayMat('#668454', BEND.bamboo)));
+  root.add(new THREE.Mesh(mergeGeometries(leaves)!, swayMat('#426d4c', { ...BEND.bamboo, flutter: 1 })));
   return finish(root);
 }
 

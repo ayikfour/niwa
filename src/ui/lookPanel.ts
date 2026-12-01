@@ -26,9 +26,9 @@ export function createLookPanel(
   onPreviewPeriod: (period: 'dawn' | 'day' | 'dusk' | 'night') => void = () => {},
 ) {
   try {
-    const key = 'dialkit:niwa-look-2', raw = localStorage.getItem(key), moonMigration = `${key}:moon-v1`, nightMigration = `${key}:periods-v6`;
-    if (raw) localStorage.setItem(key, JSON.stringify(migrateLookState(JSON.parse(raw), localStorage.getItem(moonMigration) !== '1', localStorage.getItem(nightMigration) !== '1')));
-    localStorage.setItem(moonMigration, '1'); localStorage.setItem(nightMigration, '1');
+    const key = 'dialkit:niwa-look-2', raw = localStorage.getItem(key), moonMigration = `${key}:moon-v1`, nightMigration = `${key}:periods-v6`, cloudMigration = `${key}:clouds-v1`;
+    if (raw) localStorage.setItem(key, JSON.stringify(migrateLookState(JSON.parse(raw), localStorage.getItem(moonMigration) !== '1', localStorage.getItem(nightMigration) !== '1', localStorage.getItem(cloudMigration) !== '1')));
+    localStorage.setItem(moonMigration, '1'); localStorage.setItem(nightMigration, '1'); localStorage.setItem(cloudMigration, '1');
   } catch { /* Tuning still works if browser storage is unavailable. */ }
   const host = document.createElement('div'); host.className = 'tuning'; document.body.append(host);
   function addHints() {

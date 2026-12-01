@@ -35,7 +35,8 @@ import { Ambient } from './world/ambient';
 import { Fx } from './world/fx';
 import { BridgeFx } from './world/bridgeFx';
 import { SnowMap } from './world/snowMap';
-import { Weather, type WeatherKind } from './world/weather';
+import { Weather, WIND_DIR, type WeatherKind } from './world/weather';
+import { shedders, WindLeaves, type Blocker } from './world/windLeaves';
 import { Precip } from './world/precip';
 import { MIRROR, ReflectMap, mirroredTrees, type MirroredSolid } from './world/reflectMap';
 import { WaterLife } from './world/waterLife';
@@ -111,6 +112,8 @@ scene.add(bridgeFx.group);
 bridgeFx.onIdle = () => { waterLifeDirty = true; }; // (done building: the water mirrors it now)
 // what lives on the water, and the heights its reflections are traced over
 const life = new WaterLife(world), reflectMap = new ReflectMap();
+/** Leaves, petals and snow the wind takes off the trees. */
+const windLeaves = new WindLeaves(world);
 let waterSaw = '', waterLifeDirty = false;
 // what stands in raked gravel: the rake draws rings around it
 features.gravelIslands = () => objects.records.filter((r) => world.isGravel(...world.tileAt(r.x, r.z)) && (!ITEMS[r.item].grid || ITEMS[r.item].light))
@@ -146,7 +149,7 @@ function thresholds(): Threshold[] {
 function doorKey() { return thresholds().map((t) => `${t.tx},${t.tz},${t.d}`).sort().join(';'); }
 /** How bridges (red lacquer and dark decks), buildings (dark roofs and timber) and stonework look in the water. */
 const MIRROR_BRIDGE = '#7c3a2c', MIRROR_BUILDING = '#4b4540', MIRROR_STONE = '#8e8f88';
-scene.add(water.group, features.group, ambient.group, life.group);
+scene.add(water.group, features.group, ambient.group, life.group, windLeaves.group);
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
 grass.onPath = (x, z) => features.onPath(x, z);
@@ -244,6 +247,21 @@ function refreshWorld() {
   drawn = landState();
 }
 
+/**
+ * What blown leaves fetch up against: buildings (their footprints), trunks, rocks, lamps and shrubs. Low plants,
+ * and what stands in the water, let them through.
+ */
+function leafBlockers(): Blocker[] {
+  const out: Blocker[] = [], low = new Set(['flowers', 'tallGrass', 'moss', 'sasa', 'chrysanthemum']);
+  for (const { rec } of objects.models()) {
+    const def = ITEMS[rec.item as keyof typeof ITEMS];
+    if (!def || def.habitat || low.has(rec.item)) continue;
+    if (def.canopy) out.push({ x: rec.x, z: rec.z, r: 0.18 });
+    else if (def.grid) { const [w, d] = rec.rot % 2 ? [def.grid[1], def.grid[0]] : def.grid; out.push({ x: rec.x, z: rec.z, w: w * 0.9, d: d * 0.9 }); }
+    else out.push({ x: rec.x, z: rec.z, r: def.radius * 0.75 });
+  }
+  return out;
+}
 /** Re-read the water, banks and trees for the reflections and the life on the water. */
 function refreshWaterLife() {
   const records = objects.records, trees = mirroredTrees(objects.models().map(({ rec, crown }) => ({ ...rec, crown })), (item) => ITEMS[item as keyof typeof ITEMS]?.canopy);
@@ -263,6 +281,8 @@ function refreshWaterLife() {
   // (traced with arriving objects at rest: the water shows where they'll stand, not their first frame)
   fx.atRest(() => reflectMap.build(world, trees, solids, `${features.bridgeVersion}|${bridgeFx.version}|${fx.version}|` + models.map(({ rec, root }) => `${rec.id}:${root.position.x.toFixed(3)},${root.position.y.toFixed(3)},${root.position.z.toFixed(3)},${rec.rot}`).join(';')));
   life.build(trees);
+  windLeaves.setGarden(shedders(objects.models().map(({ rec, crown }) => ({ item: rec.item, x: rec.x, z: rec.z, crown })),
+    (item) => ITEMS[item as keyof typeof ITEMS]?.canopy, world, TUNE.trees.scale), leafBlockers());
   // wakes form around bridge posts, stepping stones and waterwheels' feet standing in running water
   const wheels = records.filter((r) => r.item === 'irrigationWheel').flatMap((r) => {
     const a = r.rot * Math.PI / 2, x = r.x + Math.sin(a) * WHEEL_OFF, z = r.z + Math.cos(a) * WHEEL_OFF;
@@ -607,7 +627,7 @@ const weather = new Weather(), precip = new Precip();
 scene.add(precip.group);
 if (saved?.meta.weather) {
   weather.kind = saved.meta.weather; weather.auto = saved.meta.autoWeather;
-  weather.rain = weather.kind === 'rain' ? 1 : 0; weather.snow = weather.kind === 'snow' ? 1 : 0;
+  weather.rain = weather.kind === 'rain' ? 1 : 0; weather.snow = weather.kind === 'snow' ? 1 : 0; weather.gale = weather.kind === 'wind' ? 1 : 0;
 }
 /** How wet the ground is: soaks in while it rains, dries slowly after. */
 let wet = weather.rain;
@@ -628,7 +648,7 @@ if (saved) Object.assign(clock, { hour: saved.meta.hour, day: saved.meta.day, sp
 function applySeason(S: Season) {
   terrain.recolor(S.ground); grass.recolor(S.ground, S.snow, S.flowers); objects.setSeason(S); tools.setSeason(S);
   U.uIce.value = S.ice; U.uSnow.value = S.snow;
-  life.setSeason(S);
+  life.setSeason(S); windLeaves.setSeason(S);
   const paddy = Math.max(0, ['Spring', 'Summer', 'Autumn', 'Winter'].indexOf(S.label)) as PaddyPhase; // the rice fields' look
   features.setPaddyPhase(paddy); grass.setPaddyPhase(paddy);
   // what the water mirrors: the season's grass on the banks and its tree colours, all a little darker
@@ -759,9 +779,13 @@ function updateSky(dt: number) {
     sky.tint.multiply(tmpV.copy(oneV).lerp(OVERCAST_TINT, oc));
   }
   applyLook(L, sun, hemi, post.mat, center, moonSource);
+  // cloud shadows drift slowly downwind (about a tile a second), two and a half times as fast on a windy day
+  const drift = dt * U.uCloudSpeed.value * (1 + 1.5 * weather.gale);
+  U.uCloudRun.value.x -= WIND_DIR[0] * drift; U.uCloudRun.value.y -= WIND_DIR[1] * drift;
   post.mat.uniforms.uHazeCamera.value.copy(rig.renderCam.position);
   wet = Math.max(0, Math.min(weather.rain, wet + (weather.rain > 0.3 ? dt / 8 : 0)), wet - dt / 40);
   U.uWet.value = wet; U.uRipples.value += weather.rain * 0.22; U.uSway.value = weather.wind;
+  U.uGale.value = weather.gale; U.uWindRun.value = weather.run;
   U.uTint.value.copy(sky.tint); U.uNight.value = sky.night;
   const lit = THREE.MathUtils.smoothstep(sky.night, 0.2, 0.75);
   warmGlow(WINDOW_GLOW, NIGHT_GLASS, L.windowWarmth, L.windowBrightness);
@@ -772,9 +796,11 @@ function updateSky(dt: number) {
   shojiPaper.color.copy(DAY_SHOJI).lerp(WINDOW_GLOW, lit);
   chochinRed.color.copy(DAY_CHOCHIN).lerp(RED_GLOW, lit);
   U.uLampCount.value = gatherLamps();
+  ambient.setWind(weather.gale, weather.run);
   ambient.update(dt, objects.chimneys(chimneys), sky.night, cur.fireflies * (1 - oc), rig.k, weather.wind, objects.plumes(plumes, plumeFeed), plumeFeed, objects.steams(steams));
   precip.update(dt, rig.target, weather.rain, weather.snow, weather.wind, rig.k);
   life.update(dt, weather.wind, weather.rain, rig.k);
+  windLeaves.update(dt, rig.target, weather.gale, weather.wind, weather.run, rig.k, hoursPassed);
   // the sky in the water: pale by day, greyer under cloud (the time of day tints it like everything else)
   U.uSkyRefl.value.copy(SKY_CLEAR).lerp(SKY_GREY, oc);
   // a rainbow in the mist under falls off the rim: only with the sun behind the viewer and fairly low, by day,
@@ -816,6 +842,8 @@ addEventListener('blur', () => keys.clear());
 
 // ---------- loop ----------
 let last = performance.now();
+/** In-game hours that passed this frame. */
+let hoursPassed = 0;
 function frame(now: number) {
   const frameMs = now - last, dt = Math.min(0.05, frameMs / 1000); last = now;
   const t0 = performance.now();
@@ -833,7 +861,8 @@ function frame(now: number) {
   post.setHalos(U.uLamps.value, U.uLampKinds.value, haloShares, U.uLampCount.value, viewProj, PPU * rig.k, 0.5 / (rig.renderCam.far - rig.renderCam.near));
   const h0 = clock.hour, d0 = clock.day;
   clock.update(dt); shell?.update();
-  if (weather.update(dt, Math.max(0, (clock.day - d0) * 24 + clock.hour - h0), season)) { shell?.setWeather(weather.kind); scheduleSave(); }
+  hoursPassed = Math.max(0, (clock.day - d0) * 24 + clock.hour - h0);
+  if (weather.update(dt, hoursPassed, season)) { shell?.setWeather(weather.kind); scheduleSave(); }
   if (fadeT < 1) {
     fadeT = Math.min(1, fadeT + dt / 1.0);
     cur = blendSeason(fadeFrom, SEASONS[previewS ?? season], THREE.MathUtils.smoothstep(fadeT, 0, 1));
@@ -988,4 +1017,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
