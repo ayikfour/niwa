@@ -14,6 +14,7 @@ import { houseMassing } from '../objects/house/massing';
 import { STOREY_UP } from '../objects/house/town';
 import { TUNE } from '../tune';
 import { BridgeKind, bridgeKind } from './bridges';
+import { harvested, paddyPlan, type PaddyPlan } from './paddy';
 import type { Dir } from '../objects/house/plan';
 
 /** A site's key, whichever kind it is (a tree's or a house's). */
@@ -45,6 +46,8 @@ const STEAM_S = 3, SMOKE_S = 8;
 const FLAT_ENOUGH = 0.12;
 /** Most a house's ground may fall from its highest to its lowest (two level steps, and a little slope). */
 const HOUSE_SPAN = 1.65;
+/** How far round it (tiles) a kura counts the rice fields it stores the harvest of. */
+const KURA_FIELDS = 6;
 
 // ---------- soft occlusion blobs on the ground ----------
 // Multiplied over whatever is already drawn; overlapping blobs compound, so woods get a darker floor.
@@ -320,7 +323,7 @@ export class Objects {
     // (a side's tile is on the level of the house's tile just inside it)
     const inward = [[0, -1], [-1, 0], [0, 1], [1, 0]];
     const levelAt = (i: number, j: number) => { const [tx, tz] = world(i, j); return W.inBounds(tx, tz) ? W.level(tx, tz) : 0; };
-    return parts.map((p) => {
+    const sites = parts.map((p): HouseSite => {
       // the ground under the part: its floor where the house's ground puts it, each tile's drop below that floor
       const ground = Array.from({ length: p.w * p.d }, (_, k) => { const [tx, tz] = world(p.i + (k % p.w), p.j + Math.floor(k / p.w)); return W.inBounds(tx, tz) ? Objects.groundOf(W, tx, tz) : houseBase; });
       // one floor for the whole house (its roofs meet true); a part whose ground lies a full storey or more below
@@ -360,6 +363,12 @@ export class Objects {
             clear: land && !g.at(i, j) && !W.isWater(tx, tz) && !W.hasFence(tx, tz) && (!id || id === rec.id || this.live.get(id)?.rec.item === 'torii'),
             stone: W.surface(tx, tz) === Surface.Stone };
         });
+        // (a kura: whether another building stands a tile further out, sharing the ground between them)
+        if (!town) site.crowded = cells.map(([i, j]) => {
+          const [tx, tz] = world(i, j), fx = tx + out[0], fz = tz + out[1];
+          const id = W.inBounds(fx, fz) ? this.occ[W.idx(fx, fz)] : 0;
+          return !!id && id !== rec.id && !!ITEMS[this.live.get(id)?.rec.item ?? 'oak'].grid && !this.isLampTile(id);
+        });
         // against another part of this house: built in under it when it outranks this one, else marking where it stands
         if (inner.some((k) => k >= 0 && parts[k].rank < p.rank)) site.join = 'wing';
         else if (inner.some((k) => k >= 0)) site.wing = inner.map((k) => (k >= 0 ? parts[k].h : 0));
@@ -367,6 +376,28 @@ export class Objects {
       }) as HouseSite['sides'],
       };
     });
+    // a kura knows the rice fields round it: what it stores in autumn
+    if (rec.item === 'kura') sites[0].paddy = this.paddyNear(rec.x, rec.z);
+    return sites;
+  }
+
+  /** The island's rice fields as last laid out (worked out again after the land or its surface changes). */
+  private paddies?: PaddyPlan;
+  /**
+   * The paddy tiles within KURA_FIELDS tiles of (x, z), and how many of them are reaped in autumn (their plot
+   * harvested: see paddy.ts `harvested`).
+   */
+  paddyNear(x: number, z: number) {
+    const W = this.world, plan = this.paddies ??= paddyPlan(W), [cx, cz] = W.tileAt(x, z);
+    let rice = 0, reaped = 0;
+    for (let tz = cz - KURA_FIELDS; tz <= cz + KURA_FIELDS; tz++) for (let tx = cx - KURA_FIELDS; tx <= cx + KURA_FIELDS; tx++) {
+      if (!W.inBounds(tx, tz)) continue;
+      const plot = plan.plot[W.idx(tx, tz)];
+      if (plot < 0) continue;
+      rice++;
+      if (harvested(plan, plot, 2)) reaped++;
+    }
+    return { rice, reaped };
   }
 
   /**
@@ -637,6 +668,7 @@ export class Objects {
   /** Re-seat every object on the ground after the land changed. */
   /** Re-seat objects on the ground; with `area` ([x0, z0, x1, z1]) only those whose ground blobs reach into it. */
   reposition(area?: readonly [number, number, number, number]) {
+    this.paddies = undefined;
     for (const { rec, model, blobs } of this.live.values()) {
       if (area && (rec.x < area[0] - BLOB_REACH || rec.x > area[2] + BLOB_REACH || rec.z < area[1] - BLOB_REACH || rec.z > area[3] + BLOB_REACH)) continue;
       this.place(model.root, rec);
@@ -647,6 +679,7 @@ export class Objects {
 
   /** Only the surface changed in `area` ([x0, z0, x1, z1], world units: a path laid or lifted): what suits its place looks again. */
   reconsider(area: readonly [number, number, number, number]) {
+    this.paddies = undefined;
     for (const { rec } of this.live.values()) {
       if (!ITEMS[rec.item].adapts || rec.x < area[0] - BLOB_REACH || rec.x > area[2] + BLOB_REACH || rec.z < area[1] - BLOB_REACH || rec.z > area[3] + BLOB_REACH) continue;
       this.regrow.add(rec.id);
@@ -680,7 +713,7 @@ export class Objects {
     for (const [id, l] of this.live) l.holder.visible = !this.hidden.has(id);
   }
 
-  clear() { for (const id of [...this.live.keys()]) this.remove(id); this.nextId = 1; }
+  clear() { for (const id of [...this.live.keys()]) this.remove(id); this.nextId = 1; this.paddies = undefined; }
   /** Rebuild the models of the placed objects that match (a tuning change to their builders); records stay as they are. */
   rebuild(match: (item: Rec['item']) => boolean) {
     for (const l of this.live.values()) {

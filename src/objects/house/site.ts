@@ -23,6 +23,8 @@ export interface SideSite {
    * side, the two fronts the same way). The houses then build up to the line between them, as a street does.
    */
   party: boolean;
+  /** Per tile: another building stands a tile further out (a kura then keeps to its half of the ground between). */
+  crowded?: boolean[];
   /** Against another part of the same house that outranks this one: this part builds on in under its eaves (a wing). */
   join?: 'wing';
   /** Against other parts of the same house this one outranks: per tile, the storeys of the part standing there (0: none). */
@@ -43,12 +45,15 @@ export interface HouseSite {
   extra?: number;
   /** Existing island growing conditions, in the same tile order as `under`. */
   environment?: { moisture: number; shade: number }[];
+  /** Rice fields near it (a kura's): paddy tiles within reach, and how many of them are reaped in autumn. */
+  paddy?: { rice: number; reaped: number };
 }
 
 /** Changes only when something a house would show changed (it is rebuilt then). */
-export const houseSiteKey = (s: HouseSite) => (s.fitted ? 'F' : '') + (s.under ? `${s.extra ?? 0}/${(s.base ?? 0).toFixed(2)}:${s.under.map((v) => v.toFixed(2)).join(',')};` : '') + s.sides.map((d) => (d.party ? 'P' : '') + (d.join ? 'J' : '') + (d.wing ? `W${d.wing.join('')}` : '')
+export const houseSiteKey = (s: HouseSite) => (s.fitted ? 'F' : '') + (s.under ? `${s.extra ?? 0}/${(s.base ?? 0).toFixed(2)}:${s.under.map((v) => v.toFixed(2)).join(',')};` : '') + s.sides.map((d) => (d.party ? 'P' : '') + (d.join ? 'J' : '') + (d.wing ? `W${d.wing.join('')}` : '') + (d.crowded?.some(Boolean) ? `C${d.crowded.map(Number).join('')}` : '')
   + d.tiles.map((e) => e[0]).join('') + (d.terrain ? ':' + d.terrain.map((t) => `${t.height.toFixed(2)},${+t.clear},${+!!t.stone}`).join(';') : '')).join('|')
-  + (s.environment ? '/' + s.environment.map((e) => `${e.moisture.toFixed(1)},${e.shade.toFixed(1)}`).join(';') : '');
+  + (s.environment ? '/' + s.environment.map((e) => `${e.moisture.toFixed(1)},${e.shade.toFixed(1)}`).join(';') : '')
+  + (s.paddy ? `/R${s.paddy.rice},${s.paddy.reaped}` : '');
 
 
 /** A house's sites, one per part (see Objects.houseSitesFor). */

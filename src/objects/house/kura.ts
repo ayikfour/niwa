@@ -37,6 +37,8 @@ export type CrestKind = 'maru' | 'hishi' | 'nibiki' | 'yama';
 
 /** A window in a side's frame (x along the wall, left to right from outside; y its sill), w by h. */
 export interface KuraWindow { d: Dir; x: number; y: number; w: number; h: number }
+/** A stretch of free ground beside a kura (see KuraPlan.aprons). */
+export interface Apron { d: Dir; x0: number; x1: number; z0: number; z1: number; ground: number; toward: -1 | 1 }
 /** A patch where the plaster has come away, showing the mud wall behind (a side's frame, centred at x, y). */
 export interface KuraPatch { d: Dir; x: number; y: number; w: number; h: number }
 
@@ -80,6 +82,27 @@ export interface KuraPlan {
   windows: KuraWindow[];
   crest: { kind: CrestKind; y: number; r: number };
   patches: KuraPatch[];
+  /**
+   * Aprons: free, level ground just outside the kura's lot along a side (open grass or garden: never a path, water,
+   * the rim or another building, nor the door's approach), from past the eaves out over the next tile, where the
+   * season's things stand big enough to be seen. In a side's frame: x0..x1 along it, z0..z1 out from the wall, the
+   * ground's height; `toward`: which end of it is nearer the door (things are set out from that end). Up to two, the
+   * first the better; none where the kura is hemmed in.
+   */
+  aprons: Apron[];
+  /** Either side of the door's steps (its side's frame): where a koinobori pole or the kadomatsu stand, if there's ground. */
+  flank: { x: number; z: number; ground: number }[];
+  /** Autumn's harvest: bales (a few for any kura, many beside fields being reaped), straw stacks (niō), a loaded cart. */
+  bales: number;
+  nio: number;
+  cart: boolean;
+  /** Rice fields round it (a farm kura): seed rice soaks by it in spring. */
+  rice: boolean;
+  /** Carp streamers (koinobori) fly by its door in spring (a family with a son). */
+  koi: boolean;
+  /** Its doors stay shut even on a fine day (not in use); and how early in the morning it opens (0..1, later ones open nearer full day). */
+  idle: boolean;
+  lag: number;
   /** Colours: plaster (walls, band, gables), door leaves, roof tiles, skirt, joints, and the crest. */
   plaster: string;
   leaf: string;
@@ -126,12 +149,22 @@ export const STEP_RISE = 0.3;
 export const GANGI_DEEP = 0.18, GANGI_RISE = 0.14, GANGI_DOWN = 0.56;
 /** A window's frame round its opening. */
 export const WIN_FRAME = 0.08;
-/** How far a window reaches along its wall each way from its middle: the opening, its frame and the two shutters open flat beside it. */
-export const winReach = (w: number) => w / 2 + WIN_FRAME + w / 2;
+/** How far a window reaches along its wall each way from its middle: the opening, its frame and a shutter (as wide as half of them) open flat beside it. */
+export const winReach = (w: number) => w + 2 * WIN_FRAME;
 /** Room over the skirt for the tiled ledge (mizukiri) along its top, under anything above it. */
 export const LEDGE_ROOM = 0.14;
 /** The door's stepped surround, past the opening at each side and above it. */
 export const DOOR_SURROUND = 0.18;
+
+/**
+ * Autumn's harvest: bales (tawara) a kura with no fields near stacks, the most, and how many reaped paddy tiles
+ * nearby make one more beyond `farm`; reaped tiles for a straw stack (niō, up to three), and for a loaded cart.
+ */
+export const HARVEST = { town: 4, farm: 6, most: 36, per: 2, nioFrom: 6, nioPer: 30, cartFrom: 12 };
+/** A bale's length and radius (ken): half as big again as life, as the house's things are drawn, or they don't read. */
+export const BALE_LEN = 0.75, BALE_R = 0.24;
+/** The aprons start past the eaves (ken from the wall), and reach this far over the next tile (share of a tile). */
+export const APRON_NEAR = 0.5, APRON_REACH = 0.85, APRON_SHARED = 0.45;
 
 /** A side's wall length (ken). */
 export const wallLen = (p: Pick<KuraPlan, 'hw' | 'hd'>, d: Dir) => (d % 2 === 0 ? 2 * p.hw : 2 * p.hd);
@@ -293,6 +326,52 @@ export function planKura(rng: Rng, block: Pick<Block, 'w' | 'd' | 'h'> = KURA_DE
     if (faces(d) && doorClear(w)) { windows.push(w); break; }
   }
 
+  // ---------- aprons: free, level ground just outside the lot, past the eaves, where the season's things stand ----------
+  const free = (e: Edge) => e === 'open' || e === 'garden';
+  const runs: (Apron & { score: number })[] = [];
+  for (const d of [0, 1, 2, 3] as Dir[]) {
+    if (party[d]) continue;
+    const tiles = site ? edge(d) : Array.from({ length: d % 2 === 0 ? tw : td }, (): Edge => 'open'), n = tiles.length;
+    // (the door's approach and the water steps keep their tiles)
+    const keep: [number, number][] = [];
+    if (door.d === d) keep.push([door.x - door.hood.w / 2 - 0.2, door.x + door.hood.w / 2 + 0.2]);
+    if (landing?.d === d) keep.push([landing.x - landing.w / 2 - 0.1, landing.x + landing.w / 2 + 0.1]);
+    const span = (t: number): [number, number] => [tileX(geo, d, t, n) - 0.5 / scale, tileX(geo, d, t, n) + 0.5 / scale];
+    const ok = tiles.map((e, t) => free(e) && Math.abs(groundOut(d, t)) <= 0.25 && !keep.some(([a, b]) => span(t)[0] < b && a < span(t)[1]));
+    for (let t = 0; t < n; t++) {
+      if (!ok[t]) continue;
+      let u = t;
+      while (u + 1 < n && ok[u + 1]) u++;
+      const x0 = span(t)[0], x1 = span(u)[1], ground = Math.min(...tiles.slice(t, u + 1).map((_, k) => groundOut(d, t + k)));
+      // (the door's end: the door itself on this side, else the front end of a long side, or its back if the door is)
+      const front: -1 | 1 = d === 1 ? -1 : 1;
+      const toward: -1 | 1 = d === door.d ? (door.x < (x0 + x1) / 2 ? -1 : 1) : door.d === 2 ? (-front as -1 | 1) : front;
+      // (over the whole next tile, or half of it where another building stands beyond it and shares it)
+      const shared = !!sides?.[d].crowded?.slice(t, u + 1).some(Boolean);
+      runs.push({ d, x0, x1, z0: APRON_NEAR, z1: margin(d) + (shared ? APRON_SHARED : APRON_REACH) / scale, ground, toward, score: (x1 - x0) + (d % 2 === 1 ? 1 : 0) + (d === door.d ? 0.5 : 0) });
+      t = u;
+    }
+  }
+  runs.sort((a, b) => b.score - a.score);
+  // (the best, and the best on another side)
+  const aprons: Apron[] = runs.slice(0, 1).concat(runs.filter((r) => runs[0] && r.d !== runs[0].d).slice(0, 1)).map(({ score: _, ...a }) => a);
+  // either side of the door's steps, on ground that will take a pole or a pine
+  const flank: KuraPlan['flank'] = [];
+  if (!party[door.d]) {
+    const n = (site ? edge(door.d) : []).length || (door.d % 2 === 0 ? tw : td), L = wallLen(geo, door.d);
+    for (const sx of [-1, 1]) {
+      const x = door.x + sx * (door.hood.w / 2 + 0.28), z = BASE_OUT + 0.45;
+      if (Math.abs(x) > L / 2 + margin((sx > 0 ? (door.d + 1) % 4 : (door.d + 3) % 4) as Dir) - 0.1) continue;
+      const t = Math.max(0, Math.min(n - 1, Math.floor((x + wallMid(geo, door.d)) * scale + n / 2)));
+      const e = site ? edge(door.d)[t] : 'open';
+      if (blocked(e) || Math.abs(groundOut(door.d, t)) > 0.25) continue;
+      flank.push({ x, z, ground: z > margin(door.d) ? Math.min(0, groundOut(door.d, t)) : 0 });
+    }
+  }
+  const paddy = site?.paddy ?? { rice: 0, reaped: 0 };
+  const bales = paddy.rice > 0 ? Math.min(HARVEST.most, HARVEST.farm + Math.floor(paddy.reaped / HARVEST.per)) : HARVEST.town;
+  const nio = paddy.reaped >= HARVEST.nioFrom ? Math.min(3, 1 + Math.floor(paddy.reaped / HARVEST.nioPer)) : 0;
+
   // ---------- the crest, in each gable ----------
   const rise = roof.slope * hw;
   const crest = { kind: crestKind, y: plate + rise * 0.4, r: Math.min(0.3, rise * 0.3) };
@@ -310,8 +389,11 @@ export function planKura(rng: Rng, block: Pick<Block, 'w' | 'd' | 'h'> = KURA_DE
     }
   }
 
+  // (drawn last, so they never change the rest of the kura)
+  const idle = rng() < 0.2, lag = rng(), koi = rng() < 0.75;
   return {
     character, tw, td, scale, fw, fd, tall, cx, cz, hw, hd, party, base, under, band, plate, roof, skirt, door, landing, windows, crest, patches,
+    aprons, flank, bales, nio, cart: paddy.reaped >= HARVEST.cartFrom, rice: paddy.rice > 0, koi, idle, lag,
     plaster, leaf: black ? '#262729' : aged ? '#ddd5c3' : '#e9e4d8', roofTone, skirtTone,
     joint: aged ? '#e0dacb' : '#eeeae0', ink: black ? '#eeeae0' : '#2e2f31',
   };

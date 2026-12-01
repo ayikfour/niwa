@@ -39,7 +39,8 @@ function randomSite(rng: () => number, len: number): HouseSite {
     const fall = slope && rng() < 0.5 ? -(0.2 + rng() * 0.9) : 0, bank = !slope && rng() < 0.08 ? 0.3 + rng() * 0.4 : 0;
     return { tiles, party, terrain: tiles.map(() => ({ height: fall + bank, clear: true })) };
   }) as HouseSite['sides'];
-  return { sides, under: Array.from({ length: 2 * len }, () => (slope && rng() < 0.5 ? rng() * 0.8 : 0)) };
+  const rice = rng() < 0.5 ? Math.floor(rng() * 120) : 0;
+  return { sides, under: Array.from({ length: 2 * len }, () => (slope && rng() < 0.5 ? rng() * 0.8 : 0)), paddy: { rice, reaped: Math.floor(rice * rng()) } };
 }
 /**
  * A townhouse's wall top (its roof's plate) and ridge, one storey and two (ken, measured from planTown): beside a
@@ -93,6 +94,24 @@ function check(p: KuraPlan, site?: HouseSite): string[] {
     // the stone base reaches down to the lowest ground under it
     if (p.under * p.scale < Math.max(0, ...(site.under ?? [0])) - e) bad.push('the stone base stops short of the ground');
   }
+  // aprons: on free tiles (open grass or garden) past the eaves, off a side that isn't a party wall, clear of the
+  // door's approach and the water steps, inside the side's run of tiles; at most two, on different sides
+  if (p.aprons.length > 2 || (p.aprons.length === 2 && p.aprons[0].d === p.aprons[1].d)) bad.push('aprons doubled up');
+  for (const a of p.aprons) {
+    const n = (site?.sides[a.d].tiles.length ?? (a.d % 2 === 0 ? 2 : p.td)), mid = [p.cx, -p.cz, -p.cx, p.cz][a.d];
+    if (p.party[a.d]) bad.push('an apron against a party wall');
+    if (a.z0 < p.roof.eave) bad.push('an apron under the eaves');
+    if (a.x0 < -n / 2 / p.scale - mid - e || a.x1 > n / 2 / p.scale - mid + e) bad.push('an apron past its side\'s tiles');
+    if (a.d === door.d && a.x0 < door.x + door.hood.w / 2 && door.x - door.hood.w / 2 < a.x1) bad.push('an apron across the door\'s approach');
+    if (p.landing?.d === a.d && a.x0 < p.landing.x + p.landing.w / 2 && p.landing.x - p.landing.w / 2 < a.x1) bad.push('an apron on the water steps');
+    if (site) for (let t = 0; t < n; t++) {
+      const c = (t + 0.5 - n / 2) / p.scale - mid;
+      if (c > a.x0 && c < a.x1 && !['open', 'garden'].includes(site.sides[a.d].tiles[t])) bad.push(`an apron on ${site.sides[a.d].tiles[t]}`);
+    }
+  }
+  for (const f of p.flank) if (Math.abs(f.x - door.x) < door.hood.w / 2) bad.push('a flank in the door\'s way');
+  if (p.bales < 4 || p.bales > 36) bad.push(`${p.bales} bales`);
+  if (p.nio > 3) bad.push(`${p.nio} straw stacks`);
   // windows: high, clear of the skirt, the band, the wall's ends, each other, the door; none in a party wall
   // (a blind kura only when every wall is a party wall or against a building, or its door leaves no room)
   const open = ([0, 1, 2, 3] as Dir[]).filter((d) => !p.party[d] && !(site && site.sides[d].tiles.every((t) => t === 'house' || t === 'building')));
@@ -145,6 +164,7 @@ for (let seed = 1; seed <= SEEDS; seed++) {
       count(tally, `door ${['front', 'right side', 'back', 'left side'][p.door.d]}`);
       count(tally, p.landing ? 'water steps' : 'no water steps');
       count(tally, p.party[1] || p.party[3] ? 'in a row (party wall)' : 'free-standing');
+      count(tally, `${p.aprons.length} apron(s)`);
     } else {
       count(tally, `character ${p.character}`);
       count(tally, `crest ${p.crest.kind}`);

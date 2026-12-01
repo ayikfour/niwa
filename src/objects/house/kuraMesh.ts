@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { boxGeo, colMat, texMat } from '../../render/textures';
+import { makeRng, U } from '../../render/shared';
+import type { Season } from '../../world/seasons';
 import type { Model, Rng } from '../build';
 import { mergeStatic } from '../mergeStatic';
 import { box } from './houseMesh';
 import type { Dir } from './plan';
 import { mainRoof, roofMats, shade, skirtRoof, type RoofMats } from './roof';
+import { buildSeasons } from './kuraSeasons';
 import { BASE_OUT, DOOR_SURROUND, GANGI_DEEP, GANGI_DOWN, GANGI_RISE, planKura, STEP_DEEP, wallLen, WIN_FRAME, winReach, type KuraPlan, type KuraWindow } from './kura';
 import type { Block } from './blocks';
 import type { HouseSite } from './site';
@@ -13,8 +16,17 @@ import type { HouseSite } from './site';
  * Builds a kura plan (kura.ts): the stone base, the plastered body and its skirt, the band under the eaves, the dark
  * gap and the floating tile roof over it, the door in its stepped surround under a hood, the windows, the crest in
  * each gable. Built in ken, shrunk to its tiles.
+ *
+ * Its door leaves and window shutters are hinged and move: open on a fine day, the dark doorway and its lattice
+ * inner door (amido) showing behind the leaves swung back against the surround; shut at night, in rain, snow or a
+ * gale, and all winter. Each kura opens at its own hour of the morning; now and then one stays shut all day.
  */
 
+const AMIDO = colMat('#6b5437');
+/** How far the door leaves swing open (rad), and how fast the kura opens or shuts (share of the way a second). */
+const DOOR_OPEN = 2.8, OPEN_RATE = 0.45;
+/** A hinged leaf, in a side's frame: its hinge at (x, z), from y0 up h, reaching `w` along the wall (+x or −x by `sx`), `t` thick. */
+interface Leaf { d: Dir; x: number; z: number; y0: number; h: number; w: number; t: number; sx: 1 | -1; open: number; kind: 'door' | 'shutter' }
 const GAP = colMat('#2a2622'), BAR = colMat('#2b2725'), TIMBER = colMat('#3a2c24'), IRON = colMat('#3a3634'), MUD = colMat('#a68d6a');
 const STONE = texMat('stone', '#a29f94'), STONE_D = colMat('#8d8b80');
 
@@ -94,17 +106,18 @@ function hooks(g: THREE.Object3D, L: number, y: number, windows: KuraWindow[]) {
  * The door (at its place along its side, in a group set there): a stepped surround standing out from the wall, the
  * two thick leaves shut in it, the hood over it, stone steps down to the ground.
  */
-function door(side: THREE.Object3D, p: KuraPlan, m: KMats) {
+function door(side: THREE.Object3D, p: KuraPlan, m: KMats, leaves: Leaf[]) {
   const g = new THREE.Group(); g.position.x = p.door.x; side.add(g);
   const { w, h, hood } = p.door, y0 = p.base, s = DOOR_SURROUND;
   box(g, w + 2 * s, h + s, 0.06, 0, y0 + (h + s) / 2, 0.03, m.plaster);
   box(g, w + s, h + s / 2, 0.11, 0, y0 + (h + s / 2) / 2, 0.055, m.plaster);
-  // the leaves, shut: their meeting edges stepped, an iron ring on each
-  for (const sx of [-1, 1]) {
-    box(g, w / 2 - 0.01, h, 0.1, sx * (w / 4), y0 + h / 2, 0.13, m.leaf);
-    box(g, 0.05, h, 0.03, sx * 0.03, y0 + h / 2, 0.19, m.edge);
-    box(g, 0.05, 0.05, 0.04, sx * 0.12, y0 + h * 0.48, 0.19, IRON);
-  }
+  // behind the leaves: the dark doorway, and the lattice inner door (amido) across it
+  box(g, w, h, 0.02, 0, y0 + h / 2, 0.112, GAP);
+  for (let i = 1; i <= 4; i++) box(g, 0.035, h, 0.02, -w / 2 + w * i / 5, y0 + h / 2, 0.122, AMIDO);
+  for (const y of [0.3, 0.7]) box(g, w, 0.035, 0.02, 0, y0 + h * y, 0.122, AMIDO);
+  box(g, w, 0.05, 0.03, 0, y0 + h - 0.025, 0.12, AMIDO);
+  // the two thick leaves, hinged at the opening's sides (built with the moving parts)
+  for (const sx of [-1, 1] as const) leaves.push({ d: p.door.d, x: p.door.x + sx * w / 2, z: 0.13, y0, h, w: w / 2 - 0.005, t: 0.1, sx: (-sx) as 1 | -1, open: DOOR_OPEN, kind: 'door' });
   // a sill of stone under it
   box(g, w + 2 * s, 0.05, 0.16, 0, y0 + 0.025, 0.08, STONE_D);
   // the hood, on two plaster brackets
@@ -132,15 +145,13 @@ function landing(side: THREE.Object3D, p: KuraPlan) {
 }
 
 /** A window: its frame, the dark opening and the bars in it, the two thick shutters swung open flat, a small hood over it. */
-function windowAt(g: THREE.Object3D, wi: KuraWindow, m: KMats) {
+function windowAt(g: THREE.Object3D, wi: KuraWindow, m: KMats, leaves: Leaf[]) {
   const { x, y, w, h } = wi, f = WIN_FRAME;
   box(g, w + 2 * f, h + 2 * f, 0.06, x, y + h / 2, 0.03, m.plaster);
   box(g, w, h, 0.02, x, y + h / 2, 0.062, GAP);
   for (let i = 1; i <= 3; i++) box(g, 0.025, h, 0.03, x - w / 2 + w * i / 4, y + h / 2, 0.07, BAR);
-  for (const sx of [-1, 1]) {
-    box(g, w / 2, h + 0.04, 0.08, x + sx * (w / 2 + f + w / 4), y + h / 2, 0.04, m.leaf);
-    box(g, 0.03, h + 0.04, 0.02, x + sx * (w / 2 + f + 0.015), y + h / 2, 0.09, m.edge);
-  }
+  // the two thick shutters, hinged at the frame's sides: shut, they meet over the opening; open, they lie flat beside it
+  for (const sx of [-1, 1] as const) leaves.push({ d: wi.d, x: x + sx * (w / 2 + f), z: 0.1, y0: y - 0.02, h: h + 0.04, w: w / 2 + f, t: 0.07, sx: (-sx) as 1 | -1, open: Math.PI, kind: 'shutter' });
   skirtRoof(g, x - w / 2 - f - 0.1, x + w / 2 + f + 0.1, 0.17, y + h + f + 0.1, 0.5, 0.05, m.roof);
 }
 
@@ -167,7 +178,7 @@ function crest(g: THREE.Object3D, p: KuraPlan, m: KMats) {
 export function buildKuraFromPlan(p: KuraPlan): Model {
   const root = new THREE.Group(), k = new THREE.Group(), m = mats(p);
   k.scale.setScalar(p.scale); root.add(k);
-  const { cx, hw, hd, cz, base, band } = p;
+  const { cx, hw, hd, cz, base, band } = p, leaves: Leaf[] = [];
   // the stone base (down to the lowest ground under it: built up on a slope; no step out at a party wall), then the
   // body up to the top of the band
   const out = p.party.map((v) => (v ? 0 : BASE_OUT)), low = -p.under - 0.05;
@@ -200,9 +211,9 @@ export function buildKuraFromPlan(p: KuraPlan): Model {
       if (p.door.x + e < x1 - 0.1) ledge(g, p.door.x + e, x1, ly, m);
     } else ledge(g, x0, x1, ly, m);
     if (!atDoor || band.y0 - 0.16 > p.door.hood.y + 0.18) hooks(g, L, band.y0 - 0.16, p.windows.filter((w) => w.d === d));
-    if (atDoor) door(g, p, m);
+    if (atDoor) door(g, p, m, leaves);
     if (p.landing?.d === d) landing(g, p);
-    for (const w of p.windows) if (w.d === d) windowAt(g, w, m);
+    for (const w of p.windows) if (w.d === d) windowAt(g, w, m, leaves);
     for (const q of p.patches) if (q.d === d) box(g, q.w, q.h, 0.02, q.x, q.y, 0.008, MUD);
   }
   // the floating roof, its ridge front to back (the roof's frame turned a quarter, its −x end at the front)
@@ -217,12 +228,56 @@ export function buildKuraFromPlan(p: KuraPlan): Model {
   for (const [x, d] of [[r0 - 0.02, 0], [r1 + 0.02, 2]] as const) if (!p.party[d]) box(rg, 0.16, heavy ? 0.52 : 0.38, heavy ? 0.36 : 0.3, x, ridgeY + (heavy ? 0.22 : 0.15), 0, m.roof.ridge);
 
   mergeStatic(root);
+  // the moving parts, after the rest is merged: each leaf on its hinge
+  const live = new THREE.Group(); live.scale.setScalar(p.scale); root.add(live);
+  const hinges = leaves.map((l) => {
+    const side = frame(live, p, l.d), pivot = new THREE.Group();
+    pivot.position.set(l.x, 0, l.z); side.add(pivot);
+    // (the leaf reaches from its hinge toward the opening's middle, its face at the hinge's plane)
+    const mid = l.sx * l.w / 2;
+    box(pivot, l.w, l.h, l.t, mid, l.y0 + l.h / 2, l.t / 2, m.leaf);
+    if (l.kind === 'door') {
+      // the stepped meeting edge, an iron ring
+      box(pivot, 0.05, l.h, 0.03, l.sx * (l.w - 0.03), l.y0 + l.h / 2, l.t + 0.015, m.edge);
+      box(pivot, 0.05, 0.05, 0.04, l.sx * (l.w - 0.12), l.y0 + l.h * 0.48, l.t + 0.02, IRON);
+    } else box(pivot, 0.03, l.h, 0.02, l.sx * (l.w - 0.015), l.y0 + l.h / 2, l.t + 0.01, m.edge);
+    return { pivot, l };
+  });
+  // the season's things (kuraSeasons.ts), each season its own group, shown in its season
+  const sideOf = (grp: THREE.Group, d: Dir) => { const kk = new THREE.Group(); kk.scale.setScalar(p.scale); grp.add(kk); return frame(kk, p, d); };
+  const year = buildSeasons(p, sideOf, makeRng(p.bales * 131 + p.door.d * 7 + Math.round(p.hd * 100)));
+  for (const g of Object.values(year.groups)) { g.visible = false; root.add(g); }
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = o.receiveShadow = true; });
+  // open (1) or shut (0), easing toward what the day calls for; shutters a little ahead of the doors
+  let winter = false, v = 0, last = -1;
+  const pose = () => {
+    for (const { pivot, l } of hinges) {
+      const k = l.kind === 'shutter' ? Math.min(1, v * 1.25) : Math.max(0, v * 1.25 - 0.25), e = k * k * (3 - 2 * k);
+      // (a leaf reaching +x swings out by turning −y about its hinge; one reaching −x the other way)
+      pivot.rotation.y = -l.sx * l.open * e;
+    }
+  };
+  pose();
+  const animate = (t: number) => {
+    const dt = last < 0 ? 0 : Math.min(0.25, Math.max(0, t - last)); last = t;
+    // fair weather by day: open from its own hour of the morning; shut at night, in rain, snow or a gale, all winter
+    const fine = U.uNight.value < 0.12 + 0.2 * (1 - p.lag) && U.uRain.value < 0.15 && U.uSnow.value < 0.2 && U.uGale.value < 0.5;
+    const want = fine && !winter && !p.idle ? 1 : 0;
+    // the season's things: set out on a fine day; the streamers turn with the wind
+    year.update(t, fine && !winter, root.rotation.y);
+    if (v === want) return;
+    v = want > v ? Math.min(want, v + OPEN_RATE * dt) : Math.max(want, v - OPEN_RATE * dt);
+    pose();
+  };
   // where the path meets it: the foot of the door's steps
   const dg = frame(new THREE.Group(), p, p.door.d), foot = new THREE.Vector3(p.door.x, p.door.ground, BASE_OUT + p.door.steps * STEP_DEEP);
   foot.applyAxisAngle(new THREE.Vector3(0, 1, 0), dg.rotation.y).add(dg.position);
   return {
-    root, recolor: () => {}, lights: [], box: new THREE.Box3().setFromObject(root),
+    root, recolor: (s: Season) => {
+      winter = s.snow > 0.5;
+      const name = s.label.toLowerCase();
+      for (const [k, grp] of Object.entries(year.groups)) grp.visible = k === name;
+    }, lights: [], box: new THREE.Box3().setFromObject(root), animate,
     // (a kura walled in by others on every side has no door of its own)
     doors: p.party[p.door.d] ? [] : [{ at: foot.multiplyScalar(p.scale), d: p.door.d }],
   };

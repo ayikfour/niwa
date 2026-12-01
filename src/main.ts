@@ -919,7 +919,8 @@ function frame(now: number) {
 }
 renderer.setAnimationLoop(frame);
 
-// handy for debugging in the console
+// handy for debugging in the console (development only): window.niwa
+if (import.meta.env.DEV) Object.assign(window, { niwa: { objects, world, rig } });
 /**
  * The menu's house, many seeds of it: a row of one storey, then two, then three, repeating; along each row the
  * frontage runs 2, 3, 4, 5 tiles and round again (`?houses=<n>` starts from another batch).
@@ -966,7 +967,7 @@ function kuraStudy(seed: number) {
  * the street in front and stone steps down to the water behind; a kura with a path along its long side, one with a
  * path only at its back, one with water along its side, one on its own; three kura end to end in one block, a path
  * along their long sides; on a terraced slope, kura across one level step and across two; a kura beside a
- * townhouse; and the sizes, two to four tiles long, low and tall.
+ * townhouse; and the sizes, two to four tiles long, low and tall, rice fields behind them (the harvest they stack).
  */
 function kuraStreetStudy(seed: number) {
   objects.clear(); world.restore(new World().snapshot());
@@ -983,6 +984,9 @@ function kuraStreetStudy(seed: number) {
   for (let z = 16; z <= 27; z++) for (let x = 2; x <= 20; x++) ed.setLevel(x, z, lv0 + Math.min(3, Math.floor((z - 16) / 2)));
   path(2, 15, 20, 15, false);
   path(38, 13, 38, 23);
+  // rice fields behind the sizes row, four apart (each its own plot, ripening and reaped apart): the kura by them
+  // stack their harvest in autumn
+  for (let z = 29; z <= 34; z++) for (let x = 22; x <= 42; x++) if (x !== 27 && x !== 32 && x !== 37) ed.paddy(x, z);
   world.solveWater(); world.updatePlateau();
   let n = 0;
   const put = (id: 'kura' | 'townhouse', tx: number, tz: number, b: number[], rot = 0) => {
