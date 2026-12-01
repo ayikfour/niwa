@@ -6,7 +6,7 @@ import { DEFAULT_LOOK, type Look, type CelestialLight } from './look';
 export { DEFAULT_LOOK, type Look } from './look';
 
 /** Most Gaussian taps either side for the tilt-shift blur (at half resolution, so it caps at BLUR_TAPS * 0.8 art pixels). */
-const BLUR_TAPS = 8;
+const BLUR_TAPS = 12;
 
 /**
  * Two passes. The art pass runs once per art pixel: edges, light shafts, grading, toning and the palette lock
@@ -62,6 +62,10 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       uFocusSoft: { value: 0.6 }, uFocusRound: { value: 1 }, uVignette: { value: 0 }, uVignetteColor: { value: new THREE.Vector3(1, 1, 1) }, uVignetteDesat: { value: 0 },
       tColor: { value: rt.texture }, tDepth: { value: rt.depthTexture }, uRes: { value: new THREE.Vector2() }, uScreen: { value: new THREE.Vector2() },
       uOffset: { value: new THREE.Vector2() }, uScale: { value: 4 }, uDpr: { value: 1 }, uTime: U.uTime,
+      // uScale: output pixels per render pixel (the lens is set in those); uShow: screen pixels per render pixel, and
+      // uCenter: where the image's middle shows (device-independent pixels, from the bottom left); uView: half the
+      // framed view in render pixels (the screen, or a viewfinder's shot), which the focus and vignette are set on
+      uShow: { value: 4 }, uCenter: { value: new THREE.Vector2() }, uView: { value: new THREE.Vector2(1, 1) },
       uEdges: { value: 1 }, uEdge: { value: 0.35 / 300 }, uRim: { value: 0.15 }, uRimColor: { value: new THREE.Vector3(1, 1, 0.9) },
       uOutline: { value: 1 }, uTopOutline: { value: 0.6 }, uOutlineColor: { value: new THREE.Vector3(0.66, 0.68, 0.76) },
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
@@ -80,7 +84,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
     fragmentShader: `${NOISE}
       ${DITHER}
       uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 uRes; uniform vec2 uScreen; uniform vec2 uOffset;
-      uniform float uScale; uniform float uDpr; uniform float uTime;
+      uniform float uScale; uniform float uDpr; uniform float uTime; uniform vec2 uView;
       uniform float uEdges; uniform float uEdge; uniform float uRim; uniform vec3 uRimColor; uniform float uOutline; uniform float uTopOutline; uniform vec3 uOutlineColor;
       uniform float uShafts; uniform vec2 uShaftDir; uniform float uShaftWidth; uniform float uShaftSpeed;
       uniform float uExposure; uniform float uSat; uniform float uContrast; uniform vec3 uLift; uniform vec3 uGain; uniform float uPosterize; uniform vec3 uBg; uniform float uBgAlpha;
@@ -96,7 +100,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       float D(vec2 p){ return texture2D(tDepth, (p + 0.5) / uRes).r; }
       // -1..1 across the visible screen (the render target is a little larger, and pans by a sub-pixel offset),
       // measured from the focus point
-      vec2 fromFocus(vec2 px){ return (px + 0.5 - (uRes * 0.5 + uOffset)) / max(uScreen * 0.5 / uScale, vec2(1.0)) - uFocus; }
+      vec2 fromFocus(vec2 px){ return (px + 0.5 - (uRes * 0.5 + uOffset)) / max(uView, vec2(1.0)) - uFocus; }
       // 0 inside the sharp area, 1 fully out of focus: a horizontal band at roundness 0, an oval at 1
       float defocus(vec2 px){
         vec2 d = fromFocus(px);
@@ -257,12 +261,14 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       }`,
   });
   const up = new THREE.ShaderMaterial({
-    uniforms: { tArt: { value: art.texture }, uRes: u.uRes, uScreen: u.uScreen, uOffset: u.uOffset, uScale: u.uScale, uDpr: u.uDpr },
+    uniforms: { tArt: { value: art.texture }, uRes: u.uRes, uCenter: u.uCenter, uOffset: u.uOffset, uShow: u.uShow, uDpr: u.uDpr },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
-    fragmentShader: `uniform sampler2D tArt; uniform vec2 uRes; uniform vec2 uScreen; uniform vec2 uOffset; uniform float uScale; uniform float uDpr;
+    fragmentShader: `uniform sampler2D tArt; uniform vec2 uRes; uniform vec2 uCenter; uniform vec2 uOffset; uniform float uShow; uniform float uDpr;
       void main(){
         vec2 css = gl_FragCoord.xy / uDpr;
-        vec2 px = floor((css - uScreen * 0.5) / uScale + uRes * 0.5 + uOffset);
+        vec2 px = floor((css - uCenter) / uShow + uRes * 0.5 + uOffset);
+        // past the image (a viewfinder's shot is smaller than the screen): the page's own dark
+        if (any(lessThan(px, vec2(0.0))) || any(greaterThanEqual(px, uRes))) { gl_FragColor = vec4(0.082, 0.098, 0.102, 1.0); return; }
         gl_FragColor = texture2D(tArt, (px + 0.5) / uRes);
       }`,
   });
@@ -297,10 +303,11 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       }
       u.uHaloCount.value = n;
     },
-    /** Run both passes onto the screen. */
+    /** Run both passes onto the screen; returns the art image (a viewfinder reads its shot from it). */
     render(renderer: THREE.WebGLRenderer) {
-      this.renderArt(renderer);
+      const out = this.renderArt(renderer);
       renderer.setRenderTarget(null); renderer.render(scene, camera);
+      return out;
     },
     /** Only the art pass: the finished image at art resolution (used for the build menu's thumbnails). */
     renderArt(renderer: THREE.WebGLRenderer) {

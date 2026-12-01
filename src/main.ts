@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import './style.css';
 import { CameraRig } from './render/camera';
 import { applyLook, createPost } from './render/post';
+import { applyLens, readLens } from './render/lens';
 import { LAMP_CELL, LampGrid, makeRng, MAX_LAMPS, PPU, U } from './render/shared';
 import { createHud } from './ui/hud';
 import { Stats } from './ui/stats';
@@ -682,6 +683,8 @@ function previewSeason(s: SeasonName | null) {
   previewS = s && s !== season ? s : null;
   if ((previewS ?? season) !== shown) { fadeFrom = cur; fadeT = 0; }
 }
+/** The postcard camera's lens (how a shot is finished). */
+const lens = readLens();
 shell = createShell({
   tools, history, clock,
   scene: { season: setSeason, letChange: (on) => { letChange = on; }, previewSeason, changed: scheduleSave,
@@ -689,6 +692,18 @@ shell = createShell({
   thumbs: (canvases) => (thumbs ??= new ThumbClient(renderer)).render(base, SEASONS[season], rig.elev, canvases),
   cancelThumbs: () => thumbs?.cancel(),
   toScreen: (p) => rig.toScreen(p),
+  lens,
+  capture: {
+    open: (shot, zoom) => { tools.paused = true; rig.setFrame(shot); rig.zoomShot(1, zoom, true); },
+    zoom: (z) => rig.zoomShot(1, z),
+    set: (shot) => rig.setFrame(shot),
+    close: () => { rig.setFrame(null); tools.paused = false; },
+    rect: () => {
+      const s = rig.shot!, w = s.w * rig.show, h = s.h * rig.show;
+      return { x: rig.center.x - w / 2, y: rig.center.y - h / 2, w, h };
+    },
+    shoot: () => new Promise<Uint8Array>((res) => { shotWanted = res; }),
+  },
   reset: () => {
     // a total reset: empty, flat meadow. One undo step brings everything back.
     tools.setTool(null); tools.selected = null; tools.selectedBridge = null;
@@ -697,6 +712,7 @@ shell = createShell({
   },
 });
 shell.setWeather(weather.kind); shell.setAutoWeather(weather.auto);
+rig.onShotZoom = (z) => shell?.shotZoomed(z);
 clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_ORDER[(SEASON_ORDER.indexOf(season) + 1) % 4]); };
 shell.setSeason(season); shell.setLetChange(letChange); syncToolbar();
 applySeason(cur); // the starting (possibly saved) season, everywhere
@@ -780,6 +796,7 @@ function updateSky(dt: number) {
     L.highlightBoost = 1 + (L.highlightBoost - 1) * (1 - oc); L.saturation *= 1 - 0.14 * oc;
     sky.tint.multiply(tmpV.copy(oneV).lerp(OVERCAST_TINT, oc));
   }
+  if (rig.shot) applyLens(L, lens); // the postcard camera finishes the shot it's framing
   applyLook(L, sun, hemi, post.mat, center, moonSource);
   // cloud shadows drift slowly downwind (about a tile a second), two and a half times as fast on a windy day
   const drift = dt * U.uCloudSpeed.value * (1 + 1.5 * weather.gale);
@@ -828,7 +845,7 @@ addEventListener('keydown', (e) => {
   // the interface first: the shortcuts sheet takes every key while it shows, Escape closes the menu or panel
   // first, B opens Build, ? the shortcuts, number keys pick in Build
   if (shell?.key(e)) return;
-  if (tools.key(e)) return;
+  if (!tools.paused && tools.key(e)) return;
   if (e.key === '`' && import.meta.env.DEV) { hud.toggleStats(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (k === 't' && panel) { panel.toggle(); return; }
@@ -844,6 +861,8 @@ addEventListener('blur', () => keys.clear());
 
 // ---------- loop ----------
 let last = performance.now();
+/** A postcard is waiting for the next frame's shot. */
+let shotWanted: ((px: Uint8Array) => void) | null = null;
 /** In-game hours that passed this frame. */
 let hoursPassed = 0;
 function frame(now: number) {
@@ -860,7 +879,7 @@ function frame(now: number) {
   // halos: this frame's view (not last render's), art pixels per world unit, and how far in front of its lamp a
   // surface must be to hide it (half a unit)
   viewProj.copy(rig.renderCam.matrixWorld).invert().premultiply(rig.renderCam.projectionMatrix);
-  post.setHalos(U.uLamps.value, U.uLampKinds.value, haloShares, U.uLampCount.value, viewProj, PPU * rig.k, 0.5 / (rig.renderCam.far - rig.renderCam.near));
+  post.setHalos(U.uLamps.value, U.uLampKinds.value, haloShares, U.uLampCount.value, viewProj, rig.ppu, 0.5 / (rig.renderCam.far - rig.renderCam.near));
   const h0 = clock.hour, d0 = clock.day;
   clock.update(dt); shell?.update();
   hoursPassed = Math.max(0, (clock.day - d0) * 24 + clock.hour - h0);
@@ -909,7 +928,14 @@ function frame(now: number) {
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   const tScene = performance.now();
-  post.render(renderer);
+  const art = post.render(renderer);
+  // the viewfinder's shot, read straight from the art image (inside the 2-pixel margin), once it's still
+  const shot = rig.shot;
+  if (shotWanted && shot && rig.k === 1 && !rig.rotating) {
+    const px = new Uint8Array(shot.w * shot.h * 4);
+    renderer.readRenderTargetPixels(art, 2, 2, shot.w, shot.h, px);
+    shotWanted(px); shotWanted = null;
+  }
   stats?.endRender();
   const t2 = performance.now();
   if (waterTiles < 0) waterTiles = world.surf.reduce((n, s) => n + (s === Surface.Water ? 1 : 0), 0);
@@ -1088,4 +1114,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
