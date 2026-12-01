@@ -11,7 +11,9 @@ import * as N from './natureModels';
 import * as GM from './gardenModels';
 import * as FM from './fieldModels';
 import * as LM from './lampModels';
-import { sakura, type Shape, type Site } from './sakura';
+import { sakura } from './sakura';
+import { maple } from './maple';
+import type { Shape, Site } from './grown';
 import { buildShrineStudy, SELECTED_SHRINE_NUMBERS, SHRINE_STUDIES } from './shrineStudies';
 
 export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
@@ -87,7 +89,7 @@ function shrineVariant(number: typeof SELECTED_SHRINE_NUMBERS[number]): ItemDef 
 export const ITEMS: Record<ItemId, ItemDef> = {
   oak:       { label: 'Sakura',     category: 'Nature',    radius: 0.75, canopy: 1.3, density: 0.1,  grass: true, adapts: true, build: sakura },
   pine:      { label: 'Black pine', category: 'Nature',   radius: 0.6,  canopy: 0.95, density: 0.14, grass: true, build: B.pine },
-  maple:     { label: 'Maple',      category: 'Nature',    radius: 0.68, canopy: 1.1, density: 0.11, grass: true, build: B.maple },
+  maple:     { label: 'Maple',      category: 'Nature',    radius: 0.72, canopy: 1.25, density: 0.1, grass: true, adapts: true, build: maple },
   bamboo:    { label: 'Bamboo',     category: 'Nature',    radius: 0.45, canopy: 0.55, density: 0.23, grass: true, build: B.bamboo },
   bush:      { label: 'Azalea',     category: 'Nature',    radius: 0.42, density: 0.3,  grass: true, build: B.bush },
   flowers:   { label: 'Japanese iris', category: 'Nature', radius: 0.36, density: 0.8, grass: true, build: B.flowers },

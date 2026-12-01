@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Model } from '../objects/build';
-import { SHAPE_RANGE, type Shape } from '../objects/sakura';
+import { SHAPE_RANGE, type Shape } from '../objects/grown';
 import type { CameraRig } from '../render/camera';
 import type { Rec } from '../world/objects';
 

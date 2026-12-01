@@ -5,7 +5,7 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import { hash3, SPRITE, SPRITE_COUNT, sstep, toonMat, type Sway } from '../render/shared';
 import { atlas, bakeSway, boxGeo, CELLS, colMat, swayMat, texMat, type TexName } from '../render/textures';
 import type { Season } from '../world/seasons';
-import type { Shape } from './sakura';
+import type { Shape } from './grown';
 
 /**
  * Procedural generators for every placeable object. Each takes a seeded rng, so the same
