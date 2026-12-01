@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Model } from '../objects/build';
-import { ITEMS, type ItemId } from '../objects/catalog';
+import { itemBlocks, ITEMS, type ItemId } from '../objects/catalog';
 import { WHEEL_OFF, WHEEL_REACH } from '../objects/fieldModels';
 import { makeRng, U } from '../render/shared';
 import type { Season } from './seasons';
@@ -9,11 +9,12 @@ import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/grown';
 import { houseSiteKey, sideAxes, type Edge, type HouseSite, type SideSite } from '../objects/house/site';
-import { blocksOf, bounds, grid, sideCells } from '../objects/house/blocks';
+import { bounds, grid, partition, sideCells } from '../objects/house/blocks';
 import { houseMassing } from '../objects/house/massing';
 import { STOREY_UP } from '../objects/house/town';
 import { TUNE } from '../tune';
 import { BridgeKind, bridgeKind } from './bridges';
+import { harvested, paddyPlan, type PaddyPlan } from './paddy';
 import type { Dir } from '../objects/house/plan';
 
 /** A site's key, whichever kind it is (a tree's or a house's). */
@@ -45,6 +46,8 @@ const STEAM_S = 3, SMOKE_S = 8;
 const FLAT_ENOUGH = 0.12;
 /** Most a house's ground may fall from its highest to its lowest (two level steps, and a little slope). */
 const HOUSE_SPAN = 1.65;
+/** How far round it (tiles) a kura counts the rice fields it stores the harvest of. */
+const KURA_FIELDS = 6;
 
 // ---------- soft occlusion blobs on the ground ----------
 // Multiplied over whatever is already drawn; overlapping blobs compound, so woods get a darker floor.
@@ -66,7 +69,7 @@ function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, numb
   const item = r.item;
   if (item.startsWith('shrine')) return [[2.35, 2.15, 0.32]];
   if (item.startsWith('house')) return [[2.0, 1.8, 0.32]];
-  if (item.startsWith('home') || item === 'minka' || item === 'townhouse') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
+  if (item.startsWith('home') || item === 'minka' || item === 'townhouse' || item === 'kura') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
   switch (item) {
     case 'oak': return [[0.75, 0.75, 0.55], [2.0, 2.0, 0.3]];
     case 'pine': return [[0.68, 0.68, 0.5], [1.55, 1.55, 0.28]];
@@ -285,7 +288,9 @@ export class Objects {
    * where that part outranks this one, `wing` marks where this one outranks it).
    */
   houseSitesFor(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'> & { seed?: number }): HouseSite[] {
-    const W = this.world, bs = blocksOf(rec), shape = houseMassing(bs, rec.seed), { parts } = shape;
+    // (a townhouse's lot takes a seeded shape; a kura is its one block)
+    const W = this.world, bs = itemBlocks(rec.item, rec), town = rec.item === 'townhouse';
+    const shape = town ? houseMassing(bs, rec.seed) : { kind: 'legacy' as const, hand: 1 as const, parts: partition(bs) }, { parts } = shape;
     const g = grid(parts.filter((p) => !p.court)), { W: w, D: d } = bounds(bs);
     const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), houseBase = Objects.houseGround(W, fp).base;
     const { along, out: fwd } = sideAxes(rec.rot, 0);
@@ -318,13 +323,13 @@ export class Objects {
     // (a side's tile is on the level of the house's tile just inside it)
     const inward = [[0, -1], [-1, 0], [0, 1], [1, 0]];
     const levelAt = (i: number, j: number) => { const [tx, tz] = world(i, j); return W.inBounds(tx, tz) ? W.level(tx, tz) : 0; };
-    return parts.map((p) => {
+    const sites = parts.map((p): HouseSite => {
       // the ground under the part: its floor where the house's ground puts it, each tile's drop below that floor
       const ground = Array.from({ length: p.w * p.d }, (_, k) => { const [tx, tz] = world(p.i + (k % p.w), p.j + Math.floor(k / p.w)); return W.inBounds(tx, tz) ? Objects.groundOf(W, tx, tz) : houseBase; });
       // one floor for the whole house (its roofs meet true); a part whose ground lies a full storey or more below
       // it grows a storey downward instead of standing on a tall base (its roof stays level with the rest)
       const rise = STOREY_UP * TUNE.buildings.houseScale, least = Math.min(...ground.map((g) => houseBase - g));
-      const extra = !p.court && p.h < 3 && least >= rise - 0.05 ? 1 : 0;
+      const extra = town && !p.court && p.h < 3 && least >= rise - 0.05 ? 1 : 0;
       const floorBase = houseBase - extra * rise;
       return {
       fitted: shape.kind === 'notched' && parts.length > 1 || undefined,
@@ -358,6 +363,12 @@ export class Objects {
             clear: land && !g.at(i, j) && !W.isWater(tx, tz) && !W.hasFence(tx, tz) && (!id || id === rec.id || this.live.get(id)?.rec.item === 'torii'),
             stone: W.surface(tx, tz) === Surface.Stone };
         });
+        // (a kura: whether another building stands a tile further out, sharing the ground between them)
+        if (!town) site.crowded = cells.map(([i, j]) => {
+          const [tx, tz] = world(i, j), fx = tx + out[0], fz = tz + out[1];
+          const id = W.inBounds(fx, fz) ? this.occ[W.idx(fx, fz)] : 0;
+          return !!id && id !== rec.id && !!ITEMS[this.live.get(id)?.rec.item ?? 'oak'].grid && !this.isLampTile(id);
+        });
         // against another part of this house: built in under it when it outranks this one, else marking where it stands
         if (inner.some((k) => k >= 0 && parts[k].rank < p.rank)) site.join = 'wing';
         else if (inner.some((k) => k >= 0)) site.wing = inner.map((k) => (k >= 0 ? parts[k].h : 0));
@@ -365,12 +376,38 @@ export class Objects {
       }) as HouseSite['sides'],
       };
     });
+    // a kura knows the rice fields round it: what it stores in autumn
+    if (rec.item === 'kura') sites[0].paddy = this.paddyNear(rec.x, rec.z);
+    return sites;
   }
 
-  /** A left or right side wholly against one townhouse whose frontage runs the same way: the two build to the line between them. */
+  /** The island's rice fields as last laid out (worked out again after the land or its surface changes). */
+  private paddies?: PaddyPlan;
+  /**
+   * The paddy tiles within KURA_FIELDS tiles of (x, z), and how many of them are reaped in autumn (their plot
+   * harvested: see paddy.ts `harvested`).
+   */
+  paddyNear(x: number, z: number) {
+    const W = this.world, plan = this.paddies ??= paddyPlan(W), [cx, cz] = W.tileAt(x, z);
+    let rice = 0, reaped = 0;
+    for (let tz = cz - KURA_FIELDS; tz <= cz + KURA_FIELDS; tz++) for (let tx = cx - KURA_FIELDS; tx <= cx + KURA_FIELDS; tx++) {
+      if (!W.inBounds(tx, tz)) continue;
+      const plot = plan.plot[W.idx(tx, tz)];
+      if (plot < 0) continue;
+      rice++;
+      if (harvested(plan, plot, 2)) reaped++;
+    }
+    return { rice, reaped };
+  }
+
+  /**
+   * A side wholly against one building of the same kind lined up with it: the two build to the line between them.
+   * Townhouses only along a left or right side (a street, their fronts the same way); kura along a long side (a row
+   * of gables) or at a gable end (end to end, one long block under a running ridge), their ridges the same way.
+   */
   private isParty(r: Pick<Rec, 'item' | 'rot'>, d: Dir, ids: number[]) {
     const n = ids[0] ? this.live.get(ids[0])?.rec : undefined;
-    return d % 2 === 1 && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
+    return (d % 2 === 1 || r.item === 'kura') && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
   }
   get count() { return this.live.size; }
   /** The model standing for a placed object. */
@@ -394,7 +431,7 @@ export class Objects {
   // ---------- grid geometry ----------
   // (`size`: the record's size, for an item whose footprint the player sets: a house's blocks)
   static dims(item: ItemId, rot: number, size?: Size): [number, number] {
-    const def = ITEMS[item], g: [number, number] = def.sized ? (({ W, D }) => [W, D] as [number, number])(bounds(blocksOf(size ?? {}))) : def.grid ?? [1, 1];
+    const def = ITEMS[item], g: [number, number] = def.sized ? (({ W, D }) => [W, D] as [number, number])(bounds(itemBlocks(item, size ?? {}))) : def.grid ?? [1, 1];
     return rot % 2 ? [g[1], g[0]] : [g[0], g[1]];
   }
   /** Centre of a grid item whose footprint is centred on tile (tx, tz). */
@@ -404,7 +441,7 @@ export class Objects {
   }
   /** Tiles covered by a grid item centred at (x, z). */
   static footprint(item: ItemId, x: number, z: number, rot: number, size?: Size) {
-    if (ITEMS[item].sized) return Objects.houseTiles(x, z, rot, size ?? {}).map(([tx, tz]) => [tx, tz] as [number, number]);
+    if (ITEMS[item].sized) return Objects.houseTiles(x, z, rot, size ?? {}, item).map(([tx, tz]) => [tx, tz] as [number, number]);
     const [w, d] = Objects.dims(item, rot), ax = Math.round(x + HALF - w / 2), az = Math.round(z + HALF - d / 2);
     const tiles: [number, number][] = [];
     for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) tiles.push([ax + i, az + j]);
@@ -431,8 +468,8 @@ export class Objects {
    * A house's tiles in the world, each with the local tile (i along its frontage, j toward its front) of its
    * blocks' union it is: the union's middle at (x, z), turned `rot`.
    */
-  static houseTiles(x: number, z: number, rot: number, size: Size) {
-    const bs = blocksOf(size), { W: w, D: d } = bounds(bs), g = grid(bs), { along, out } = sideAxes(rot, 0), tiles: [number, number, number, number][] = [];
+  static houseTiles(x: number, z: number, rot: number, size: Size, item: ItemId = 'townhouse') {
+    const bs = itemBlocks(item, size), { W: w, D: d } = bounds(bs), g = grid(bs), { along, out } = sideAxes(rot, 0), tiles: [number, number, number, number][] = [];
     for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) {
       if (!g.at(i, j)) continue;
       const lx = -w / 2 + i + 0.5, lz = -d / 2 + j + 0.5;
@@ -631,6 +668,7 @@ export class Objects {
   /** Re-seat every object on the ground after the land changed. */
   /** Re-seat objects on the ground; with `area` ([x0, z0, x1, z1]) only those whose ground blobs reach into it. */
   reposition(area?: readonly [number, number, number, number]) {
+    this.paddies = undefined;
     for (const { rec, model, blobs } of this.live.values()) {
       if (area && (rec.x < area[0] - BLOB_REACH || rec.x > area[2] + BLOB_REACH || rec.z < area[1] - BLOB_REACH || rec.z > area[3] + BLOB_REACH)) continue;
       this.place(model.root, rec);
@@ -641,6 +679,7 @@ export class Objects {
 
   /** Only the surface changed in `area` ([x0, z0, x1, z1], world units: a path laid or lifted): what suits its place looks again. */
   reconsider(area: readonly [number, number, number, number]) {
+    this.paddies = undefined;
     for (const { rec } of this.live.values()) {
       if (!ITEMS[rec.item].adapts || rec.x < area[0] - BLOB_REACH || rec.x > area[2] + BLOB_REACH || rec.z < area[1] - BLOB_REACH || rec.z > area[3] + BLOB_REACH) continue;
       this.regrow.add(rec.id);
@@ -674,7 +713,7 @@ export class Objects {
     for (const [id, l] of this.live) l.holder.visible = !this.hidden.has(id);
   }
 
-  clear() { for (const id of [...this.live.keys()]) this.remove(id); this.nextId = 1; }
+  clear() { for (const id of [...this.live.keys()]) this.remove(id); this.nextId = 1; this.paddies = undefined; }
   /** Rebuild the models of the placed objects that match (a tuning change to their builders); records stay as they are. */
   rebuild(match: (item: Rec['item']) => boolean) {
     for (const l of this.live.values()) {
@@ -746,11 +785,14 @@ export class Objects {
       }
       // light from each doorway, a little in from where its path meets the house and at the height of the lintel
       for (const d of model.doors ?? []) {
+        // (a storehouse's only while its doors stand open with a lamp lit inside)
+        const spill = d.spill ?? 1;
+        if (spill < 0.03) continue;
         if (n >= out.length) return n;
         const a = d.d * Math.PI / 2, w = model.root.localToWorld(tmpV.set(d.at.x - Math.sin(a) * 0.3, d.at.y + 0.9, d.at.z - Math.cos(a) * 0.3));
         if (kinds) kinds[n] = 2;
         shared[n] = 1;
-        out[n++].set(w.x, w.y, w.z, DOOR_R);
+        out[n++].set(w.x, w.y, w.z, DOOR_R * Math.sqrt(spill));
       }
     }
     return n;

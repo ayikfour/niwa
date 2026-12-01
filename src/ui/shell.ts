@@ -32,6 +32,10 @@ export interface ShellDeps {
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
+type HouseSize = { h: number; w: number; d: number; storeys: readonly [number, number]; frontage: readonly [number, number]; depth: readonly [number, number] };
+/** A selected house's size sliders: storeys, frontage, depth, leaving out any the item fixes (a kura's frontage). */
+const houseSliders = (s: HouseSize) => ([['h', 'Storeys', s.storeys, s.h], ['w', 'Frontage', s.frontage, s.w], ['d', 'Depth', s.depth, s.d]] as const)
+  .filter(([, , range]) => range[0] !== range[1]);
 
 /**
  * The interface around the island, on smoke glass. Along the bottom, the dock's floating pills (what · how · do);
@@ -130,7 +134,7 @@ export function createShell(d: ShellDeps) {
             onInput: (n) => { tools.resizeHouse(kind, n); },
             onCommit: (n) => { tools.resizeHouse(kind, n, true); },
           } } });
-        out.push(slide(0, 'h', 'Storeys', s.storeys, s.h), slide(1, 'w', 'Frontage', s.side, s.w), slide(2, 'd', 'Depth', s.side, s.d));
+        houseSliders(s).forEach(([kind, label, range, v], i) => out.push(slide(i, kind, label, range, v)));
       }
       if (sel.kind === 'tree' && r) {
         const pct = (x: number | undefined) => Math.round((x ?? 1) * 100);
@@ -181,7 +185,7 @@ export function createShell(d: ShellDeps) {
     const sel = tools.selection, r = tools.selected;
     if (sel?.kind === 'house') {
       const s = tools.houseSize();
-      if (s) [s.h, s.w, s.d].forEach((v, i) => { const sl = dock.slider(`how-${i}`); if (sl && sl.get() !== v) sl.set(v); });
+      if (s) houseSliders(s).forEach(([, , , v], i) => { const sl = dock.slider(`how-${i}`); if (sl && sl.get() !== v) sl.set(v); });
     }
     if (sel?.kind === 'tree' && r) {
       [r.h, r.s].forEach((v, i) => { const sl = dock.slider(`how-${i}`), n = Math.round((v ?? 1) * 100); if (sl && sl.get() !== n) sl.set(n); });

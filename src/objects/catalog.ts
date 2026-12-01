@@ -3,7 +3,9 @@ import type { Model, Rng } from './build';
 import { buildHouseVariant, HOUSE_VARIANTS } from './houseModels';
 import { buildFromPlan, buildHouse } from './house/houseMesh';
 import { buildTownHouse } from './house/townMesh';
-import { blocksOf, SIDE, STOREYS } from './house/blocks';
+import { buildKura } from './house/kuraMesh';
+import { KURA_DEFAULTS, KURA_LENGTH, KURA_STOREYS } from './house/kura';
+import { blocksOf, SIDE, STOREYS, type BlockDefaults } from './house/blocks';
 import { isHouseSites, type HouseSite } from './house/site';
 import { HOME_SIZES, MODEL, planModel } from './house/plan';
 import * as V from './buildingModels';
@@ -20,7 +22,7 @@ export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
 export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 export { HOME_SIZES };
 export type HomeId = `home${typeof HOME_SIZES[number][0]}x${typeof HOME_SIZES[number][1]}`;
-export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | 'kura' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
 export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
@@ -28,8 +30,12 @@ export interface ItemDef {
   category: Category;
   /** Grid items snap to tiles: footprint [w, d] in tiles before rotation. Others are free scatter. */
   grid?: [number, number];
-  /** A house: its footprint is its blocks (house/blocks.ts); handles set a block's storeys, frontage and depth in whole steps. */
-  sized?: { storeys: readonly [number, number]; side: readonly [number, number] };
+  /**
+   * A house (or a kura): its footprint is its blocks (house/blocks.ts); handles set a block's storeys, frontage and
+   * depth in whole steps, each within its range (a range of one value: not set by hand). `dflt`: its size before
+   * it has blocks (absent: the townhouse's).
+   */
+  sized?: { storeys: readonly [number, number]; frontage: readonly [number, number]; depth: readonly [number, number]; dflt?: BlockDefaults };
   /** Scatter items: personal space (world units) used for spacing and picking. */
   radius: number;
   /** Trees: how far the crown reaches (world units); buildings must stay at least this far from the trunk. */
@@ -106,7 +112,7 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   moss:      { label: 'Moss patch', category: 'Nature', radius: 0.38, density: 1.0, build: N.moss },
   sasa:      { label: 'Dwarf bamboo', category: 'Nature', radius: 0.43, density: 0.48, grass: true, build: N.sasa },
   cottage:   { label: 'Minka house (legacy)', category: 'House', grid: [3, 3], radius: 1.5, density: 0, rotates: true, build: B.cottage },
-  barn:      { label: 'Kura storehouse', category: 'Buildings', grid: [3, 4], radius: 1.8, density: 0, rotates: true, build: B.barn },
+  barn:      { label: 'Kura storehouse (legacy)', category: 'Buildings', grid: [3, 4], radius: 1.8, density: 0, rotates: true, build: B.barn },
   well:      { label: 'Stone basin', category: 'Buildings', grid: [1, 1], radius: 0.5, density: 0, rotates: true, build: B.well },
   shrine:    { label: 'Shrine (legacy)', category: 'Shrine', grid: [4, 3], radius: 2, density: 0, rotates: true, build: B.shrine },
   torii:     { label: 'Torii gate', category: 'Buildings', grid: [2, 1], radius: 0.8, density: 0, rotates: true, build: B.torii },
@@ -159,9 +165,20 @@ export const ITEMS: Record<ItemId, ItemDef> = {
    */
   townhouse: {
     label: 'House', category: 'House', grid: [3, 3], radius: 1.5, density: 0, rotates: true, varies: true,
-    sized: { storeys: STOREYS, side: SIDE },
+    sized: { storeys: STOREYS, frontage: SIDE, depth: SIDE },
     adapts: true,
     build: (rng, site, shape) => buildTownHouse(shape?.seed, rng, blocksOf(shape ?? {}), isHouseSites(site) ? site : undefined),
+  },
+  /**
+   * The kura storehouse (house/kura.ts): a new design each placement, two tiles across its gable front; its length
+   * (2–4 tiles) and height (low or tall: storeys 1–2) set by handles. Reads its place like a house: its door to a
+   * path, a party wall against the next kura in a row, steps down to water, a stone base across a level step.
+   */
+  kura: {
+    label: 'Kura storehouse', category: 'Buildings', grid: [KURA_DEFAULTS.w, KURA_DEFAULTS.d], radius: 1.4, density: 0, rotates: true, varies: true,
+    sized: { storeys: KURA_STOREYS, frontage: [KURA_DEFAULTS.w, KURA_DEFAULTS.w], depth: KURA_LENGTH, dflt: KURA_DEFAULTS },
+    adapts: true,
+    build: (rng, site, shape) => buildKura(rng, blocksOf(shape ?? {}, KURA_DEFAULTS)[0], isHouseSites(site) ? site[0] : undefined),
   },
   /** The farmhouse model tried before the townhouse (house/plan.ts MODEL): loadable, out of the menu. */
   minka: {
@@ -169,5 +186,7 @@ export const ITEMS: Record<ItemId, ItemDef> = {
     build: (rng) => buildFromPlan(planModel(rng), rng),
   },
 };
+/** A sized item's blocks (its record's, or its default size's). */
+export const itemBlocks = (item: ItemId, r: { h?: number; s?: number; b?: number[] }) => blocksOf(r, ITEMS[item].sized?.dflt);
 /** Legacy IDs remain loadable without appearing beside the new model choices. */
 export const ITEM_IDS = (Object.keys(ITEMS) as ItemId[]).filter(id => id !== 'shrine' && id !== 'cottage');

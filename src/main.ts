@@ -100,9 +100,11 @@ world.updatePlateau(); // objects are placed (and checked against slopes) on the
 loadStarter(objects);
 /** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
 const studyArgs = new URLSearchParams(location.search);
-const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street'));
+const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street'));
 if (BRIDGE_STUDY) bridgeStudy(world, objects, ['wide', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'raised', ['underpass', 'underpass-edge', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'underpass-edge', ['junction', 'junction-wood'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') ?? '');
 else if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
+else if (HOUSE_STUDY && studyArgs.has('kura')) kuraStudy(+(studyArgs.get('kura') || 1));
+else if (HOUSE_STUDY && studyArgs.has('kura-street')) kuraStreetStudy(+(studyArgs.get('kura-street') || 1));
 else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
 else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
 // (the paths' first build waits until they know the buildings' doors and the growing conditions, further down)
@@ -917,7 +919,8 @@ function frame(now: number) {
 }
 renderer.setAnimationLoop(frame);
 
-// handy for debugging in the console
+// handy for debugging in the console (development only): window.niwa
+if (import.meta.env.DEV) Object.assign(window, { niwa: { objects, world, rig } });
 /**
  * The menu's house, many seeds of it: a row of one storey, then two, then three, repeating; along each row the
  * frontage runs 2, 3, 4, 5 tiles and round again (`?houses=<n>` starts from another batch).
@@ -936,6 +939,74 @@ function houseStudy(seed: number) {
     rec.h = 1 + (r % 3); rec.s = w;
     objects.add(rec);
   }
+}
+/**
+ * Kura storehouses, many seeds of them (`?kura[=<n>]`): each row opens with a two-storey townhouse for scale, then
+ * kura two tiles apart; every other row turned to show their long sides.
+ */
+function kuraStudy(seed: number) {
+  objects.clear(); world.restore(new World().snapshot()); world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const put = (id: 'kura' | 'townhouse', tx: number, tz: number, rot: number) => {
+    // (a townhouse three tiles across, two storeys; a kura as it comes, now and then a low one)
+    const size = id === 'townhouse' ? { h: 2, s: 3 } : { h: n % 4 === 3 ? 1 : 2 };
+    const [dw, dd] = Objects.dims(id, rot, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check(id, x, z, rot, 0, size).ok) return 0;
+    const rec = objects.rec(id, x, z, rot, seed * 1000 + n++);
+    Object.assign(rec, size);
+    objects.add(rec); return dw;
+  };
+  for (let r = 0, tz = 3; tz + 4 <= N - 2; r++, tz += 6) {
+    const rot = r % 2;
+    let tx = 3 + put('townhouse', 3, tz, 0) + 2;
+    while (tx + 3 <= N - 2) tx += (put('kura', tx, tz, rot) || 3) + 2;
+  }
+}
+/**
+ * Kura reading their surroundings (`?kura-street[=<n>]`): a row of kura wall to wall along a canal, their doors to
+ * the street in front and stone steps down to the water behind; a kura with a path along its long side, one with a
+ * path only at its back, one with water along its side, one on its own; three kura end to end in one block, a path
+ * along their long sides; on a terraced slope, kura across one level step and across two; a kura beside a
+ * townhouse; and the sizes, two to four tiles long, low and tall, rice fields behind them (the harvest they stack).
+ */
+function kuraStreetStudy(seed: number) {
+  objects.clear(); world.restore(new World().snapshot());
+  const ed = new Editor(world, objects), path = (x0: number, z0: number, x1: number, z1: number, stone = true) => {
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) ed.path(x, z, stone);
+  };
+  const water = (x0: number, z0: number, x1: number, z1: number) => { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) ed.water(x, z); };
+  // the canal behind a row, the street in front of it
+  water(2, 3, 20, 4); path(2, 8, 20, 8);
+  // a path along a long side; a path only at the back; water along a side
+  path(26, 4, 26, 9, false); path(30, 5, 31, 5, false); water(43, 4, 44, 8);
+  // a slope in terraces, a level step every two tiles, rising toward the back of the island; a path below it
+  const lv0 = world.level(2, 16);
+  for (let z = 16; z <= 27; z++) for (let x = 2; x <= 20; x++) ed.setLevel(x, z, lv0 + Math.min(3, Math.floor((z - 16) / 2)));
+  path(2, 15, 20, 15, false);
+  path(38, 13, 38, 23);
+  // rice fields behind the sizes row, four apart (each its own plot, ripening and reaped apart): the kura by them
+  // stack their harvest in autumn
+  for (let z = 29; z <= 34; z++) for (let x = 22; x <= 42; x++) if (x !== 27 && x !== 32 && x !== 37) ed.paddy(x, z);
+  world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const put = (id: 'kura' | 'townhouse', tx: number, tz: number, b: number[], rot = 0) => {
+    const size = { b }, [dw, dd] = Objects.dims(id, rot, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check(id, x, z, rot, 0, size).ok) { console.warn('kura-street: no room for', id, tx, tz); return; }
+    const rec = objects.rec(id, x, z, rot, seed * 1000 + n++);
+    rec.b = b; objects.add(rec);
+  };
+  const kura = (tx: number, tz: number, len: number, h = 2, rot = 0) => put('kura', tx, tz, [0, 0, 2, len, h], rot);
+  // the canal row: five kura wall to wall
+  for (let k = 0; k < 5; k++) kura(3 + 2 * k, 5, 3, k === 2 ? 1 : 2);
+  kura(24, 5, 3); kura(30, 6, 3); kura(36, 5, 4, 1); kura(41, 5, 3);
+  // on the slope: across one step (its path below, behind it), across two, and a low one across one
+  kura(3, 16, 3); kura(8, 16, 4); kura(13, 17, 3, 1);
+  // end to end: three low kura gable to gable in one block (their eaves and ridges level), a path along their long sides
+  kura(36, 13, 3, 1); kura(36, 16, 3, 1); kura(36, 19, 4, 1);
+  // beside a townhouse, and the sizes
+  put('townhouse', 24, 16, [0, 0, 3, 3, 2]); kura(27, 16, 3);
+  objects.add(objects.rec('oak', 31.5 - HALF, 17.5 - HALF, 0, seed));
+  [[2, 1], [2, 2], [3, 1], [3, 2], [4, 1], [4, 2]].forEach(([len, h], k) => kura(24 + 3 * k, 24, len, h));
 }
 /**
  * Houses reading their surroundings (`?street[=<n>]`): a street of houses wall to wall along a stone path; houses
