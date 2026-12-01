@@ -192,7 +192,7 @@ const PERIODS_BEFORE: [string, (number | string)[]][] = [
   ['timeOfDay.night.background', ['#06080e', '#0a0e0d']], ['timeOfDay.night.hazeColor', ['#455269', '#4a5856']],
 ];
 
-export function migrateLookState(state: Record<string, unknown>, updateMoonDefault = false, updatePeriodDefaults = false) {
+export function migrateLookState(state: Record<string, unknown>, updateMoonDefault = false, updatePeriodDefaults = false, updateCloudSpeed = false) {
   const moves = new Map<string, string>();
   for (const name of ['gain', 'lift', 'posterize', 'background', 'tone', 'toneShadow', 'toneHigh', 'palette', 'paletteDither']) {
     const target = LOOK_BINDINGS.find(b => b.model === name);
@@ -206,6 +206,10 @@ export function migrateLookState(state: Record<string, unknown>, updateMoonDefau
     // tuning survive. The caller guards this migration so a future explicit 0.9 stays 0.9.
     if (updateMoonDefault && typeof values['timeOfDay.night.moonIntensity'] === 'number' && Math.abs(values['timeOfDay.night.moonIntensity'] - 0.9) < 1e-6) {
       values['timeOfDay.night.moonIntensity'] = DEFAULT_PERIODS.night.lightIntensity;
+    }
+    // The slower cloud shadows (0.35 drifted about three tiles a second): only the former default moves.
+    if (updateCloudSpeed && typeof values['atmosphere.cloudSpeed'] === 'number' && Math.abs(values['atmosphere.cloudSpeed'] - 0.35) < 1e-6) {
+      values['atmosphere.cloudSpeed'] = DEFAULT_TUNING.cloudSpeed;
     }
     // The retuned dawn, dusk and night: only values still at a former default move; tuned ones stay.
     if (updatePeriodDefaults) for (const [path, olds] of PERIODS_BEFORE) {

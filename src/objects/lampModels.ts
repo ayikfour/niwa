@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { boxGeo, colMat } from '../render/textures';
 import { U } from '../render/shared';
-import { WIND_DIR } from '../world/weather';
+import { gustAt, WIND_DIR } from '../world/weather';
 import { lanternPaper, type Model, type Rng } from './build';
 import { mergeStatic } from './mergeStatic';
 
@@ -65,48 +65,73 @@ const FLAME = (color: string) => new THREE.MeshBasicMaterial({ color });
 const CORE = FLAME('#ffc43a'), MID = FLAME('#ee6a14'), TIP = FLAME('#c22f0c'), EMBER = FLAME('#a83210');
 
 /**
- * An open fire standing `size` times its own measure, its ember bed at `y`: a bright heart low down, an amber body
- * over it, thinner orange tongues round it and sparks rising off. Unlit by day; it catches with the dusk, over the
- * same stretch as the paper lamps light. The function returned runs it each frame: the wind (U.uSway) bends it over,
- * shakes it harder and carries its sparks off, and as rain puts it out (`burn` falling) it sinks and gutters.
+ * A flame tongue: a rounded teardrop turned on a lathe, its foot at the origin, `h` tall and `r` across at its
+ * widest (a third of the way up), drawn to a point. Kept with its rest shape, so each frame can sweep it.
+ */
+function tongueGeo(r: number, h: number) {
+  const profile = [[0, 0], [0.55, 0.04], [0.9, 0.13], [1, 0.26], [0.86, 0.42], [0.56, 0.62], [0.26, 0.82], [0, 1]];
+  return new THREE.LatheGeometry(profile.map(([a, b]) => new THREE.Vector2(a * r, b * h)), 6);
+}
+
+/**
+ * An open fire standing `size` times its own measure, its ember bed at `y`: a bright heart low down, a body of
+ * flame over it, thinner tongues round it and sparks rising off. Unlit by day; it catches with the dusk, over the
+ * same stretch as the paper lamps light. The function returned runs it each frame. The wind (U.uSway) sweeps the
+ * flames over from their feet, which stay in the embers: each tongue curves away downwind, more toward its tip,
+ * and is pressed lower, the thinner ones whipping furthest; it shakes them harder and carries the sparks off. As
+ * rain puts it out (`burn` falling) it sinks and gutters.
  */
 function fire(root: THREE.Group, y: number, size: number, rng: Rng) {
   const hearth = new THREE.Group(); hearth.position.y = y; hearth.scale.setScalar(size); root.add(hearth);
   put(hearth, new THREE.CylinderGeometry(0.15, 0.13, 0.08, 7), EMBER, 0, 0, 0).userData.flame = true;
-  const flame = new THREE.Group(); flame.position.y = 0.08; hearth.add(flame);
-  const tongues: THREE.Group[] = [];
-  const tongue = (mat: THREE.Material, r: number, h: number, x: number, y: number, z: number) => {
-    const g = new THREE.Group(); g.position.set(x, y, z); flame.add(g); // (grows from its foot)
-    put(g, new THREE.ConeGeometry(r, h, 5), mat, 0, h / 2, 0).userData.flame = true;
-    tongues.push(g);
+  const flame = new THREE.Group(); flame.position.y = 0.06; hearth.add(flame);
+  const tongues: { pos: THREE.BufferAttribute; rest: Float32Array; h: number; whip: number }[] = [];
+  const tongue = (mat: THREE.Material, r: number, h: number, x: number, y: number, z: number, whip: number) => {
+    const m = put(flame, tongueGeo(r, h), mat, x, y, z);
+    m.userData.flame = true; m.frustumCulled = false; // (it bends out past its resting bounds)
+    const pos = m.geometry.attributes.position as THREE.BufferAttribute;
+    tongues.push({ pos, rest: Float32Array.from(pos.array as Float32Array), h, whip });
   };
-  const heart = put(flame, new THREE.OctahedronGeometry(1), CORE, 0, 0.08, 0);
-  heart.scale.set(0.17, 0.11, 0.17); heart.userData.flame = true;
-  tongue(MID, 0.12, 0.42, 0, 0.1, 0);
+  const heart = put(flame, new THREE.OctahedronGeometry(1), CORE, 0, 0.07, 0);
+  heart.scale.set(0.17, 0.1, 0.17); heart.userData.flame = true;
+  tongue(MID, 0.13, 0.46, 0, 0.02, 0, 1);
   for (let k = 0; k < 3; k++) {
     const a = k / 3 * Math.PI * 2 + rng();
-    tongue(k ? TIP : MID, 0.07, 0.22 + rng() * 0.1, Math.cos(a) * 0.12, 0.04, Math.sin(a) * 0.12);
+    tongue(k ? TIP : MID, 0.065, 0.24 + rng() * 0.1, Math.cos(a) * 0.1, 0.02, Math.sin(a) * 0.1, 1.25 + rng() * 0.3);
   }
   // sparks, parked in the flame until the first frame lifts them (they count toward its bounds, e.g. for thumbnails)
   const sparks = Array.from({ length: 5 }, () => {
     const m = box(hearth, 0.05, 0.065, 0.05, CORE, 0, 0.28, 0);
     m.userData.flame = true; return m;
   });
-  const ph = rng() * 20, axis = new THREE.Vector3();
+  const ph = rng() * 20;
   return (t: number, burn = 1) => {
     const dusk = THREE.MathUtils.smoothstep(U.uNight.value, 0.2, 0.75), lit = dusk * burn;
     const grow = (0.5 + 0.7 * dusk) * (0.3 + 0.7 * burn), gutter = (1 - burn) * 0.35 * Math.sin(t * 31 + ph * 3);
     hearth.visible = lit > 0.02;
+    if (!hearth.visible) return;
     // the wind in the fire's own frame (it may be turned), and how rough it makes the burning (about 1 in a breeze)
     const wind = U.uSway.value, a = root.rotation.y;
     const wx = WIND_DIR[0] * Math.cos(a) - WIND_DIR[1] * Math.sin(a), wz = WIND_DIR[0] * Math.sin(a) + WIND_DIR[1] * Math.cos(a);
-    const rough = 0.4 + wind, bend = Math.min(0.95, wind * (0.5 + 0.2 * Math.sin(t * 2.7 + ph) * Math.sin(t * 1.9 + ph * 2)));
-    flame.quaternion.setFromAxisAngle(axis.set(wz, 0, -wx), bend);
-    flame.position.set(wx * bend * 0.08, 0.08, wz * bend * 0.08);
-    flame.scale.set(grow, grow * (1 + rough * (0.1 * Math.sin(t * 11 + ph) + 0.06 * Math.sin(t * 17.3 + ph * 2)) + gutter), grow);
-    tongues.forEach((g, i) => {
-      g.scale.y = 1 + 0.24 * rough * Math.sin(t * (7 + i * 2.3) + ph + i * 2.1);
-      g.rotation.z = 0.14 * rough * Math.sin(t * 4.7 + ph + i * 1.7); g.rotation.x = 0.1 * rough * Math.sin(t * 5.9 + i * 2.9);
+    // (on a windy day the flame never settles at its full sweep: it thrashes)
+    const rough = 0.4 + Math.min(wind, 1.6), thrash = 1 - U.uGale.value * (0.15 + 0.15 * Math.sin(t * 6.3 + ph) * Math.sin(t * 9.7 + ph * 3));
+    const sweep = Math.min(1, wind * (0.42 + 0.15 * Math.sin(t * 2.7 + ph) * Math.sin(t * 1.9 + ph * 2))) * thrash;
+    flame.scale.set(grow, grow * (1 + rough * 0.05 * Math.sin(t * 11 + ph) + gutter), grow);
+    heart.position.set(wx * sweep * 0.04, 0.07, wz * sweep * 0.04);
+    tongues.forEach((T, i) => {
+      // each tongue licks up and down, wavers across the wind, and is swept over: its foot stays put while the
+      // rest curves away (the offset grows with the square of the height), pressed lower the harder it blows
+      const lick = 1 + 0.22 * rough * Math.sin(t * (7 + i * 2.3) + ph + i * 2.1);
+      const s = Math.min(1.15, sweep * T.whip * (1 + 0.12 * Math.sin(t * 5.1 + i * 1.9 + ph)));
+      const wob = 0.05 * rough * Math.sin(t * (4.7 + i * 1.3) + ph + i * 1.7);
+      const P = T.pos.array as Float32Array, R = T.rest;
+      for (let v = 0; v < R.length; v += 3) {
+        const u = R[v + 1] / T.h, uu = u * u, out = s * T.h * 1.15 * uu, side = wob * T.h * uu;
+        P[v] = R[v] + wx * out - wz * side;
+        P[v + 1] = R[v + 1] * lick * (1 - 0.4 * s * u);
+        P[v + 2] = R[v + 2] + wz * out + wx * side;
+      }
+      T.pos.needsUpdate = true;
     });
     sparks.forEach((m, i) => {
       const k = (t * (0.55 + i * 0.07) + i / sparks.length + ph) % 1, blown = k * wind * 0.75;
@@ -165,9 +190,14 @@ export function chochin(rng: Rng): Model {
   root.add(mergeStatic(post), swing);
   const ph = rng() * 20;
   return finish(root, new THREE.Vector3(0.34, 1.24, 0), 1, (t) => {
-    const wind = 0.4 + U.uSway.value;
-    swing.rotation.x = Math.sin(t * 1.6 + ph) * 0.07 * wind;
-    swing.rotation.z = Math.sin(t * 1.15 + ph * 2) * 0.045 * wind;
+    const wind = 0.4 + Math.min(U.uSway.value, 1.4);
+    // on a windy day it's blown out downwind as each gust comes through, jerking on its cord, and falls back between
+    const gale = U.uGale.value, a = root.rotation.y, e = root.matrixWorld.elements;
+    const g = gale > 0 ? gale * gustAt(e[12], e[14], U.uWindRun.value) : 0;
+    const lean = gale * 0.08 + g * (0.32 + 0.08 * Math.sin(t * 3.7 + ph));
+    const wx = WIND_DIR[0] * Math.cos(a) - WIND_DIR[1] * Math.sin(a), wz = WIND_DIR[0] * Math.sin(a) + WIND_DIR[1] * Math.cos(a);
+    swing.rotation.x = Math.sin(t * 1.6 + ph) * 0.07 * wind - wz * lean;
+    swing.rotation.z = Math.sin(t * 1.15 + ph * 2) * 0.045 * wind + wx * lean;
   });
 }
 

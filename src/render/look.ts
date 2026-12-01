@@ -82,7 +82,7 @@ export const DEFAULT_LOOK: Look = {
   ditherPattern: 'ordered4', ditherSize: 1,
   edges: true, edgeThreshold: 0.35, rim: 0, rimColor: '#ffffe6', outline: 0.8, outlineColor: '#6f7590', topOutline: 0.6,
   shafts: 0.15, shaftAngle: 62, shaftWidth: 26, shaftSpeed: 0.25,
-  clouds: 0.3, cloudScale: 0.12, cloudSpeed: 0.35,
+  clouds: 0.3, cloudScale: 0.12, cloudSpeed: 0.09,
   hazeColor: '#aab9c6', hazeDensity: 0, hazeHeight: 2, hazeDistance: 12,
   exposure: 0.94, saturation: 0.9, contrast: 1.04, temperature: 0, tint: 0, vibrance: 0,
   shadowsAdjustment: 0, midtonesAdjustment: 0, highlightsAdjustment: 0, blackPoint: 0, whitePoint: 1,

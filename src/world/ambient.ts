@@ -2,6 +2,9 @@ import { TUNE } from '../tune';
 import * as THREE from 'three';
 import { NOISE, U } from '../render/shared';
 import { Surface, World, HALF, N } from './world';
+import { gustAt, WIND_DIR } from './weather';
+
+const [WX, WZ] = WIND_DIR;
 
 const PUFFS = 22, MAX_CHIMNEYS = 12, FLIES = 44;
 /** A signal fire's smoke: a denser, taller column than a chimney's, counted apart from them. */
@@ -84,6 +87,11 @@ export class Ambient {
   private wisps = Array.from({ length: STEAM_PUFFS * MAX_STEAM }, (_, i) => ({ life: (i % STEAM_PUFFS) / STEAM_PUFFS, dx: Math.random() - 0.5, dz: Math.random() - 0.5 }));
   private anchors: { x: number; y: number; z: number; ph: number; sp: number }[] = [];
   private t = 0;
+  /** How windy a day it is (0..1) and the gust clock (see Weather), set each frame before update. */
+  private gale = 0; private run = 0;
+  setWind(gale: number, run: number) { this.gale = gale; this.run = run; }
+  /** How hard it blows at a source on a windy day: 0 on a still one, up to about 1 in the heart of a gust. */
+  private gusting(x: number, z: number) { return this.gale * gustAt(x, z, this.run); }
 
   constructor(private world: World) {
     const sg = new THREE.BufferGeometry();
@@ -136,10 +144,10 @@ export class Ambient {
     const g = this.steam.geometry.attributes, at = g.position as THREE.BufferAttribute, age = g.aLife as THREE.BufferAttribute, thick = g.aAmount as THREE.BufferAttribute;
     for (let c = 0; c < n; c++) for (let k = 0; k < STEAM_PUFFS; k++) {
       const i = c * STEAM_PUFFS + k, p = this.wisps[i], o = from[c];
-      p.life += Math.max(0, dt) / 1.6;
+      p.life += Math.max(0, dt) / 1.6 * (1 + this.gale * 0.6);
       if (p.life >= 1) { p.life %= 1; p.dx = Math.random() - 0.5; p.dz = Math.random() - 0.5; }
-      const l = p.life;
-      at.setXYZ(i, o.x + p.dx * (0.15 + l * 0.5) + l * l * 0.3 * wind, o.y + l * 0.85, o.z + p.dz * (0.15 + l * 0.5) - l * l * 0.12 * wind);
+      const l = p.life, push = l * l * 0.32 * wind * (1 + 0.8 * this.gusting(o.x, o.z));
+      at.setXYZ(i, o.x + p.dx * (0.15 + l * 0.5) + WX * push, o.y + l * 0.85 / (1 + this.gale * 0.6), o.z + p.dz * (0.15 + l * 0.5) + WZ * push);
       age.setX(i, l); thick.setX(i, o.w * lit);
     }
     this.steam.geometry.setDrawRange(0, n * STEAM_PUFFS);
@@ -155,13 +163,15 @@ export class Ambient {
     const at = this.signal.geometry.attributes.position as THREE.BufferAttribute, age = this.signal.geometry.attributes.aLife as THREE.BufferAttribute;
     for (let c = 0; c < n; c++) for (let k = 0; k < SIGNAL_PUFFS; k++) {
       const i = c * SIGNAL_PUFFS + k, p = this.billows[i], o = fires[c];
-      p.life += Math.max(0, dt) / 8; // (never backward: a billow below 0 wouldn't be seen again for as long)
+      p.life += Math.max(0, dt) / 8 * (1 + this.gale * 0.5); // (never backward: a billow below 0 wouldn't be seen again for as long)
       // (each billow rises off the fire as it was then: a doused one sends up no more, and the last drift away)
       if (p.life >= 1) { p.life -= 1; p.w = Math.random(); p.dx = Math.random() - 0.5; p.dz = Math.random() - 0.5; p.fed = Math.random() < (feed[c] ?? 1); }
       // a column that climbs steadily, rolling a little, and only leans over as the wind rises
-      const l = p.life, lean = 0.2 + wind * 0.8, roll = Math.sin(this.t * 0.7 + p.w * 6 + l * 5) * 0.14 * l;
-      at.setXYZ(i, o.x + l * l * 1.2 * lean + p.dx * (0.12 + l * 0.55) + roll, o.y + l * (4 - l * 0.8) / (0.8 + lean * 0.35),
-        o.z - l * l * 0.45 * lean + p.dz * (0.12 + l * 0.55) + roll * 0.5);
+      // (on a windy day each gust shears the column over further, and tears it wider)
+      const l = p.life, lean = (0.2 + wind * 0.8) * (1 + 0.6 * this.gusting(o.x, o.z)), roll = Math.sin(this.t * 0.7 + p.w * 6 + l * 5) * 0.14 * l;
+      const spread = (0.12 + l * 0.55) * (1 + this.gale * 0.6), along = l * l * 1.27 * lean;
+      at.setXYZ(i, o.x + WX * along + p.dx * spread + roll, o.y + l * (4 - l * 0.8) / (0.8 + lean * 0.35),
+        o.z + WZ * along + p.dz * spread + roll * 0.5);
       age.setX(i, p.fed ? l : 1); // (at the end of its life a billow isn't drawn)
     }
     this.signal.geometry.setDrawRange(0, n * SIGNAL_PUFFS);
@@ -180,20 +190,21 @@ export class Ambient {
     const nc = Math.min(chimneys.length, MAX_CHIMNEYS);
     for (let c = 0; c < nc; c++) for (let k = 0; k < PUFFS; k++) {
       const i = c * PUFFS + k, p = this.puffs[i], o = chimneys[c];
-      p.life += dt / 6.5;
+      p.life += dt / 6.5 * (1 + this.gale * 0.7); // (torn away sooner in a gale)
       if (p.life >= 1) { p.life -= 1; p.w = Math.random(); p.dx = Math.random() - 0.5; p.dz = Math.random() - 0.5; }
       // rises fast at first, then slows and spreads as the wind takes it
       const l = p.life, up = 1 - (1 - l) * (1 - l), sway = Math.sin(this.t * 0.9 + p.w * 6) * 0.15 * l;
-      const lean = 0.4 + wind * 1.1; // a stronger wind bends the plume over and keeps it lower
+      // a stronger wind bends the plume over and keeps it lower; on a windy day each gust flattens it further
+      const lean = (0.4 + wind * 1.1) * (1 + 0.5 * this.gusting(o.x, o.z)), along = l * l * 1.17 * lean, spread = l * 0.7 * (1 + this.gale * 0.8);
       if (p.w >= TUNE.buildings.smoke) { sp.setXYZ(i, 0, -999, 0); sl.setX(i, 1); continue; } // thinned out by the tuning panel
-      sp.setXYZ(i, o.x + l * l * 1.1 * lean + p.dx * l * 0.7 + sway, o.y + up * 1.9 / Math.sqrt(lean), o.z - l * 0.4 * lean + p.dz * l * 0.7 + sway * 0.5);
+      sp.setXYZ(i, o.x + WX * along + p.dx * spread + sway, o.y + up * 1.9 / Math.sqrt(lean), o.z + WZ * along + p.dz * spread + sway * 0.5);
       sl.setX(i, l);
     }
     this.smoke.geometry.setDrawRange(0, nc * PUFFS);
     sp.needsUpdate = sl.needsUpdate = true;
 
     // fireflies: drift around their anchor, blink slowly, only after dark
-    const amount = night * flies;
+    const amount = night * flies * (1 - 0.8 * this.gale); // (few come out on a windy night)
     this.flies.visible = amount > 0.02;
     if (!this.flies.visible) return;
     const fp = this.flies.geometry.attributes.position as THREE.BufferAttribute, fgl = this.flies.geometry.attributes.aGlow as THREE.BufferAttribute;

@@ -4,6 +4,7 @@ import { TUNE } from '../tune';
 import type { WaterContact } from './stonePierMesh';
 import type { Mirrored } from './reflectMap';
 import type { Season } from './seasons';
+import { WIND_DIR } from './weather';
 import { DIRS, GN, HALF, K2, N, type World } from './world';
 
 const MAX_FLOAT = 420, MAX_KOI = 16;
@@ -472,7 +473,9 @@ export class WaterLife {
     this.floatPts.visible = active > 0;
     const pos = this.floatPts.geometry.attributes.position as THREE.BufferAttribute;
     const col = this.floatPts.geometry.attributes.aCol as THREE.BufferAttribute, info = this.floatPts.geometry.attributes.aInfo as THREE.BufferAttribute;
-    const bx = Math.cos(this.t * 0.013) * 0.03 * wind, bz = Math.sin(this.t * 0.013) * 0.03 * wind;
+    // the wind pushes them across still water toward the lee shore (slowly veering a little, so the rafts shift)
+    const veer = Math.sin(this.t * 0.013) * 0.35, ca = Math.cos(veer), sa = Math.sin(veer);
+    const bx = (WIND_DIR[0] * ca - WIND_DIR[1] * sa) * 0.03 * wind, bz = (WIND_DIR[0] * sa + WIND_DIR[1] * ca) * 0.03 * wind;
     for (let i = 0; i < active; i++) {
       const f = this.floaters[i];
       f.life += dt;

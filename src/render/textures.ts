@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { hash3, makeRng, PPU, toonMat } from './shared';
+import { hash3, makeRng, PPU, toonMat, type Sway } from './shared';
 
 // Textures are generated once with a fixed seed so the look is stable between sessions.
 const rand = makeRng(7);
@@ -484,3 +484,27 @@ const settleKey = (settle: Settle) => settle ? `~${settle}` : '';
 export const texMat = (name: TexName, color = '#ffffff', settle: Settle = false) =>
   (MATS[name + color + settleKey(settle)] ||= toonMat({ map: TEX[name], color, flat: true, shadowHue: SHADOW_HUE[name] ?? 1, settle }));
 export const colMat = (color: string, settle: Settle = false) => (MATS[color + settleKey(settle)] ||= toonMat({ color, flat: true, settle }));
+/**
+ * A tree part that bends in the wind with its kind (see toonMat's `sway`): bark (`tex`) or a plain colour, one
+ * shared material per look and kind. Its meshes must be baked into the tree's own space (bakeSway).
+ */
+export const swayMat = (color: string, sway: Sway, tex?: TexName) =>
+  (MATS[`${tex ?? ''}${color}~sway${sway.bend ?? 1},${sway.from ?? 0.8},${sway.curve ?? 0},${sway.flutter ?? 0}`] ||=
+    toonMat({ map: tex ? TEX[tex] : null, color, flat: true, shadowHue: tex ? SHADOW_HUE[tex] ?? 1 : 1, sway }));
+
+/**
+ * Bake each mesh's own placement into its geometry, so the vertices are in the tree's space (its base at the
+ * origin) and every part bends alike in the wind. The groups between the root and the meshes may scale or turn
+ * the tree but must not move it.
+ */
+export function bakeSway<T extends THREE.Object3D>(root: T): T {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.updateMatrix();
+    m.geometry.applyMatrix4(m.matrix);
+    m.position.set(0, 0, 0); m.quaternion.identity(); m.scale.set(1, 1, 1);
+    m.updateMatrix();
+  });
+  return root;
+}
