@@ -7,7 +7,7 @@ import type { Season } from './seasons';
 import type { Fx } from './fx';
 import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/sakura';
+import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/grown';
 import { houseSiteKey, sideAxes, type Edge, type HouseSite, type SideSite } from '../objects/house/site';
 import { blocksOf, bounds, grid, sideCells } from '../objects/house/blocks';
 import { houseMassing } from '../objects/house/massing';
@@ -57,7 +57,9 @@ const BLOB_MAT = new THREE.ShaderMaterial({
       if (a < 0.003) discard;
       gl_FragColor = vec4(mix(vec3(1.0), uColor, a), 1.0); }`,
   transparent: true, depthWrite: false, blending: THREE.MultiplyBlending, premultipliedAlpha: true,
-  polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  // a constant pull toward the camera, not one scaled by the slope: ground seen at a glancing angle has a steep
+  // depth slope, and that offset drew the blob from behind a trunk over the trunk's foot
+  polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -4,
 });
 /** Blobs per item: [radius x, radius z, strength]. A tight contact shadow plus, for trees, a wide soft canopy one. */
 function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, number][] {
@@ -68,7 +70,7 @@ function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, numb
   switch (item) {
     case 'oak': return [[0.75, 0.75, 0.55], [2.0, 2.0, 0.3]];
     case 'pine': return [[0.68, 0.68, 0.5], [1.55, 1.55, 0.28]];
-    case 'maple': return [[0.68, 0.68, 0.5], [1.65, 1.65, 0.26]];
+    case 'maple': return [[0.72, 0.72, 0.5], [1.9, 1.9, 0.28]];
     case 'bamboo': return [[0.52, 0.52, 0.34]];
     case 'bush': return [[0.65, 0.65, 0.45]];
     case 'rock': return [[0.5, 0.5, 0.4]];

@@ -23,8 +23,8 @@ export interface Season {
 
 // Colours carried over from the Pixzels shading lab.
 export const SEASONS: Record<SeasonName, Season> = {
-  spring: { label: 'Spring', oak: '#d9adb8', accent: ['#f1d9d8', 0.32], pine: '#416b53', maple: '#8ca65c', bush: '#6f8d53', ground: '#72925b', bank: '#96927b', flowers: true, ice: 0, snow: 0, fireflies: 0.6, petals: 1, momiji: 0, pads: 0.35, pad: '#6f9c50', lotus: 0, iris: 0.35, koi: 1 },
-  summer: { label: 'Summer', oak: '#638d58', accent: ['#a2b96b', 0.14], pine: '#355e4d', maple: '#638b4c', bush: '#5e8351', ground: '#688b55', bank: '#8d8c75', flowers: true, ice: 0, snow: 0, fireflies: 1, petals: 0, momiji: 0, pads: 1, pad: '#4f8a45', lotus: 1, iris: 1, koi: 1 },
+  spring: { label: 'Spring', oak: '#d9adb8', accent: ['#f1d9d8', 0.32], pine: '#416b53', maple: '#98ae56', bush: '#6f8d53', ground: '#72925b', bank: '#96927b', flowers: true, ice: 0, snow: 0, fireflies: 0.6, petals: 1, momiji: 0, pads: 0.35, pad: '#6f9c50', lotus: 0, iris: 0.35, koi: 1 },
+  summer: { label: 'Summer', oak: '#638d58', accent: ['#a2b96b', 0.14], pine: '#355e4d', maple: '#7a9746', bush: '#5e8351', ground: '#688b55', bank: '#8d8c75', flowers: true, ice: 0, snow: 0, fireflies: 1, petals: 0, momiji: 0, pads: 1, pad: '#4f8a45', lotus: 1, iris: 1, koi: 1 },
   autumn: { label: 'Autumn', oak: '#b7844d', accent: ['#d19b59', 0.18], pine: '#3c654f', maple: '#c45d35', bush: '#8d8350', ground: '#8f9159', bank: '#8b8571', flowers: false, ice: 0, snow: 0, fireflies: 0.3, petals: 0, momiji: 1, pads: 0.55, pad: '#9c8c47', lotus: 0, iris: 0, koi: 0.8 },
   winter: { label: 'Winter', oak: '#8b857a', accent: ['#b6a99d', 0], pine: '#355e4d', maple: '#8b857a', bush: '#526b51', ground: '#688b55', bank: '#cdd5d9', flowers: false, ice: 1, snow: 1, fireflies: 0, petals: 0, momiji: 0, pads: 0, pad: '#6b6a4a', lotus: 0, iris: 0, koi: 0 },
 };

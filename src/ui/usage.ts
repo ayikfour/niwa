@@ -43,6 +43,6 @@ export function useText(t: ToolId, brush: number, keys = true): string {
   if (isLand(t)) return `${LAND_USE[t] ?? 'Drag to shape'}${hasSize(t) ? k('[ ]', sizeWord(t).toLowerCase()) : ''}`;
   const def = item(t);
   if (def.grid) return `Click to ${def.category === 'House' ? 'build' : 'place'}${def.rotates ? k('R', 'rotate') : ''}${def.varies ? k('V', 'another design') : ''}`;
-  const one = t === 'oak' ? 'Click to plant one tree' : 'Click to place one', many = t === 'oak' ? 'Drag to plant a grove' : 'Drag to scatter';
+  const tree = t === 'oak' || t === 'maple', one = tree ? 'Click to plant one tree' : 'Click to place one', many = tree ? 'Drag to plant a grove' : 'Drag to scatter';
   return `${brush === 0 ? one : many}${k('[ ]', 'size')}${def.rotates && brush === 0 ? k('R', 'rotate') : ''}`;
 }
