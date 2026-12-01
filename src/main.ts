@@ -100,9 +100,10 @@ world.updatePlateau(); // objects are placed (and checked against slopes) on the
 loadStarter(objects);
 /** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
 const studyArgs = new URLSearchParams(location.search);
-const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street'));
+const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura'));
 if (BRIDGE_STUDY) bridgeStudy(world, objects, ['wide', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'raised', ['underpass', 'underpass-edge', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'underpass-edge', ['junction', 'junction-wood'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') ?? '');
 else if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
+else if (HOUSE_STUDY && studyArgs.has('kura')) kuraStudy(+(studyArgs.get('kura') || 1));
 else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
 else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
 // (the paths' first build waits until they know the buildings' doors and the growing conditions, further down)
@@ -935,6 +936,26 @@ function houseStudy(seed: number) {
     const rec = objects.rec(id, x, z, 0, seed * 1000 + n++);
     rec.h = 1 + (r % 3); rec.s = w;
     objects.add(rec);
+  }
+}
+/**
+ * Kura storehouses, many seeds of them (`?kura[=<n>]`): each row opens with a two-storey townhouse for scale, then
+ * kura two tiles apart; every other row turned to show their long sides.
+ */
+function kuraStudy(seed: number) {
+  objects.clear(); world.restore(new World().snapshot()); world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const put = (id: 'kura' | 'townhouse', tx: number, tz: number, rot: number) => {
+    const [dw, dd] = Objects.dims(id, rot, { s: 3 }), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check(id, x, z, rot, 0, { s: 3 }).ok) return 0;
+    const rec = objects.rec(id, x, z, rot, seed * 1000 + n++);
+    if (id === 'townhouse') { rec.h = 2; rec.s = 3; }
+    objects.add(rec); return dw;
+  };
+  for (let r = 0, tz = 3; tz + 4 <= N - 2; r++, tz += 6) {
+    const rot = r % 2;
+    let tx = 3 + put('townhouse', 3, tz, 0) + 2;
+    while (tx + 3 <= N - 2) tx += (put('kura', tx, tz, rot) || 3) + 2;
   }
 }
 /**

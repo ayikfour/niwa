@@ -3,6 +3,8 @@ import type { Model, Rng } from './build';
 import { buildHouseVariant, HOUSE_VARIANTS } from './houseModels';
 import { buildFromPlan, buildHouse } from './house/houseMesh';
 import { buildTownHouse } from './house/townMesh';
+import { buildKura } from './house/kuraMesh';
+import { KURA_TILES } from './house/kura';
 import { blocksOf, SIDE, STOREYS } from './house/blocks';
 import { isHouseSites, type HouseSite } from './house/site';
 import { HOME_SIZES, MODEL, planModel } from './house/plan';
@@ -20,7 +22,7 @@ export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
 export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 export { HOME_SIZES };
 export type HomeId = `home${typeof HOME_SIZES[number][0]}x${typeof HOME_SIZES[number][1]}`;
-export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | 'kura' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
 export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
@@ -106,7 +108,7 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   moss:      { label: 'Moss patch', category: 'Nature', radius: 0.38, density: 1.0, build: N.moss },
   sasa:      { label: 'Dwarf bamboo', category: 'Nature', radius: 0.43, density: 0.48, grass: true, build: N.sasa },
   cottage:   { label: 'Minka house (legacy)', category: 'House', grid: [3, 3], radius: 1.5, density: 0, rotates: true, build: B.cottage },
-  barn:      { label: 'Kura storehouse', category: 'Buildings', grid: [3, 4], radius: 1.8, density: 0, rotates: true, build: B.barn },
+  barn:      { label: 'Kura storehouse (legacy)', category: 'Buildings', grid: [3, 4], radius: 1.8, density: 0, rotates: true, build: B.barn },
   well:      { label: 'Stone basin', category: 'Buildings', grid: [1, 1], radius: 0.5, density: 0, rotates: true, build: B.well },
   shrine:    { label: 'Shrine (legacy)', category: 'Shrine', grid: [4, 3], radius: 2, density: 0, rotates: true, build: B.shrine },
   torii:     { label: 'Torii gate', category: 'Buildings', grid: [2, 1], radius: 0.8, density: 0, rotates: true, build: B.torii },
@@ -162,6 +164,11 @@ export const ITEMS: Record<ItemId, ItemDef> = {
     sized: { storeys: STOREYS, side: SIDE },
     adapts: true,
     build: (rng, site, shape) => buildTownHouse(shape?.seed, rng, blocksOf(shape ?? {}), isHouseSites(site) ? site : undefined),
+  },
+  /** The kura storehouse (house/kura.ts): a new design each placement, its gable end and door to the front. */
+  kura: {
+    label: 'Kura storehouse', category: 'Buildings', grid: KURA_TILES, radius: 1.4, density: 0, rotates: true, varies: true,
+    build: (rng) => buildKura(rng),
   },
   /** The farmhouse model tried before the townhouse (house/plan.ts MODEL): loadable, out of the menu. */
   minka: {

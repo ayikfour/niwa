@@ -1,0 +1,203 @@
+import * as THREE from 'three';
+import { boxGeo, colMat, texMat } from '../../render/textures';
+import type { Model, Rng } from '../build';
+import { mergeStatic } from '../mergeStatic';
+import { box } from './houseMesh';
+import type { Dir } from './plan';
+import { mainRoof, roofMats, shade, skirtRoof, type RoofMats } from './roof';
+import { BASE_OUT, DOOR_SURROUND, planKura, STEP_DEEP, wallLen, WIN_FRAME, winReach, type KuraPlan, type KuraWindow } from './kura';
+
+/**
+ * Builds a kura plan (kura.ts): the stone base, the plastered body and its skirt, the band under the eaves, the dark
+ * gap and the floating tile roof over it, the door in its stepped surround under a hood, the windows, the crest in
+ * each gable. Built in ken, shrunk to its tiles.
+ */
+
+const GAP = colMat('#2a2622'), BAR = colMat('#2b2725'), TIMBER = colMat('#3a2c24'), IRON = colMat('#3a3634'), MUD = colMat('#a68d6a');
+const STONE = texMat('stone', '#a29f94'), STONE_D = colMat('#8d8b80');
+
+interface KMats { plaster: THREE.Material; leaf: THREE.Material; edge: THREE.Material; skirt: THREE.Material; joint: THREE.Material; ink: THREE.Material; roof: RoofMats }
+function mats(p: KuraPlan): KMats {
+  const plaster = colMat(p.plaster);
+  return {
+    plaster, leaf: colMat(p.leaf), edge: colMat(shade(p.leaf, 0.82)), skirt: p.character === 'farm' ? texMat('boards', p.skirtTone) : colMat(p.skirtTone),
+    joint: colMat(p.joint), ink: colMat(p.ink),
+    // (the gable's tie beams in the plaster's colour: on a kura they are plaster mouldings, not timber)
+    roof: roofMats('kawara', p.roofTone, shade(p.plaster, p.character === 'black' ? 1.15 : 0.9), p.plaster),
+  };
+}
+
+/** A side's frame: origin at the middle of its wall line on the ground, x along it (left to right from outside), z outward. */
+function frame(k: THREE.Object3D, p: KuraPlan, d: Dir) {
+  const g = new THREE.Group();
+  const [x, z] = d === 0 ? [0, p.cz + p.hd] : d === 1 ? [p.hw, p.cz] : d === 2 ? [0, p.cz - p.hd] : [-p.hw, p.cz];
+  g.position.set(x, 0, z); g.rotation.y = d * Math.PI / 2; k.add(g);
+  return g;
+}
+
+/** A thin strip from (x0, y0) to (x1, y1) on a wall, `w` wide, standing `t` proud at z. */
+function strip(g: THREE.Object3D, x0: number, y0: number, x1: number, y1: number, w: number, t: number, z: number, mat: THREE.Material) {
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  if (len < 0.02) return;
+  const m = new THREE.Mesh(boxGeo(len + w * 0.7, w, t), mat);
+  m.position.set((x0 + x1) / 2, (y0 + y1) / 2, z); m.rotation.z = Math.atan2(y1 - y0, x1 - x0); g.add(m);
+}
+
+/**
+ * Namako: square grey tiles set diagonally, the raised white joints between them a diamond lattice, across
+ * x0..x1 and y0..y1 (the tiled ledge over it is drawn with the wall).
+ */
+function namako(g: THREE.Object3D, x0: number, x1: number, y0: number, y1: number, m: KMats) {
+  box(g, x1 - x0, y1 - y0, 0.04, (x0 + x1) / 2, (y0 + y1) / 2, 0.02, m.skirt);
+  const a = 0.3, z = 0.045;
+  // joints along x = y + c (rising) and x = −y + c (falling), clipped to the panel
+  for (let c = x0 - (y1 - y0); c <= x1 + (y1 - y0); c += a) {
+    const r0 = Math.max(y0, x0 - c), r1 = Math.min(y1, x1 - c);
+    if (r1 - r0 > 0.03) strip(g, r0 + c, r0, r1 + c, r1, 0.045, 0.02, z, m.joint);
+    const f0 = Math.max(y0, c - x1), f1 = Math.min(y1, c - x0);
+    if (f1 - f0 > 0.03) strip(g, c - f0, f0, c - f1, f1, 0.045, 0.02, z, m.joint);
+  }
+  // a joint along the foot
+  box(g, x1 - x0, 0.04, 0.05, (x0 + x1) / 2, y0 + 0.02, 0.03, m.joint);
+}
+
+/** Weathered cedar boards hung over the plaster (saya-ita): battens holding them, a rail across the middle and the foot. */
+function boards(g: THREE.Object3D, x0: number, x1: number, y0: number, y1: number, m: KMats) {
+  box(g, x1 - x0, y1 - y0, 0.04, (x0 + x1) / 2, (y0 + y1) / 2, 0.02, m.skirt);
+  const n = Math.max(2, Math.round((x1 - x0) / 0.42));
+  for (let i = 1; i < n; i++) box(g, 0.045, y1 - y0, 0.03, x0 + (x1 - x0) * i / n, (y0 + y1) / 2, 0.05, TIMBER);
+  for (const y of [y0 + 0.05, (y0 + y1) / 2]) box(g, x1 - x0 + 0.02, 0.05, 0.05, (x0 + x1) / 2, y, 0.05, TIMBER);
+}
+
+/**
+ * The tiled ledge (mizukiri) that throws the rain off the wall over the skirt, along x0..x1 at y, a small run of
+ * tile standing out from the wall.
+ */
+function ledge(g: THREE.Object3D, x0: number, x1: number, y: number, m: KMats) {
+  skirtRoof(g, x0, x1, 0.13, y, 0.45, 0.045, m.roof);
+}
+
+/** A row of iron hooks along a wall at y (for the boards and ladders hung on a kura), clear of the windows on it. */
+function hooks(g: THREE.Object3D, L: number, y: number, windows: KuraWindow[]) {
+  const n = Math.max(2, Math.round(L / 0.5));
+  for (let i = 0; i <= n; i++) {
+    const x = -L / 2 + 0.15 + (L - 0.3) * i / n;
+    if (windows.some((w) => Math.abs(x - w.x) < winReach(w.w) + 0.06)) continue;
+    box(g, 0.035, 0.035, 0.09, x, y, 0.045, IRON);
+    box(g, 0.035, 0.06, 0.03, x, y + 0.03, 0.08, IRON);
+  }
+}
+
+/** The door: a stepped surround standing out from the wall, the two thick leaves shut in it, the hood over it, steps up. */
+function door(g: THREE.Object3D, p: KuraPlan, m: KMats) {
+  const { w, h, hood } = p.door, y0 = p.base, s = DOOR_SURROUND;
+  box(g, w + 2 * s, h + s, 0.06, 0, y0 + (h + s) / 2, 0.03, m.plaster);
+  box(g, w + s, h + s / 2, 0.11, 0, y0 + (h + s / 2) / 2, 0.055, m.plaster);
+  // the leaves, shut: their meeting edges stepped, an iron ring on each
+  for (const sx of [-1, 1]) {
+    box(g, w / 2 - 0.01, h, 0.1, sx * (w / 4), y0 + h / 2, 0.13, m.leaf);
+    box(g, 0.05, h, 0.03, sx * 0.03, y0 + h / 2, 0.19, m.edge);
+    box(g, 0.05, 0.05, 0.04, sx * 0.12, y0 + h * 0.48, 0.19, IRON);
+  }
+  // a sill of stone under it
+  box(g, w + 2 * s, 0.05, 0.16, 0, y0 + 0.025, 0.08, STONE_D);
+  // the hood, on two plaster brackets
+  skirtRoof(g, -hood.w / 2, hood.w / 2, hood.out, hood.y, 0.38, 0.08, m.roof);
+  for (const sx of [-1, 1]) box(g, 0.08, 0.16, hood.out * 0.55, sx * (hood.w / 2 - 0.12), hood.y - 0.1, hood.out * 0.27, m.plaster);
+  // stone steps up from the ground, the lowest farthest out
+  const n = p.door.steps;
+  for (let i = 1; i <= n; i++) {
+    const top = p.base * (n + 1 - i) / (n + 1), z0 = BASE_OUT + (i - 1) * STEP_DEEP;
+    box(g, w + 0.3 + 0.08 * i, top, STEP_DEEP, 0, top / 2, z0 + STEP_DEEP / 2, STONE);
+  }
+}
+
+/** A window: its frame, the dark opening and the bars in it, the two thick shutters swung open flat, a small hood over it. */
+function windowAt(g: THREE.Object3D, wi: KuraWindow, m: KMats) {
+  const { x, y, w, h } = wi, f = WIN_FRAME;
+  box(g, w + 2 * f, h + 2 * f, 0.06, x, y + h / 2, 0.03, m.plaster);
+  box(g, w, h, 0.02, x, y + h / 2, 0.062, GAP);
+  for (let i = 1; i <= 3; i++) box(g, 0.025, h, 0.03, x - w / 2 + w * i / 4, y + h / 2, 0.07, BAR);
+  for (const sx of [-1, 1]) {
+    box(g, w / 2, h + 0.04, 0.08, x + sx * (w / 2 + f + w / 4), y + h / 2, 0.04, m.leaf);
+    box(g, 0.03, h + 0.04, 0.02, x + sx * (w / 2 + f + 0.015), y + h / 2, 0.09, m.edge);
+  }
+  skirtRoof(g, x - w / 2 - f - 0.1, x + w / 2 + f + 0.1, 0.17, y + h + f + 0.1, 0.5, 0.05, m.roof);
+}
+
+/** The crest in a gable, at (0, y) in its side's frame: a family's mon, or a merchant's mark. */
+function crest(g: THREE.Object3D, p: KuraPlan, m: KMats) {
+  const { kind, y, r } = p.crest, z = 0.05, t = r * 0.16;
+  const ring = (rr: number) => { const o = new THREE.Mesh(new THREE.TorusGeometry(rr, t / 2, 4, 24), m.ink); o.position.set(0, y, z); g.add(o); };
+  const disc = (rr: number, mat: THREE.Material, dz = 0) => { const o = new THREE.Mesh(new THREE.CylinderGeometry(rr, rr, 0.02, 20), mat); o.rotation.x = Math.PI / 2; o.position.set(0, y, z + dz); g.add(o); };
+  if (kind === 'maru') { ring(r); disc(r * 0.42, m.ink); }
+  if (kind === 'nibiki') { ring(r); for (const dy of [-0.3, 0.3]) box(g, r * 1.5, t * 1.4, 0.03, 0, y + dy * r, z, m.ink); }
+  if (kind === 'hishi') {
+    // a lozenge: a dark diamond with the plaster showing through a smaller one inside it
+    const a = new THREE.Mesh(boxGeo(r * 1.35, r * 1.35, 0.02), m.ink); a.rotation.z = Math.PI / 4; a.position.set(0, y, z); g.add(a);
+    const b = new THREE.Mesh(boxGeo(r * 0.85, r * 0.85, 0.02), m.plaster); b.rotation.z = Math.PI / 4; b.position.set(0, y, z + 0.015); g.add(b);
+    const c = new THREE.Mesh(boxGeo(r * 0.38, r * 0.38, 0.02), m.ink); c.rotation.z = Math.PI / 4; c.position.set(0, y, z + 0.025); g.add(c);
+  }
+  if (kind === 'yama') {
+    // a merchant's mark: a peak (yama) over a bar
+    for (const sx of [-1, 1]) strip(g, 0, y + r * 0.55, sx * r, y - r * 0.05, t * 1.5, 0.03, z, m.ink);
+    box(g, r * 1.4, t * 1.5, 0.03, 0, y - r * 0.5, z, m.ink);
+  }
+}
+
+export function buildKuraFromPlan(p: KuraPlan): Model {
+  const root = new THREE.Group(), k = new THREE.Group(), m = mats(p);
+  k.scale.setScalar(p.scale); root.add(k);
+  const { hw, hd, cz, base, band } = p;
+  // the stone base, then the body up to the top of the band
+  box(k, 2 * (hw + BASE_OUT), base, 2 * (hd + BASE_OUT), 0, base / 2, cz, STONE);
+  box(k, 2 * hw, band.y1 - base, 2 * hd, 0, (band.y1 + base) / 2, cz, m.plaster);
+  // the band under the eaves (a second, lower step on a black kura)
+  box(k, 2 * (hw + band.out), band.y1 - band.y0, 2 * (hd + band.out), 0, (band.y0 + band.y1) / 2, cz, m.plaster);
+  // (stepped: a smaller step under it, its shadow a second line; a black kura's heavier, three steps)
+  if (band.step) box(k, 2 * (hw + band.out * 0.5), 0.1, 2 * (hd + band.out * 0.5), 0, band.y0 - 0.05, cz, m.plaster);
+  if (band.step && p.character === 'black') box(k, 2 * (hw + band.out * 0.25), 0.08, 2 * (hd + band.out * 0.25), 0, band.y0 - 0.14, cz, m.plaster);
+  // the dark gap the floating roof rests over along the eaves, with the stubs it sits on; at the gable ends the
+  // plastered gable is the body's own, so the wall runs on up into it
+  box(k, 2 * hw - 0.08, p.plate - band.y1 + 0.02, 2 * hd - 0.08, 0, (band.y1 + p.plate) / 2, cz, GAP);
+  for (const d of [0, 1, 2, 3] as Dir[]) {
+    const g = frame(k, p, d), L = wallLen(p, d), n = Math.max(2, Math.round(L / 0.75));
+    if (d % 2 === 0) box(g, L, p.plate - band.y1 + 0.02, 0.08, 0, (band.y1 + p.plate) / 2, -0.04, m.plaster);
+    else for (let i = 0; i <= n; i++) box(g, 0.1, p.plate - band.y1, 0.12, -L / 2 + 0.06 + (L - 0.12) * i / n, (band.y1 + p.plate) / 2, -0.06, m.plaster);
+    // the skirt, round the corners (each side's runs past its ends to meet the next)
+    const x0 = -L / 2 - 0.04, x1 = L / 2 + 0.04;
+    if (p.character === 'namako') namako(g, x0, x1, base, p.skirt, m);
+    else if (p.character === 'farm') boards(g, x0, x1, base, p.skirt, m);
+    else box(g, x1 - x0, p.skirt - base, 0.05, 0, (base + p.skirt) / 2, 0.025, m.plaster);
+    // the tiled ledge over the skirt (broken at the front by the door's surround), the hooks under the band
+    const ly = p.skirt + 0.04;
+    if (d === 0) { const e = p.door.w / 2 + DOOR_SURROUND + 0.03; ledge(g, x0, -e, ly, m); ledge(g, e, x1, ly, m); }
+    else ledge(g, x0, x1, ly, m);
+    // (on the front only where they clear the door's hood)
+    if (d !== 0 || band.y0 - 0.16 > p.door.hood.y + 0.18) hooks(g, L, band.y0 - 0.16, p.windows.filter((w) => w.d === d));
+    if (d === 0) door(g, p, m);
+    for (const w of p.windows) if (w.d === d) windowAt(g, w, m);
+    for (const q of p.patches) if (q.d === d) box(g, q.w, q.h, 0.02, q.x, q.y, 0.008, MUD);
+    if (d % 2 === 0) crest(g, p, m);
+  }
+  // the floating roof, its ridge front to back (the roof's frame turned a quarter, its −x end at the front)
+  const rg = new THREE.Group();
+  rg.position.set(0, 0, cz); rg.rotation.y = Math.PI / 2; k.add(rg);
+  const { ridgeY } = mainRoof(rg, p.roof, hd, hw, p.plate, m.roof);
+  // heavy ridge-end tiles standing up at each gable, and a black kura's box ridge
+  const ridgeLen = 2 * (hd + (p.roof.verges?.[0] ?? p.roof.eave)), heavy = p.character === 'black';
+  if (heavy) box(rg, ridgeLen, 0.16, 0.26, 0, ridgeY + 0.16, 0, m.roof.ridge);
+  for (const sx of [-1, 1]) box(rg, 0.16, heavy ? 0.52 : 0.38, heavy ? 0.36 : 0.3, sx * (ridgeLen / 2 + 0.02), ridgeY + (heavy ? 0.22 : 0.15), 0, m.roof.ridge);
+
+  mergeStatic(root);
+  root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = o.receiveShadow = true; });
+  const foot = cz + hd + BASE_OUT + p.door.steps * STEP_DEEP;
+  return {
+    root, recolor: () => {}, lights: [], box: new THREE.Box3().setFromObject(root),
+    doors: [{ at: new THREE.Vector3(0, 0, foot).multiplyScalar(p.scale), d: 0 }],
+  };
+}
+
+export function buildKura(rng: Rng): Model {
+  return buildKuraFromPlan(planKura(rng));
+}

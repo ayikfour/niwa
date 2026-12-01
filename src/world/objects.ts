@@ -66,7 +66,7 @@ function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, numb
   const item = r.item;
   if (item.startsWith('shrine')) return [[2.35, 2.15, 0.32]];
   if (item.startsWith('house')) return [[2.0, 1.8, 0.32]];
-  if (item.startsWith('home') || item === 'minka' || item === 'townhouse') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
+  if (item.startsWith('home') || item === 'minka' || item === 'townhouse' || item === 'kura') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
   switch (item) {
     case 'oak': return [[0.75, 0.75, 0.55], [2.0, 2.0, 0.3]];
     case 'pine': return [[0.68, 0.68, 0.5], [1.55, 1.55, 0.28]];
