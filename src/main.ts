@@ -12,6 +12,7 @@ import type { Tuning } from './ui/lookPanel';
 import { LENS_KEYS, type Look } from './render/look';
 import { ThumbClient } from './render/thumbClient';
 import { readSave, writeSave } from './world/save';
+import { EditLog } from './world/editLog';
 import { ITEMS, type ItemId } from './objects/catalog';
 import { WHEEL_OFF } from './objects/fieldModels';
 import { History } from './tools/history';
@@ -549,6 +550,9 @@ if (BRIDGE_STUDY && studyArgs.get('bridges') === 'staggered-ends') rig.setZoom(3
 // (land an undo or redo changed settles quieter too, when the refresh comes round)
 const history = new History(objects, world, () => { worldDirty = true; landQuiet ||= fx.quiet; }, (on) => { fx.quiet = on; });
 const tools = new Tools(scene, world, objects, history, rig, renderer.domElement, cur, features);
+/** How the island was built, kept for playing back later (not in the studies: they aren't anyone's island). */
+const editLog = HOUSE_STUDY || BRIDGE_STUDY ? null : new EditLog(world, objects, () => [rig.target.x, rig.target.z, rig.quarter]);
+void editLog?.start();
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
@@ -570,6 +574,7 @@ function refreshShade() {
   ecology.refresh(areas); terrain.retint(areas); features.repaintPaths(areas, true); grass.rebuildAreas(areas);
 }
 tools.onChange = syncToolbar; history.onChange = () => {
+  editLog?.changed();
   shell?.changed();
   tools.validateSelection();
   syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); refreshAround();
@@ -708,6 +713,7 @@ shell = createShell({
     // a total reset: empty, flat meadow. One undo step brings everything back.
     tools.setTool(null); tools.selected = null; tools.selectedBridge = null;
     history.do({ add: [], remove: objects.records, world: { before: world.snapshot(), after: new World().snapshot() } });
+    editLog?.reset();
     saveNow();
   },
 });
@@ -896,6 +902,7 @@ function frame(now: number) {
   const thumbMs = performance.now() - thumbStart;
   updateSky(dt);
   tools.update();
+  editLog?.tick(now, tools.pressing);
   // mid-stroke the land refreshes a few times a second (the diff gathers every tile painted in between), so
   // a drag never rebuilds on every frame; it catches up the moment the stroke ends
   // mid-stroke the paths repaint over the next frames, starting under the cursor (no frame carries it all)
@@ -1114,4 +1121,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
+Object.assign(window, { niwa: { editLog, lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + t); } } });
