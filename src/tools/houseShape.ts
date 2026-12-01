@@ -1,4 +1,5 @@
-import { blocksOf, bounds, packBlocks, type Block } from '../objects/house/blocks';
+import { bounds, packBlocks, type Block } from '../objects/house/blocks';
+import { itemBlocks } from '../objects/catalog';
 import { sideAxes } from '../objects/house/site';
 import type { Rec } from '../world/objects';
 
@@ -6,8 +7,8 @@ import type { Rec } from '../world/objects';
  * A house's own frame in the world: its blocks (normalized), the union's size, the ways its frontage (`along`) and
  * front (`out`) run, and where its local corner (i, j) = (0, 0) is.
  */
-export function frameOf(r: Pick<Rec, 'x' | 'z' | 'rot' | 's' | 'h' | 'b'>) {
-  const bs = blocksOf(r), { W, D } = bounds(bs), { along, out } = sideAxes(r.rot, 0);
+export function frameOf(r: Pick<Rec, 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'>) {
+  const bs = itemBlocks(r.item, r), { W, D } = bounds(bs), { along, out } = sideAxes(r.rot, 0);
   const ox = r.x - along[0] * W / 2 - out[0] * D / 2, oz = r.z - along[1] * W / 2 - out[1] * D / 2;
   return { bs, W, D, along, out, ox, oz };
 }

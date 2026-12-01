@@ -75,7 +75,7 @@ export class HouseGizmo {
       } else {
         // how far the pointer went out of (+) or into (−) that side, in tiles; the block's size that way
         const t = ((e.clientX - d.x0) * d.v.x + (e.clientY - d.y0) * d.v.y) / d.v.lengthSq(), across = d.side % 2 === 0;
-        const n0 = across ? b.d : b.w, want = Math.max(sized.side[0], Math.min(sized.side[1], n0 + Math.round(t)));
+        const n0 = across ? b.d : b.w, range = across ? sized.depth : sized.frontage, want = Math.max(range[0], Math.min(range[1], n0 + Math.round(t)));
         const sizeTo = (n: number): Block => {
           const k = n - n0;
           return d.side === 0 ? { ...b, d: n } : d.side === 2 ? { ...b, d: n, j: b.j - k } : d.side === 1 ? { ...b, w: n } : { ...b, w: n, i: b.i - k };
@@ -106,10 +106,10 @@ export class HouseGizmo {
     h.addEventListener('pointercancel', (e) => end(e, true));
   }
 
-  /** The handled block's storeys, frontage and depth, with the ranges a house allows. */
+  /** The handled block's storeys, frontage and depth, with the ranges its item allows. */
   size(rec: Rec) {
     const f = frameOf(rec), b = f.bs[this.rec?.id === rec.id ? this.block : 0] ?? f.bs[0], sized = ITEMS[rec.item].sized!;
-    return { h: b.h, w: b.w, d: b.d, storeys: sized.storeys, side: sized.side };
+    return { h: b.h, w: b.w, d: b.d, storeys: sized.storeys, frontage: sized.frontage, depth: sized.depth };
   }
 
   /**
@@ -126,7 +126,7 @@ export class HouseGizmo {
       this.candidate = next ?? null;
       return next ? n : b.h;
     }
-    const n0 = kind === 'w' ? b.w : b.d, target = Math.max(sized.side[0], Math.min(sized.side[1], want));
+    const n0 = kind === 'w' ? b.w : b.d, range = kind === 'w' ? sized.frontage : sized.depth, target = Math.max(range[0], Math.min(range[1], want));
     let best: { rec: Rec; clears: Rec[] } | null = null, got = n0;
     for (let n = n0 + Math.sign(target - n0); target !== n0; n += Math.sign(target - n0)) {
       const next = this.resized(rec, kind === 'w' ? { ...b, w: n } : { ...b, d: n });
@@ -194,7 +194,11 @@ export class HouseGizmo {
     this.hHandle.setAttribute('transform', `translate(${top.x.toFixed(1)} ${(top.y - 16).toFixed(1)})`);
     const y = y0 + (y1 - y0) * 0.35, mid = this.rig.toScreen(new THREE.Vector3(mx, y, mz));
     const at = [[b.i + b.w / 2, b.j + b.d], [b.i + b.w, b.j + b.d / 2], [b.i + b.w / 2, b.j], [b.i, b.j + b.d / 2]];
+    // (no handle for a measure the item doesn't let the player set)
+    const sized = ITEMS[r.item].sized!, fixed = (v: readonly [number, number]) => v[0] === v[1];
+    this.hHandle.style.display = fixed(sized.storeys) ? 'none' : '';
     this.sHandles.forEach((h, d) => {
+      h.style.display = fixed(d % 2 ? sized.frontage : sized.depth) ? 'none' : '';
       const [x, z] = toWorld(f, at[d][0], at[d][1]), p = this.rig.toScreen(new THREE.Vector3(x, y, z));
       const dx = p.x - mid.x, dy = p.y - mid.y, l = Math.hypot(dx, dy) || 1;
       h.setAttribute('transform', `translate(${(p.x + dx / l * 16).toFixed(1)} ${(p.y + dy / l * 16).toFixed(1)})`);

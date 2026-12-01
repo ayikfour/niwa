@@ -261,8 +261,10 @@ export class Tools {
     const def = ITEMS[t];
     if (def.grid) {
       const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot), spot: Spot = { item: t, x, z, rot: this.facing(t, x, z) };
-      this.showTip('');
-      this.preview(spot, this.seed);
+      const c = this.preview(spot, this.seed);
+      // a kura says when it will build wall to wall with the kura beside it (a side wholly against it, lined up)
+      const joins = c.ok && t === 'kura' && this.objects.houseSitesFor({ id: Number.MAX_SAFE_INTEGER, item: t, x, z, rot: spot.rot, seed: this.seed })[0].sides.some((d) => d.party);
+      this.showTip(joins ? 'Joins the kura beside it, wall to wall' : '');
       return;
     }
 

@@ -3,11 +3,13 @@
  * Prints how its designs come out (characters, heights, windows, crests), and fails (exit 1) when a rule is broken:
  * anything spilling out of its lot (walls, band, eaves, verges, the door's hood and steps), a window low on the wall
  * or in the skirt, a window whose hood runs into the band, two windows (with their open shutters) touching, a window
- * past the end of its wall, a window on the front, a kura with no window on a long side, a door
+ * past the end of its wall, a window into the door's hood, a kura with no window on a long side, a door
  * whose hood runs into the band, a crest that doesn't fit its gable, a patch of bare mud over something else, or a
  * kura out of scale with the houses (see TOWN).
  */
-import { DOOR_SURROUND, KURA_VERGE, planKura, STEP_DEEP, BASE_OUT, wallLen, windowBox, doorBox, type KuraPlan } from '../src/objects/house/kura';
+import { BASE_OUT, DOOR_SURROUND, KURA_LENGTH, KURA_STOREYS, KURA_VERGE, overlaps, planKura, STEP_DEEP, STEP_RISE, stepsReach, wallLen, windowBox, doorBox, type KuraPlan } from '../src/objects/house/kura';
+import type { Edge, HouseSite, SideSite } from '../src/objects/house/site';
+import type { Dir } from '../src/objects/house/plan';
 
 /** The game's seeded rng (render/shared.ts pulls in the browser, so it's repeated here). */
 function makeRng(seed: number) {
@@ -22,7 +24,23 @@ function makeRng(seed: number) {
 }
 
 type Box = [number, number, number, number];
-const overlaps = (a: Box, b: Box, gap = 0) => a[0] < b[2] + gap && b[0] < a[2] + gap && a[1] < b[3] + gap && b[1] < a[3] + gap;
+
+/**
+ * Made-up surroundings for a kura `len` tiles long: past each tile open ground, a path, water, the rim, another
+ * kura or building; now and then a side a party wall (a long side in a row, a gable end in a block); the ground outside now level, now fallen away (a level
+ * step down), now risen (a bank); the ground under it now and then falling away too (world units).
+ */
+function randomSite(rng: () => number, len: number): HouseSite {
+  const pick = (): Edge => { const r = rng(); return r < 0.4 ? 'open' : r < 0.6 ? 'path' : r < 0.7 ? 'water' : r < 0.78 ? 'rim' : r < 0.88 ? 'house' : r < 0.94 ? 'building' : 'garden'; };
+  const slope = rng() < 0.3;
+  const sides = ([0, 1, 2, 3] as Dir[]).map((d): SideSite => {
+    const n = d % 2 === 0 ? 2 : len, party = rng() < (d % 2 === 1 ? 0.2 : 0.15), all = rng() < 0.3 ? pick() : null;
+    const tiles = Array.from({ length: n }, () => (party ? 'house' : all ?? pick()));
+    const fall = slope && rng() < 0.5 ? -(0.2 + rng() * 0.9) : 0, bank = !slope && rng() < 0.08 ? 0.3 + rng() * 0.4 : 0;
+    return { tiles, party, terrain: tiles.map(() => ({ height: fall + bank, clear: true })) };
+  }) as HouseSite['sides'];
+  return { sides, under: Array.from({ length: 2 * len }, () => (slope && rng() < 0.5 ? rng() * 0.8 : 0)) };
+}
 /**
  * A townhouse's wall top (its roof's plate) and ridge, one storey and two (ken, measured from planTown): beside a
  * house the kura is the lesser building. A tall kura's roof rests no higher than a two-storey house's wall top and
@@ -30,23 +48,57 @@ const overlaps = (a: Box, b: Box, gap = 0) => a[0] < b[2] + gap && b[0] < a[2] +
  */
 const TOWN = { plate1: 1.83, plate2: 2.92, ridge2: 4.0 };
 
-function check(p: KuraPlan): string[] {
-  const bad: string[] = [], e = 1e-6;
-  // in its lot: the long sides' eaves and band, the gables' verges and ridge-end tiles, the hood and steps at the
-  // front (an eave's thickness hangs straight down from its edge)
-  const sideReach = p.hw + Math.max(p.roof.eave, p.band.out);
-  if (sideReach > p.fw / 2 + e) bad.push(`eaves spill out of the lot sideways (${sideReach.toFixed(2)} > ${(p.fw / 2).toFixed(2)})`);
-  const back = -p.cz + p.hd + Math.max(KURA_VERGE + 0.1, p.band.out, BASE_OUT);
-  if (back > p.fd / 2 + e) bad.push('the back spills out of the lot');
-  const front = p.cz + p.hd + Math.max(KURA_VERGE + 0.1, p.door.hood.out, BASE_OUT + p.door.steps * STEP_DEEP);
-  if (front > p.fd / 2 + e) bad.push(`the front spills out of the lot (${front.toFixed(2)} > ${(p.fd / 2).toFixed(2)})`);
-  // the door: under the band, its hood over it
-  if (p.door.hood.y + 0.06 > p.band.y0 - 0.05) bad.push('the door hood runs into the band');
-  if (p.door.hood.y < p.base + p.door.h + DOOR_SURROUND) bad.push('the door hood sits on the door');
-  if (p.door.hood.w / 2 > p.hw - 0.05) bad.push('the door hood is wider than the gable');
-  // windows: high, clear of the skirt, the band, the wall's ends, each other, the door
-  if (!p.windows.some((w) => w.d % 2 === 1)) bad.push('no window on a long side');
-  if (p.windows.some((w) => w.d === 0)) bad.push('a window on the front (the door and crest have it)');
+function check(p: KuraPlan, site?: HouseSite): string[] {
+  const bad: string[] = [], e = 1e-6, door = p.door;
+  // in its lot: the long sides' eaves and band (to the line at a party wall), the gables' verges and ridge-end
+  // tiles (an eave's thickness hangs straight down from its edge)
+  for (const [d, k, sx] of [[1, 0, 1], [3, 1, -1]] as const) {
+    const reach = sx * p.cx + p.hw + (p.party[d] ? p.roof.eaves![k] : Math.max(p.roof.eave, p.band.out));
+    if (reach > p.fw / 2 + e) bad.push(`eaves spill out of the lot sideways${p.party[d] ? ' at a party wall' : ''}`);
+    if (p.party[d] && p.roof.eaves![k] > 0.05) bad.push('an eave runs past the line at a party wall');
+  }
+  for (const [d, k, sz] of [[0, 0, 1], [2, 1, -1]] as const) {
+    const reach = sz * p.cz + p.hd + (p.party[d] ? p.roof.verges![k] : Math.max(KURA_VERGE + 0.1, p.band.out, BASE_OUT));
+    if (reach > p.fd / 2 + e) bad.push(`a gable end spills out of the lot${p.party[d] ? ' at a party wall' : ''}`);
+    if (p.party[d] && p.roof.verges![k] > 0.05) bad.push('a verge runs past the line at a party wall');
+  }
+  // the door: on an open side, its hood on its wall and under the band, its steps a fair rise, down to the ground
+  // and no further out than a tile past the lot
+  const L = wallLen(p, door.d), margin = [p.fd / 2 - p.cz - p.hd, p.fw / 2 - p.cx - p.hw, p.fd / 2 + p.cz - p.hd, p.fw / 2 + p.cx - p.hw][door.d];
+  // (only a kura walled in on every side has its door in one: it has no other)
+  if (p.party[door.d] && !p.party.every(Boolean)) bad.push('the door in a party wall');
+  const walledIn = p.party.every(Boolean);
+  if (!walledIn) {
+    if (Math.abs(door.x) + door.hood.w / 2 > L / 2 + e) bad.push('the door hood runs past its wall');
+    if (door.hood.out > margin + e) bad.push('the door hood spills out of the lot');
+    if (BASE_OUT + door.steps * STEP_DEEP > stepsReach(p, margin) + e) bad.push('the door steps run out more than a tile past the lot');
+    if ((p.base - door.ground) / (door.steps + 1) > STEP_RISE + e && site) bad.push(`the door steps rise too steeply (${((p.base - door.ground) / (door.steps + 1)).toFixed(2)})`);
+    if (door.hood.y + 0.06 > p.band.y0 - 0.05) bad.push('the door hood runs into the band');
+    if (door.hood.y < p.base + door.h + DOOR_SURROUND) bad.push('the door hood sits on the door');
+  }
+  if (site) {
+    const tiles = site.sides[door.d].tiles, ts = door.d % 2 === 0 ? [0, 1] : tiles.map((_, t) => t).filter((t) => Math.abs((t + 0.5 - tiles.length / 2) / p.scale - (door.d === 1 ? -p.cz : p.cz) - door.x) < 0.5 / p.scale + 1e-6);
+    // (onto water, the rim or a building only when every side that could take it is like that)
+    const blocked = (e: Edge) => ['water', 'rim', 'house', 'building'].includes(e);
+    const usable = (d: Dir, t: number) => !blocked(site.sides[d].tiles[t]) && site.sides[d].terrain![t].height / p.scale <= p.base - 0.02;
+    const somewhere = ([0, 1, 2, 3] as Dir[]).some((d) => !p.party[d] && (d % 2 === 0 ? site.sides[d].tiles.every((_, t) => usable(d, t)) : site.sides[d].tiles.some((_, t) => usable(d, t))));
+    if (somewhere && ts.some((t) => blocked(tiles[t]))) bad.push('the door opens onto water, the rim or a building');
+    // a path straight up to the front, on level ground: the door is there
+    const f = site.sides[0];
+    if (door.d !== 0 && f.tiles.every((t) => t === 'path') && f.terrain!.every((t) => t.height <= 0)) bad.push('a path comes to the front but the door is elsewhere');
+    // a side mostly on water (not the door's, nor a party wall): steps down to it
+    const wet = ([0, 1, 2, 3] as Dir[]).filter((d) => d !== door.d && !p.party[d] && site.sides[d].tiles.filter((t) => t === 'water').length * 2 >= site.sides[d].tiles.length);
+    if (wet.length && !p.landing) bad.push('a side on water with no steps down to it');
+    if (p.landing && (p.landing.d === door.d || p.party[p.landing.d])) bad.push('water steps on the door side or a party wall');
+    // the stone base reaches down to the lowest ground under it
+    if (p.under * p.scale < Math.max(0, ...(site.under ?? [0])) - e) bad.push('the stone base stops short of the ground');
+  }
+  // windows: high, clear of the skirt, the band, the wall's ends, each other, the door; none in a party wall
+  // (a blind kura only when every wall is a party wall or against a building, or its door leaves no room)
+  const open = ([0, 1, 2, 3] as Dir[]).filter((d) => !p.party[d] && !(site && site.sides[d].tiles.every((t) => t === 'house' || t === 'building')));
+  if (open.some((d) => d !== door.d) && !p.windows.length) bad.push('a blind kura');
+  if (p.windows.some((w) => p.party[w.d])) bad.push('a window in a party wall');
+  if (p.windows.some((w) => w.d === door.d && overlaps(windowBox(w), doorBox({ ...door, base: p.base }), 0.05))) bad.push('a window runs into the door\'s hood');
   p.windows.forEach((w, i) => {
     const b = windowBox(w), L = wallLen(p, w.d);
     if (w.y < p.base + 0.85) bad.push(`a window low on the wall (sill ${(w.y - p.base).toFixed(2)} up)`);
@@ -65,7 +117,8 @@ function check(p: KuraPlan): string[] {
     const b: Box = [q.x - q.w / 2, q.y - q.h / 2, q.x + q.w / 2, q.y + q.h / 2];
     if (b[1] < p.skirt || b[3] > p.band.y0) bad.push('a patch in the skirt or band');
     if (p.windows.some((w) => w.d === q.d && overlaps(b, windowBox(w)))) bad.push('a patch over a window');
-    if (q.d === 0 && overlaps(b, doorBox(p.door, p.base))) bad.push('a patch over the door');
+    if (q.d === door.d && overlaps(b, doorBox({ ...door, base: p.base }))) bad.push('a patch over the door');
+    if (p.party[q.d]) bad.push('a patch in a party wall');
     if (p.patches.some((o, j) => j !== i && o.d === q.d && overlaps(b, [o.x - o.w / 2, o.y - o.h / 2, o.x + o.w / 2, o.y + o.h / 2]))) bad.push('two patches overlap');
   });
   // its height beside a house
@@ -81,23 +134,35 @@ const tally = new Map<string, number>(), fails = new Map<string, number>();
 const count = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
 let failed = 0, first = '';
 const ridges: number[] = [];
+const lengths = KURA_LENGTH[1] - KURA_LENGTH[0] + 1, heights = KURA_STOREYS[1] - KURA_STOREYS[0] + 1;
 for (let seed = 1; seed <= SEEDS; seed++) {
-  const p = planKura(makeRng(seed));
-  count(tally, `character ${p.character}`);
-  count(tally, `crest ${p.crest.kind}`);
-  count(tally, `windows ${p.windows.length}`);
-  count(tally, p.patches.length ? 'aged (patches)' : 'no patches');
-  count(tally, `${p.door.steps} step(s)`);
-  ridges.push(p.plate + p.roof.slope * p.hw);
-  const bad = check(p);
-  if (bad.length) { failed++; for (const b of new Set(bad)) count(fails, b); if (!first) first = `seed ${seed}: ${bad.join('; ')}`; }
+  // every size in turn; each planned alone, and again in made-up surroundings
+  const block = { w: 2, d: KURA_LENGTH[0] + seed % lengths, h: KURA_STOREYS[0] + Math.floor(seed / lengths) % heights };
+  const site = randomSite(makeRng(seed * 7919 + 1), block.d);
+  for (const [p, at] of [[planKura(makeRng(seed), block), undefined], [planKura(makeRng(seed), block, site), site]] as const) {
+    const where = at ? 'in a site' : 'alone';
+    if (at) {
+      count(tally, `door ${['front', 'right side', 'back', 'left side'][p.door.d]}`);
+      count(tally, p.landing ? 'water steps' : 'no water steps');
+      count(tally, p.party[1] || p.party[3] ? 'in a row (party wall)' : 'free-standing');
+    } else {
+      count(tally, `character ${p.character}`);
+      count(tally, `crest ${p.crest.kind}`);
+      count(tally, `windows ${p.windows.length}`);
+      count(tally, p.patches.length ? 'aged (patches)' : 'no patches');
+      ridges.push(p.plate + p.roof.slope * p.hw);
+    }
+    count(tally, `${p.door.steps} step(s)`);
+    const bad = check(p, at);
+    if (bad.length) { failed++; for (const b of new Set(bad)) count(fails, `${b} (${where})`); if (!first) first = `seed ${seed} ${where}, ${block.d} long, ${block.h} storeys: ${bad.join('; ')}` + (at ? `\n    sides ${at.sides.map((x, d) => `${d}${x.party ? 'P' : ''}:${x.tiles.join(',')}@${x.terrain![0].height.toFixed(2)}`).join(' | ')}; door ${p.door.d} at ${p.door.x.toFixed(2)}` : ''); }
+  }
 }
-console.log(`kura: ${SEEDS} seeds`);
-for (const [k, v] of [...tally].sort()) console.log(`  ${k.padEnd(28)} ${(100 * v / SEEDS).toFixed(1)}%`);
+console.log(`kura: ${SEEDS} seeds, each alone and in made-up surroundings`);
+for (const [k, v] of [...tally].sort()) console.log(`  ${k.padEnd(28)} ${(100 * v / SEEDS).toFixed(1)}%`); // (steps: of both runs)
 ridges.sort((a, b) => a - b);
 console.log(`  ridge height (ken)           ${ridges[0].toFixed(2)} – ${ridges[ridges.length - 1].toFixed(2)}, median ${ridges[ridges.length >> 1].toFixed(2)}`);
 if (failed) {
-  console.log(`\nFAIL: ${failed} seeds break a rule`);
+  console.log(`\nFAIL: ${failed} plans break a rule`);
   for (const [k, v] of [...fails].sort((a, b) => b[1] - a[1])) console.log(`  ${String(v).padStart(6)}  ${k}`);
   console.log(`  first: ${first}`);
   process.exit(1);

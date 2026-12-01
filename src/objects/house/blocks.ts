@@ -13,8 +13,14 @@ export const STOREYS = [1, 3] as const, SIDE = [2, 6] as const;
 const clampInt = (v: number | undefined, [lo, hi]: readonly [number, number], dflt: number) =>
   v === undefined || !Number.isFinite(v) ? dflt : Math.max(lo, Math.min(hi, Math.round(v)));
 
-/** A record's blocks: its own, or the one block its storeys (`h`, default 2) and frontage (`s`, default 3) make, 3 deep. */
-export function blocksOf(r: { h?: number; s?: number; b?: number[] }): Block[] {
+/** A record's size when it has no blocks yet: frontage, depth and storeys (the townhouse's; a kura has its own). */
+export interface BlockDefaults { w: number; d: number; h: number }
+const TOWN_DEFAULTS: BlockDefaults = { w: 3, d: 3, h: 2 };
+/**
+ * A record's blocks: its own, or the one block its storeys (`h`) and frontage (`s`) make, `dflt.d` deep (absent:
+ * the item's defaults, `dflt`; a townhouse's: two storeys, three tiles by three).
+ */
+export function blocksOf(r: { h?: number; s?: number; b?: number[] }, dflt: BlockDefaults = TOWN_DEFAULTS): Block[] {
   if (r.b && r.b.length >= 5 && r.b.length % 5 === 0) {
     const out: Block[] = [];
     for (let k = 0; k < r.b.length; k += 5) out.push({
@@ -22,7 +28,7 @@ export function blocksOf(r: { h?: number; s?: number; b?: number[] }): Block[] {
     });
     return normalize(out);
   }
-  return [{ i: 0, j: 0, w: clampInt(r.s, SIDE, 3), d: 3, h: clampInt(r.h, STOREYS, 2) }];
+  return [{ i: 0, j: 0, w: clampInt(r.s, SIDE, dflt.w), d: dflt.d, h: clampInt(r.h, STOREYS, dflt.h) }];
 }
 export const packBlocks = (bs: Block[]) => normalize(bs).flatMap((b) => [b.i, b.j, b.w, b.d, b.h]);
 

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Model } from '../objects/build';
-import { ITEMS, type ItemId } from '../objects/catalog';
+import { itemBlocks, ITEMS, type ItemId } from '../objects/catalog';
 import { WHEEL_OFF, WHEEL_REACH } from '../objects/fieldModels';
 import { makeRng, U } from '../render/shared';
 import type { Season } from './seasons';
@@ -9,7 +9,7 @@ import { HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/grown';
 import { houseSiteKey, sideAxes, type Edge, type HouseSite, type SideSite } from '../objects/house/site';
-import { blocksOf, bounds, grid, sideCells } from '../objects/house/blocks';
+import { bounds, grid, partition, sideCells } from '../objects/house/blocks';
 import { houseMassing } from '../objects/house/massing';
 import { STOREY_UP } from '../objects/house/town';
 import { TUNE } from '../tune';
@@ -285,7 +285,9 @@ export class Objects {
    * where that part outranks this one, `wing` marks where this one outranks it).
    */
   houseSitesFor(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'> & { seed?: number }): HouseSite[] {
-    const W = this.world, bs = blocksOf(rec), shape = houseMassing(bs, rec.seed), { parts } = shape;
+    // (a townhouse's lot takes a seeded shape; a kura is its one block)
+    const W = this.world, bs = itemBlocks(rec.item, rec), town = rec.item === 'townhouse';
+    const shape = town ? houseMassing(bs, rec.seed) : { kind: 'legacy' as const, hand: 1 as const, parts: partition(bs) }, { parts } = shape;
     const g = grid(parts.filter((p) => !p.court)), { W: w, D: d } = bounds(bs);
     const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), houseBase = Objects.houseGround(W, fp).base;
     const { along, out: fwd } = sideAxes(rec.rot, 0);
@@ -324,7 +326,7 @@ export class Objects {
       // one floor for the whole house (its roofs meet true); a part whose ground lies a full storey or more below
       // it grows a storey downward instead of standing on a tall base (its roof stays level with the rest)
       const rise = STOREY_UP * TUNE.buildings.houseScale, least = Math.min(...ground.map((g) => houseBase - g));
-      const extra = !p.court && p.h < 3 && least >= rise - 0.05 ? 1 : 0;
+      const extra = town && !p.court && p.h < 3 && least >= rise - 0.05 ? 1 : 0;
       const floorBase = houseBase - extra * rise;
       return {
       fitted: shape.kind === 'notched' && parts.length > 1 || undefined,
@@ -367,10 +369,14 @@ export class Objects {
     });
   }
 
-  /** A left or right side wholly against one townhouse whose frontage runs the same way: the two build to the line between them. */
+  /**
+   * A side wholly against one building of the same kind lined up with it: the two build to the line between them.
+   * Townhouses only along a left or right side (a street, their fronts the same way); kura along a long side (a row
+   * of gables) or at a gable end (end to end, one long block under a running ridge), their ridges the same way.
+   */
   private isParty(r: Pick<Rec, 'item' | 'rot'>, d: Dir, ids: number[]) {
     const n = ids[0] ? this.live.get(ids[0])?.rec : undefined;
-    return d % 2 === 1 && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
+    return (d % 2 === 1 || r.item === 'kura') && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
   }
   get count() { return this.live.size; }
   /** The model standing for a placed object. */
@@ -394,7 +400,7 @@ export class Objects {
   // ---------- grid geometry ----------
   // (`size`: the record's size, for an item whose footprint the player sets: a house's blocks)
   static dims(item: ItemId, rot: number, size?: Size): [number, number] {
-    const def = ITEMS[item], g: [number, number] = def.sized ? (({ W, D }) => [W, D] as [number, number])(bounds(blocksOf(size ?? {}))) : def.grid ?? [1, 1];
+    const def = ITEMS[item], g: [number, number] = def.sized ? (({ W, D }) => [W, D] as [number, number])(bounds(itemBlocks(item, size ?? {}))) : def.grid ?? [1, 1];
     return rot % 2 ? [g[1], g[0]] : [g[0], g[1]];
   }
   /** Centre of a grid item whose footprint is centred on tile (tx, tz). */
@@ -404,7 +410,7 @@ export class Objects {
   }
   /** Tiles covered by a grid item centred at (x, z). */
   static footprint(item: ItemId, x: number, z: number, rot: number, size?: Size) {
-    if (ITEMS[item].sized) return Objects.houseTiles(x, z, rot, size ?? {}).map(([tx, tz]) => [tx, tz] as [number, number]);
+    if (ITEMS[item].sized) return Objects.houseTiles(x, z, rot, size ?? {}, item).map(([tx, tz]) => [tx, tz] as [number, number]);
     const [w, d] = Objects.dims(item, rot), ax = Math.round(x + HALF - w / 2), az = Math.round(z + HALF - d / 2);
     const tiles: [number, number][] = [];
     for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) tiles.push([ax + i, az + j]);
@@ -431,8 +437,8 @@ export class Objects {
    * A house's tiles in the world, each with the local tile (i along its frontage, j toward its front) of its
    * blocks' union it is: the union's middle at (x, z), turned `rot`.
    */
-  static houseTiles(x: number, z: number, rot: number, size: Size) {
-    const bs = blocksOf(size), { W: w, D: d } = bounds(bs), g = grid(bs), { along, out } = sideAxes(rot, 0), tiles: [number, number, number, number][] = [];
+  static houseTiles(x: number, z: number, rot: number, size: Size, item: ItemId = 'townhouse') {
+    const bs = itemBlocks(item, size), { W: w, D: d } = bounds(bs), g = grid(bs), { along, out } = sideAxes(rot, 0), tiles: [number, number, number, number][] = [];
     for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) {
       if (!g.at(i, j)) continue;
       const lx = -w / 2 + i + 0.5, lz = -d / 2 + j + 0.5;

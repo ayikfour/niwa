@@ -4,8 +4,8 @@ import { buildHouseVariant, HOUSE_VARIANTS } from './houseModels';
 import { buildFromPlan, buildHouse } from './house/houseMesh';
 import { buildTownHouse } from './house/townMesh';
 import { buildKura } from './house/kuraMesh';
-import { KURA_TILES } from './house/kura';
-import { blocksOf, SIDE, STOREYS } from './house/blocks';
+import { KURA_DEFAULTS, KURA_LENGTH, KURA_STOREYS } from './house/kura';
+import { blocksOf, SIDE, STOREYS, type BlockDefaults } from './house/blocks';
 import { isHouseSites, type HouseSite } from './house/site';
 import { HOME_SIZES, MODEL, planModel } from './house/plan';
 import * as V from './buildingModels';
@@ -30,8 +30,12 @@ export interface ItemDef {
   category: Category;
   /** Grid items snap to tiles: footprint [w, d] in tiles before rotation. Others are free scatter. */
   grid?: [number, number];
-  /** A house: its footprint is its blocks (house/blocks.ts); handles set a block's storeys, frontage and depth in whole steps. */
-  sized?: { storeys: readonly [number, number]; side: readonly [number, number] };
+  /**
+   * A house (or a kura): its footprint is its blocks (house/blocks.ts); handles set a block's storeys, frontage and
+   * depth in whole steps, each within its range (a range of one value: not set by hand). `dflt`: its size before
+   * it has blocks (absent: the townhouse's).
+   */
+  sized?: { storeys: readonly [number, number]; frontage: readonly [number, number]; depth: readonly [number, number]; dflt?: BlockDefaults };
   /** Scatter items: personal space (world units) used for spacing and picking. */
   radius: number;
   /** Trees: how far the crown reaches (world units); buildings must stay at least this far from the trunk. */
@@ -161,14 +165,20 @@ export const ITEMS: Record<ItemId, ItemDef> = {
    */
   townhouse: {
     label: 'House', category: 'House', grid: [3, 3], radius: 1.5, density: 0, rotates: true, varies: true,
-    sized: { storeys: STOREYS, side: SIDE },
+    sized: { storeys: STOREYS, frontage: SIDE, depth: SIDE },
     adapts: true,
     build: (rng, site, shape) => buildTownHouse(shape?.seed, rng, blocksOf(shape ?? {}), isHouseSites(site) ? site : undefined),
   },
-  /** The kura storehouse (house/kura.ts): a new design each placement, its gable end and door to the front. */
+  /**
+   * The kura storehouse (house/kura.ts): a new design each placement, two tiles across its gable front; its length
+   * (2–4 tiles) and height (low or tall: storeys 1–2) set by handles. Reads its place like a house: its door to a
+   * path, a party wall against the next kura in a row, steps down to water, a stone base across a level step.
+   */
   kura: {
-    label: 'Kura storehouse', category: 'Buildings', grid: KURA_TILES, radius: 1.4, density: 0, rotates: true, varies: true,
-    build: (rng) => buildKura(rng),
+    label: 'Kura storehouse', category: 'Buildings', grid: [KURA_DEFAULTS.w, KURA_DEFAULTS.d], radius: 1.4, density: 0, rotates: true, varies: true,
+    sized: { storeys: KURA_STOREYS, frontage: [KURA_DEFAULTS.w, KURA_DEFAULTS.w], depth: KURA_LENGTH, dflt: KURA_DEFAULTS },
+    adapts: true,
+    build: (rng, site, shape) => buildKura(rng, blocksOf(shape ?? {}, KURA_DEFAULTS)[0], isHouseSites(site) ? site[0] : undefined),
   },
   /** The farmhouse model tried before the townhouse (house/plan.ts MODEL): loadable, out of the menu. */
   minka: {
@@ -176,5 +186,7 @@ export const ITEMS: Record<ItemId, ItemDef> = {
     build: (rng) => buildFromPlan(planModel(rng), rng),
   },
 };
+/** A sized item's blocks (its record's, or its default size's). */
+export const itemBlocks = (item: ItemId, r: { h?: number; s?: number; b?: number[] }) => blocksOf(r, ITEMS[item].sized?.dflt);
 /** Legacy IDs remain loadable without appearing beside the new model choices. */
 export const ITEM_IDS = (Object.keys(ITEMS) as ItemId[]).filter(id => id !== 'shrine' && id !== 'cottage');
