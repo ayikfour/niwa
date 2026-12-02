@@ -62,10 +62,10 @@ export const DEFAULT_PERIODS: TimeProfiles = {
   night: {
     // a dark night with a near-neutral tint: it reads green where the grass is green, while earth stays brown,
     // stone grey and water blue (a green tint turned every material mossy; a blue one, everything blue)
-    lightIntensity: 1.05, lightColor: '#ffffff', moonAzimuth: 120, moonElevation: 56,
-    ambient: 0.32, skyColor: '#ffffff', groundColor: '#8a8f7a',
-    shadowColor: '#687886', highlightColor: '#dfe3e8', highlightBoost: 1.1, shafts: 0,
-    background: '#0b0d0e', hazeColor: '#4f5659', sceneTint: '#7a7f87', tintBrightness: 0.95,
+    lightIntensity: 1.25, lightColor: '#ffffff', moonAzimuth: 120, moonElevation: 51,
+    ambient: 0.41, skyColor: '#e6f2e8', groundColor: '#8a8f7a',
+    shadowColor: '#687886', highlightColor: '#dfe3e8', highlightBoost: 1.17, shafts: 0,
+    background: '#0b0d0e', hazeColor: '#4f5659', sceneTint: '#7c7e87', tintBrightness: 1.32,
   },
 };
 
@@ -75,7 +75,7 @@ export const DEFAULT_LOOK: Look = {
   sunAzimuth: 120, sunElevation: 55, sunIntensity: 1.25, sunColor: '#ffffff',
   ambient: 0.42, skyColor: '#ffffff', groundColor: '#8a8f7a', groundBounce: 1,
   shadows: true, shadowSoftness: 22, shadowStrength: 1, contactShadow: 1,
-  lanternWarmth: 0, lanternBrightness: 1, windowWarmth: 0, windowBrightness: 1, lampFalloff: 1.2, lampHue: 0.65, lampFacing: 0.85, halo: 1.4, haloSize: 1.2,
+  lanternWarmth: -0.21, lanternBrightness: 0.89, windowWarmth: -0.11, windowBrightness: 0.71, lampFalloff: 3.3, lampHue: 0.43, lampFacing: 0.46, halo: 1.21, haloSize: 1.95,
   timeOfDay: structuredClone(DEFAULT_PERIODS),
   shadowBand: 0.72, halfBand: 1.10, highlightBand: 1.60, halfMix: 0.55,
   shadowColor: '#8ea3c6', highlightColor: '#fff3cc', highlightBoost: 1.18, dither: 0.22,
@@ -84,7 +84,7 @@ export const DEFAULT_LOOK: Look = {
   shafts: 0.15, shaftAngle: 62, shaftWidth: 26, shaftSpeed: 0.25,
   clouds: 0.3, cloudScale: 0.12, cloudSpeed: 0.09,
   hazeColor: '#aab9c6', hazeDensity: 0, hazeHeight: 2, hazeDistance: 12,
-  exposure: 0.94, saturation: 0.9, contrast: 1.04, temperature: 0, tint: 0, vibrance: 0,
+  exposure: 0.87, saturation: 0.89, contrast: 1.13, temperature: 0, tint: 0, vibrance: -0.04,
   shadowsAdjustment: 0, midtonesAdjustment: 0, highlightsAdjustment: 0, blackPoint: 0, whitePoint: 1,
   gain: '#fffbea', lift: '#06090a', posterize: 0, background: '#15191a',
   waterDeep: '#2f6f7a', waterMid: '#3f8f93', waterShallow: '#74b6aa', foamColor: '#e3efe9',

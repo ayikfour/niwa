@@ -26,8 +26,8 @@ test('every look value has one panel control and survives a complete round trip'
   const a = readTuning({}), b = readTuning({});
   a.paletteColors[0] = '#ff0000'; a.timeOfDay.night.lightIntensity = 0;
   assert.equal(b.paletteColors[0], PALETTE[0]);
-  assert.equal(DEFAULT_LOOK.timeOfDay.night.lightIntensity, 1.24);
-  assert.equal(DEFAULT_LOOK.timeOfDay.night.moonElevation, 56);
+  assert.equal(DEFAULT_LOOK.timeOfDay.night.lightIntensity, 1.25);
+  assert.equal(DEFAULT_LOOK.timeOfDay.night.moonElevation, 51);
 });
 
 test('targeted resets leave other sections, camera and drawing values alone', () => {
@@ -73,10 +73,10 @@ test('legacy moon defaults migrate once, preserving custom looks and every saved
     ],
   };
   const migrated = migrateLookState(structuredClone(state), true) as typeof state;
-  assert.equal(migrated.values['timeOfDay.night.moonIntensity'], 1.24);
+  assert.equal(migrated.values['timeOfDay.night.moonIntensity'], 1.25);
   assert.equal(migrated.values['atmosphere.shafts'], 0.44);
   assert.equal(migrated.baseValues['timeOfDay.night.sceneTint'], '#334455');
-  assert.equal(migrated.presets[0].values['timeOfDay.night.moonIntensity'], 1.24);
+  assert.equal(migrated.presets[0].values['timeOfDay.night.moonIntensity'], 1.25);
   assert.equal(migrated.presets[1].values['timeOfDay.night.moonIntensity'], 0.45);
   assert.deepEqual(migrateLookState(structuredClone(migrated), true), migrated);
   assert.equal((migrateLookState(structuredClone(state)) as typeof state).values['timeOfDay.night.moonIntensity'], 0.9, 'a later deliberate 0.9 is not repeatedly migrated');
@@ -131,7 +131,7 @@ test('daytime uses the day controls and each exact phase uses its own lighting p
     if (p === 'night') close(out.moon.intensity, 0);
     assert.equal(out.look.hazeColor, profile.hazeColor);
   }
-  assert.equal(DEFAULT_PERIODS.night.lightIntensity, 1.24);
+  assert.equal(DEFAULT_PERIODS.night.lightIntensity, 1.25);
 });
 
 const direction = (azimuth: number, elevation: number) => {
@@ -226,7 +226,7 @@ test('lighting, grading, haze and dither controls reach the actual rendering uni
   look.shadowsAdjustment = 0.7; look.highlightsAdjustment = -0.5;
   look.toneMid = '#cc8899'; look.toneMidStrength = 0.2; look.toneBalance = 0.5;
   look.hazeDensity = 0.4; look.hazeHeight = 5; look.hazeDistance = 30;
-  look.lanternBrightness = 0; look.windowBrightness = 2;
+  look.lanternBrightness = 0; look.windowBrightness = 2; look.windowWarmth = 0;
   applyLook(look, sun, hemi, post.mat, new THREE.Vector3());
   const u = post.mat.uniforms;
   assert.equal(sun.color.getHexString(), 'ff8844'); assert.equal(hemi.color.getHexString(), '88bbff');
@@ -257,8 +257,8 @@ test('resolved moonlight reaches a separate light and inactive sources do not re
   const s = skyAt(base, 0, sky());
   applyLook(s.look, sun, hemi, post.mat, new THREE.Vector3(), { light: moon, state: s.moon });
   close(sun.intensity, 0); assert.equal(sun.castShadow, false);
-  close(moon.intensity, 1.24 * Math.PI); assert.equal(moon.castShadow, true);
-  close(s.moon.elevation, 56); close(U.uFormStrength.value, 1);
+  close(moon.intensity, 1.25 * Math.PI); assert.equal(moon.castShadow, true);
+  close(s.moon.elevation, 51); close(U.uFormStrength.value, 1);
   close(moon.position.clone().normalize().dot(direction(s.moon.azimuth, s.moon.elevation)), 1);
   skyAt(base, 12, s);
   applyLook(s.look, sun, hemi, post.mat, new THREE.Vector3(), { light: moon, state: s.moon });
