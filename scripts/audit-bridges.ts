@@ -768,11 +768,20 @@ for(const dx of [-1,1])for(const dz of [-1,1]) {
   assert(writeSave(W,[],meta),'save write failed');
   const save=readSave(); assert(save && World.same(W.snapshot(),save.land),'stone save round trip failed');
   const current=JSON.parse(raw);
-  for(const version of [1,2]) { const old=structuredClone(current); old.v=version; delete old.land.bridgeKind; raw=JSON.stringify(old);
+  // (versions 1 and 2 were from before stone bridges, rice bunds and canals: they hold none of them)
+  const older=(version:number)=>{ const old=structuredClone(current); old.v=version; for(const key of ['bridgeKind','bund','canal']) delete old.land[key]; return old; };
+  for(const version of [1,2]) { raw=JSON.stringify(older(version));
     const loaded=readSave(); assert(loaded && loaded.land.bridgeKind.every(k=>k===0),'old save fails to default to wood'); }
-  const small=structuredClone(current); small.v=2; delete small.land.bridgeKind;
-  for(const key of ['h','land','surf','hint','bridge','fence']) small.land[key]=btoa(String.fromCharCode(...new Uint8Array(32*32).fill(key==='land'?1:key==='hint'?255:0)));
-  delete small.land.hill; raw=JSON.stringify(small); assert(readSave()?.land.bridge.length===N*N,'small save migration failed');
+  // a 32-tile island: set in the middle of this one, its own tiles kept, a flat meadow round it
+  const small=older(2), SZ=32, o=(N-SZ)/2, levels=new Uint8Array(SZ*SZ); levels[0]=2; levels[SZ*SZ-1]=3;
+  for(const key of ['h','land','surf','hint','bridge','fence']) small.land[key]=btoa(String.fromCharCode(...(key==='h' ? levels : new Uint8Array(SZ*SZ).fill(key==='land'?1:key==='hint'?255:0))));
+  delete small.land.hill; small.objects=[['rock',1.5,-2.5,0,7]]; raw=JSON.stringify(small);
+  const moved=readSave(); assert(moved,'small save migration failed');
+  const L=moved!.land;
+  for(const key of ['h','land','surf','hint','bridge','bridgeKind','fence','bund','canal'] as const) assert(L[key]?.length===N*N,`small save's ${key} has the wrong size`);
+  assert(L.h[o*N+o]===2 && L.h[(o+SZ-1)*N+o+SZ-1]===3 && L.h.reduce((n,v)=>n+(v?1:0),0)===2,'small island not set in the middle');
+  assert(L.land.every(v=>v===1) && L.hint.every(v=>v===-1) && L.bund!.every(v=>!v) && L.canal!.every(v=>!v),'small island\'s rim is not plain meadow');
+  assert(moved!.objects.length===1 && moved!.objects[0].x===1.5 && moved!.objects[0].z===-2.5,'small save moved its objects');
 }
 console.log(`${layouts} stone layouts · ${meshes} slab meshes · ${archMeshes} arch meshes · ${landings} landing samples · ${detailChecks} parapet and coping blocks · both axes and directions`);
 console.log(`${roadLayouts} wide-road arch/pillar transitions · both materials, axes, joined decks, previews, ground erasure and undo/redo.`);

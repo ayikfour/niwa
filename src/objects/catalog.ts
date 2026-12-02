@@ -4,6 +4,8 @@ import { buildHouseVariant, HOUSE_VARIANTS } from './houseModels';
 import { buildFromPlan, buildHouse } from './house/houseMesh';
 import { buildTownHouse } from './house/townMesh';
 import { buildKura } from './house/kuraMesh';
+import { buildMill } from './house/millMesh';
+import { MILL_DEFAULTS, MILL_DEPTH, MILL_FRONT } from './house/mill';
 import { KURA_DEFAULTS, KURA_LENGTH, KURA_STOREYS } from './house/kura';
 import { blocksOf, SIDE, STOREYS, type BlockDefaults } from './house/blocks';
 import { isHouseSites, type HouseSite } from './house/site';
@@ -22,7 +24,7 @@ export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
 export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 export { HOME_SIZES };
 export type HomeId = `home${typeof HOME_SIZES[number][0]}x${typeof HOME_SIZES[number][1]}`;
-export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'townhouse' | 'kura' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'mill' | 'townhouse' | 'kura' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
 export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
@@ -48,8 +50,8 @@ export interface ItemDef {
   habitat?: 'water' | 'shore';
   /** R turns it in 90° steps. Foliage never turns (its leaf cards always face the camera). */
   rotates?: boolean;
-  /** A dry footprint needs water ahead: the landing's full front edge, or (wheel) a waterwheel's reach of water off the bank, its surface near the bank's height. */
-  shore?: 'landing' | 'wheel';
+  /** A dry footprint needs water ahead: the landing's full front edge, or (wheel) a waterwheel's reach of water off the bank, its surface near the bank's height; (mill) the same along any side of it. */
+  shore?: 'landing' | 'wheel' | 'mill';
   /** Every placement is a new design (procedural): V rolls another before placing. */
   varies?: boolean;
   /** Grows to suit where it stands (its neighbours, slope, water and the rim): built with a Site, regrown when that changes. */
@@ -179,6 +181,17 @@ export const ITEMS: Record<ItemId, ItemDef> = {
     sized: { storeys: KURA_STOREYS, frontage: [KURA_DEFAULTS.w, KURA_DEFAULTS.w], depth: KURA_LENGTH, dflt: KURA_DEFAULTS },
     adapts: true,
     build: (rng, site, shape) => buildKura(rng, blocksOf(shape ?? {}, KURA_DEFAULTS)[0], isHouseSites(site) ? site[0] : undefined),
+  },
+  /**
+   * The watermill (house/mill.ts): a new design each placement, 2–6 tiles across and 2–3 deep, one storey. It needs
+   * water along one side (a wheel's width of it, see Objects.wheelSpots), and puts its wheel there: more wheels along
+   * a longer run, a flume from a fall just upstream; the rest it reads like a house.
+   */
+  mill: {
+    label: 'Watermill', category: 'Buildings', grid: [MILL_DEFAULTS.w, MILL_DEFAULTS.d], radius: 1.5, density: 0, rotates: true, varies: true,
+    sized: { storeys: [1, 1], frontage: MILL_FRONT, depth: MILL_DEPTH, dflt: MILL_DEFAULTS }, shore: 'mill',
+    adapts: true,
+    build: (rng, site, shape) => buildMill(rng, blocksOf(shape ?? {}, MILL_DEFAULTS)[0], isHouseSites(site) ? site[0] : undefined),
   },
   /** The farmhouse model tried before the townhouse (house/plan.ts MODEL): loadable, out of the menu. */
   minka: {

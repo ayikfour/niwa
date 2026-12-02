@@ -35,14 +35,14 @@ const FUTON = ['#7a3a3a', '#2e3d5c', '#d8cfb8', '#3f5e4a', '#b07a3a'].map((c) =>
 const KOI = { black: colMat('#2a2a2e'), red: colMat('#c0453a'), blue: colMat('#3b5d9a'), eye: colMat('#f3efe6') };
 const STREAMER = ['#2e5aa0', '#d9d2c0', '#c0453a', '#e0b13c', '#3f7a4a'].map((c) => colMat(c));
 
-const cyl = (g: THREE.Object3D, r0: number, r1: number, len: number, x: number, y: number, z: number, mat: THREE.Material, axis: 'x' | 'y' | 'z' = 'y') => {
+export const cyl = (g: THREE.Object3D, r0: number, r1: number, len: number, x: number, y: number, z: number, mat: THREE.Material, axis: 'x' | 'y' | 'z' = 'y') => {
   const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, len, 10), mat);
   if (axis === 'x') m.rotation.z = -Math.PI / 2; else if (axis === 'z') m.rotation.x = Math.PI / 2;
   m.position.set(x, y, z); g.add(m); return m;
 };
 
 /** Things set along an apron one after another from its door end, each `w` wide (along the wall), while there's room. */
-function layout(a: Apron) {
+export function layout(a: Apron) {
   let at = a.toward > 0 ? a.x1 : a.x0;
   return (w: number) => {
     const room = a.toward > 0 ? at - a.x0 : a.x1 - at;
@@ -54,15 +54,15 @@ function layout(a: Apron) {
 }
 
 /** How deep (out from the wall) an apron is. */
-const depth = (a: Apron) => a.z1 - a.z0;
+export const depth = (a: Apron) => a.z1 - a.z0;
 /** A rick's depth: two bales side by side under one, or (`thin`) one deep, two courses high. */
-const rickDeep = (thin: boolean) => (thin ? 2 : 4) * BALE_R + 0.14;
+export const rickDeep = (thin: boolean) => (thin ? 2 : 4) * BALE_R + 0.14;
 
 /**
  * A rick of bales lying along the wall, `c` long: two side by side under one in the groove between them (three to
  * each bale's length), or on ground shared with a neighbour (`thin`) one deep, two courses high (two). Its size.
  */
-function rick(g: THREE.Object3D, x: number, z: number, y0: number, c: number, thin: boolean) {
+export function rick(g: THREE.Object3D, x: number, z: number, y0: number, c: number, thin: boolean) {
   const pitch = BALE_LEN * 1.04, r = BALE_R;
   box(g, c * pitch + 0.12, 0.02, rickDeep(thin) - 0.02, x, y0 + 0.01, z, MAT);
   const bale = (bx: number, by: number, bz: number) => {
@@ -80,7 +80,7 @@ function rick(g: THREE.Object3D, x: number, z: number, y0: number, c: number, th
 }
 
 /** A straw stack (niō): a fat drum of straw under a conical cap, a topknot. */
-function nio(g: THREE.Object3D, x: number, z: number, y0: number) {
+export function nio(g: THREE.Object3D, x: number, z: number, y0: number) {
   cyl(g, 0.42, 0.44, 0.95, x, y0 + 0.475, z, STRAW);
   cyl(g, 0.45, 0.45, 0.06, x, y0 + 0.2, z, STRAW_D);
   cyl(g, 0.5, 0.05, 0.75, x, y0 + 0.95 + 0.37, z, STRAW_D);
@@ -88,7 +88,7 @@ function nio(g: THREE.Object3D, x: number, z: number, y0: number) {
 }
 
 /** A two-wheeled cart (daihachi) loaded with bales, its shafts toward the wall. */
-function cart(g: THREE.Object3D, x: number, z: number, y0: number) {
+export function cart(g: THREE.Object3D, x: number, z: number, y0: number) {
   box(g, 1.4, 0.06, 0.8, x, y0 + 0.48, z, WOOD);
   for (const e of [-1, 1]) {
     cyl(g, 0.42, 0.42, 0.06, x, y0 + 0.42, z + e * 0.45, WOOD_D, 'z');
@@ -135,7 +135,7 @@ function futonRack(g: THREE.Object3D, x: number, z: number, y0: number, w: numbe
 }
 
 /** A vat of seed rice soaking, and the straw seed bags lined up on a mat beside it. */
-function seedVat(g: THREE.Object3D, x: number, z: number, y0: number) {
+export function seedVat(g: THREE.Object3D, x: number, z: number, y0: number) {
   cyl(g, 0.42, 0.46, 0.55, x - 0.55, y0 + 0.275, z, WOOD);
   for (const y of [0.15, 0.42]) cyl(g, 0.47, 0.47, 0.04, x - 0.55, y0 + y, z, WOOD_D);
   cyl(g, 0.38, 0.38, 0.02, x - 0.55, y0 + 0.53, z, WATER);
@@ -145,7 +145,7 @@ function seedVat(g: THREE.Object3D, x: number, z: number, y0: number) {
 }
 
 /** Kadomatsu: three bamboo stems cut on the slant in a straw-bound base, sprigs of pine round them. */
-function kadomatsu(g: THREE.Object3D, x: number, z: number, y0: number) {
+export function kadomatsu(g: THREE.Object3D, x: number, z: number, y0: number) {
   cyl(g, 0.26, 0.3, 0.42, x, y0 + 0.21, z, STRAW);
   for (const y of [0.1, 0.32]) cyl(g, 0.31, 0.31, 0.04, x, y0 + y, z, ROPE);
   for (const [bx, bz, h] of [[0, -0.07, 1.15], [-0.09, 0.07, 0.95], [0.09, 0.07, 0.8]]) {
@@ -156,7 +156,7 @@ function kadomatsu(g: THREE.Object3D, x: number, z: number, y0: number) {
 }
 
 /** Firewood stacked in the yard, the log ends out, a board laid over it. */
-function woodpile(g: THREE.Object3D, x: number, z: number, y0: number, w: number) {
+export function woodpile(g: THREE.Object3D, x: number, z: number, y0: number, w: number) {
   box(g, w, 0.95, 0.55, x, y0 + 0.475, z, LOGS);
   const cols = Math.floor(w / 0.17);
   for (let j = 0; j < 5; j++) for (let i = 0; i < cols; i++) cyl(g, 0.07, 0.07, 0.03, x - w / 2 + (i + 0.5) * w / cols, y0 + 0.1 + j * 0.18, z + 0.28, LOG_END, 'z');
@@ -167,7 +167,7 @@ function woodpile(g: THREE.Object3D, x: number, z: number, y0: number, w: number
  * Yukigakoi: straw screens round the foot of a wall against the snow, bamboo battens over them and two ropes along,
  * between x0 and x1 (a side's frame), up to `top`, clear of the door and the water steps.
  */
-function snowScreen(g: THREE.Object3D, x0: number, x1: number, y0: number, top: number) {
+export function snowScreen(g: THREE.Object3D, x0: number, x1: number, y0: number, top: number) {
   if (x1 - x0 < 0.3) return;
   box(g, x1 - x0, top - y0, 0.05, (x0 + x1) / 2, (top + y0) / 2, 0.24, STRAW);
   const n = Math.max(2, Math.round((x1 - x0) / 0.45));
