@@ -5,7 +5,7 @@ import { gustAt, WIND_DIR } from './weather';
 import { HALF, N, Surface, type World } from './world';
 
 /** How many leaves, petals, puffs of snow and dust can be in the air (or lying) at once. */
-const MAX = 2400;
+const MAX = 1200;
 /** Only trees this far from the view's centre shed (what falls further off is out of sight). */
 const NEAR = 18;
 
@@ -28,24 +28,26 @@ const DIRT_DUST = pal('#c2ae8a', '#b19b77'), GRAVEL_DUST = pal('#d6d0c0', '#c8c1
 /** What a kind of tree lets go of in a season: how much (at full gale, per second), what, and its colours. */
 type Shed = [rate: number, kind: Kind, colors: THREE.Color[]] | null;
 const SHED: Record<string, Record<SeasonName, Shed>> = {
-  oak: { spring: [16, Kind.Petal, SAKURA], summer: [1.2, Kind.Leaf, GREEN], autumn: [9, Kind.Leaf, SAKURA_AUTUMN], winter: null },
-  plum: { spring: [8, Kind.Petal, PLUM], summer: [0.8, Kind.Leaf, GREEN], autumn: null, winter: [3, Kind.Petal, PLUM] },
-  maple: { spring: [0.8, Kind.Leaf, GREEN], summer: [1, Kind.Leaf, GREEN], autumn: [12, Kind.Leaf, MAPLE], winter: null },
-  ginkgo: { spring: [0.6, Kind.Leaf, GREEN], summer: [0.8, Kind.Leaf, GREEN], autumn: [12, Kind.Leaf, GINKGO], winter: null },
-  pine: { spring: [0.6, Kind.Needle, NEEDLES], summer: [0.6, Kind.Needle, NEEDLES], autumn: [0.9, Kind.Needle, NEEDLES], winter: [0.4, Kind.Needle, NEEDLES] },
-  cedar: { spring: [0.6, Kind.Needle, NEEDLES], summer: [0.6, Kind.Needle, NEEDLES], autumn: [0.9, Kind.Needle, NEEDLES], winter: [0.4, Kind.Needle, NEEDLES] },
-  bamboo: { spring: [2.5, Kind.Leaf, BAMBOO], summer: [1.5, Kind.Leaf, BAMBOO], autumn: [1.5, Kind.Leaf, BAMBOO], winter: [1, Kind.Leaf, BAMBOO] },
-  bush: { spring: [1.5, Kind.Petal, AZALEA], summer: [0.3, Kind.Leaf, GREEN], autumn: [0.6, Kind.Leaf, SAKURA_AUTUMN], winter: null },
-  camellia: { spring: [0.8, Kind.Petal, CAMELLIA], summer: [0.2, Kind.Leaf, GREEN], autumn: [0.2, Kind.Leaf, GREEN], winter: [0.8, Kind.Petal, CAMELLIA] },
+  oak: { spring: [4, Kind.Petal, SAKURA], summer: [0.4, Kind.Leaf, GREEN], autumn: [3, Kind.Leaf, SAKURA_AUTUMN], winter: null },
+  plum: { spring: [2.5, Kind.Petal, PLUM], summer: [0.3, Kind.Leaf, GREEN], autumn: null, winter: [1, Kind.Petal, PLUM] },
+  maple: { spring: [0.3, Kind.Leaf, GREEN], summer: [0.3, Kind.Leaf, GREEN], autumn: [3.5, Kind.Leaf, MAPLE], winter: null },
+  ginkgo: { spring: [0.2, Kind.Leaf, GREEN], summer: [0.3, Kind.Leaf, GREEN], autumn: [3.5, Kind.Leaf, GINKGO], winter: null },
+  pine: { spring: [0.2, Kind.Needle, NEEDLES], summer: [0.2, Kind.Needle, NEEDLES], autumn: [0.3, Kind.Needle, NEEDLES], winter: [0.15, Kind.Needle, NEEDLES] },
+  cedar: { spring: [0.2, Kind.Needle, NEEDLES], summer: [0.2, Kind.Needle, NEEDLES], autumn: [0.3, Kind.Needle, NEEDLES], winter: [0.15, Kind.Needle, NEEDLES] },
+  bamboo: { spring: [0.8, Kind.Leaf, BAMBOO], summer: [0.5, Kind.Leaf, BAMBOO], autumn: [0.5, Kind.Leaf, BAMBOO], winter: [0.3, Kind.Leaf, BAMBOO] },
+  bush: { spring: [0.5, Kind.Petal, AZALEA], summer: [0.1, Kind.Leaf, GREEN], autumn: [0.2, Kind.Leaf, SAKURA_AUTUMN], winter: null },
+  camellia: { spring: [0.3, Kind.Petal, CAMELLIA], summer: [0.1, Kind.Leaf, GREEN], autumn: [0.1, Kind.Leaf, GREEN], winter: [0.3, Kind.Petal, CAMELLIA] },
 };
 /** Every palette, so a patch of litter can remember which one its leaves came from. */
 const PALETTES = [GREEN, SAKURA, PLUM, SAKURA_AUTUMN, MAPLE, GINKGO, NEEDLES, BAMBOO, AZALEA, CAMELLIA];
 
 /**
  * Leaf litter: what has come to rest, kept in cells of a quarter tile (LK per tile) rather than as particles, up
- * to LITTER_FULL leaves a cell and LITTER_MAX drawn in all. It thins out by half in about LITTER_HALF in-game hours.
+ * to LITTER_OPEN leaves a cell out in the open and LITTER_FULL where it fetches up against something (so it lies
+ * sparse on the lawn and drifts along walls and fences), LITTER_MAX drawn in all. Only LITTER_KEEP of what comes
+ * to rest stays (the rest is trodden in), and it thins out by half in about LITTER_HALF in-game hours.
  */
-const LK = 4, LN = N * LK, LITTER_FULL = 10, LITTER_MAX = 12000, LITTER_HALF = 36;
+const LK = 4, LN = N * LK, LITTER_OPEN = 1, LITTER_FULL = 4, LITTER_MAX = 4000, LITTER_KEEP = 0.4, LITTER_HALF = 16;
 
 /** Something leaves blow up against: a round thing (`r`) or a building's footprint (`w` × `d`), at x, z. */
 export type Blocker = { x: number; z: number; r: number } | { x: number; z: number; w: number; d: number };
@@ -99,6 +101,8 @@ interface Leaf {
   life: number; max: number; kind: Kind; ph: number; turn: number; spin: number;
   /** 0 in the air, 1 lying on the ground, 2 floating. */
   at: 0 | 1 | 2;
+  /** It blew up against something (a wall, rock, trunk, fence or rise) and stopped there. */
+  stopped: boolean;
   col: THREE.Color;
 }
 
@@ -106,7 +110,7 @@ interface Leaf {
  * Leaves, petals and snow the wind tears from the trees: a gust rolling through a crown pulls a flurry off it,
  * which tumbles away downwind, lifting in the gusts, and settles on the ground (skittering on when the next gust
  * comes) or on the water (drifting), then fades. On a still day a few still come down. What falls is the tree's
- * and the season's: a storm of petals off the sakura in spring, maple reds and ginkgo gold in autumn, snow blown
+ * and the season's: a drift of petals off the sakura in spring, maple reds and ginkgo gold in autumn, snow blown
  * off the boughs in winter. Gusts also raise dust off dry paths.
  */
 export class WindLeaves {
@@ -123,6 +127,8 @@ export class WindLeaves {
   private lpal = new Uint8Array(LN * LN);
   private lkind = new Uint8Array(LN * LN);
   private block = new Uint8Array(LN * LN);
+  /** Cells beside something leaves blow up against: there the litter can pile deeper. */
+  private shelter = new Uint8Array(LN * LN);
   private litterPts: THREE.Points;
   /** The litter needs redrawing (and when it last was), and the cells that hold some. */
   private litterDirty = false; private litterDrawn = -1; private filled: number[] = [];
@@ -146,7 +152,7 @@ export class WindLeaves {
     this.litterPts = new THREE.Points(lg, leafMat);
     this.litterPts.frustumCulled = false; this.litterPts.visible = false;
     this.group.add(this.litterPts);
-    for (let i = 0; i < MAX; i++) this.pool.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 0, kind: Kind.Leaf, ph: 0, turn: 0, spin: 0, at: 0, col: GREEN[0] });
+    for (let i = 0; i < MAX; i++) this.pool.push({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, max: 0, kind: Kind.Leaf, ph: 0, turn: 0, spin: 0, at: 0, stopped: false, col: GREEN[0] });
   }
 
   /** The trees that shed, and what the leaves blow up against: buildings, rocks, trunks, fences (after an edit). */
@@ -171,6 +177,15 @@ export class WindLeaves {
       if (W.hasFence(x + 1, z)) mark(cx, cz - 0.05, cx + 1, cz + 0.05, () => true);
       if (W.hasFence(x, z + 1)) mark(cx - 0.05, cz, cx + 0.05, cz + 1, () => true);
     }
+    const S = this.shelter;
+    S.fill(0);
+    for (let iz = 0; iz < LN; iz++) for (let ix = 0; ix < LN; ix++) {
+      if (B[iz * LN + ix]) continue;
+      for (let dz = -1; dz <= 1 && !S[iz * LN + ix]; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const jx = ix + dx, jz = iz + dz;
+        if (jx >= 0 && jz >= 0 && jx < LN && jz < LN && B[jz * LN + jx]) { S[iz * LN + ix] = 1; break; }
+      }
+    }
     // what's left lying inside something new is gone
     for (let i = 0; i < B.length; i++) if (B[i] && this.litter[i]) { this.litter[i] = 0; this.litterDirty = true; }
   }
@@ -182,10 +197,15 @@ export class WindLeaves {
   }
   private blocked(x: number, z: number) { const c = this.cellAt(x, z); return c < 0 || this.block[c] === 1; }
 
-  /** A leaf that has come to rest joins the litter. */
-  private settle(l: Leaf) {
+  /**
+   * A leaf that has come to rest may join the litter: always where it fetched up against something (`stopped`),
+   * otherwise only some, and only a little in the open.
+   */
+  private settle(l: Leaf, stopped: boolean) {
     const c = this.cellAt(l.x, l.z);
-    if (c < 0 || this.block[c] || this.litter[c] >= LITTER_FULL) return;
+    if (c < 0 || this.block[c]) return;
+    if (!stopped && Math.random() > LITTER_KEEP) return;
+    if (this.litter[c] >= (this.shelter[c] || stopped ? LITTER_FULL : LITTER_OPEN)) return;
     const n = ++this.litter[c];
     // (a cell keeps one palette: each newcomer has its fair chance of being the one it shows)
     if (Math.random() * n < 1) { this.lpal[c] = Math.max(0, PALETTES.findIndex((p) => p.includes(l.col))); this.lkind[c] = l.kind; }
@@ -228,7 +248,7 @@ export class WindLeaves {
       l.x = x + (Math.random() - 0.5) / LK; l.z = z + (Math.random() - 0.5) / LK; l.y = this.world.groundAt(l.x, l.z) + 0.012;
       l.vx = l.vy = l.vz = 0; l.kind = this.lkind[c] as Kind; l.col = pal[Math.floor(Math.random() * pal.length)];
       l.life = 0.3; l.max = 6 + Math.random() * 4; l.ph = Math.random(); l.turn = 0; l.spin = (2 + Math.random() * 4) * (Math.random() < 0.5 ? -1 : 1);
-      l.at = 1;
+      l.at = 1; l.stopped = false;
     }
   }
 
@@ -295,7 +315,7 @@ export class WindLeaves {
         l.kind = shed[1]; l.col = shed[2][Math.floor(Math.random() * shed[2].length)];
         l.life = 0; l.max = l.kind === Kind.Snow ? 1.2 + Math.random() * 1.6 : 9 + Math.random() * 7;
         l.ph = Math.random(); l.turn = Math.random() * 6.28; l.spin = (2 + Math.random() * 5) * (Math.random() < 0.5 ? -1 : 1);
-        l.at = 0;
+        l.at = 0; l.stopped = false;
       }
     }
   }
@@ -323,7 +343,7 @@ export class WindLeaves {
       l.x = x + Math.random() - 0.5; l.z = z + Math.random() - 0.5; l.y = this.world.groundAt(l.x, l.z) + 0.04;
       l.vx = WIND_DIR[0] * 0.8; l.vy = 0.1; l.vz = WIND_DIR[1] * 0.8;
       l.kind = Kind.Dust; l.col = colors[Math.floor(Math.random() * colors.length)];
-      l.life = 0; l.max = 0.9 + Math.random() * 0.9; l.ph = Math.random(); l.turn = 0; l.spin = 0; l.at = 0;
+      l.life = 0; l.max = 0.9 + Math.random() * 0.9; l.ph = Math.random(); l.turn = 0; l.spin = 0; l.at = 0; l.stopped = false;
     }
   }
 
@@ -333,7 +353,7 @@ export class WindLeaves {
       const l = this.pool[i];
       l.life += dt * (l.at && crowded ? 2.5 : 1); // when the air is full, what lies on the ground goes sooner
       if (l.life >= l.max || l.y < -8) {
-        if (l.at === 1 && l.kind <= Kind.Needle) this.settle(l); // (what lay still long enough joins the litter)
+        if (l.at === 1 && l.kind <= Kind.Needle) this.settle(l, l.stopped); // (what lay still long enough may join the litter)
         this.pool[i] = this.pool[--this.live]; this.pool[this.live] = l; i--; continue;
       }
       const g = gustAt(l.x, l.z, run), blow = 0.25 * wind + gale * (0.5 + 1.9 * g);
@@ -366,7 +386,7 @@ export class WindLeaves {
         if (push > 0 && l.kind !== Kind.Needle) {
           const sp = push * 1.6 * (0.6 + 0.8 * l.ph), nx = l.x + wx * sp * dt, nz = l.z + wz * sp * dt;
           // it fetches up against walls, rocks, trunks and fences, and at the foot of a rise: that's where it piles
-          if (this.blocked(nx, nz) || W.groundAt(nx, nz) - W.groundAt(l.x, l.z) > 0.2) { l.life = l.max; continue; }
+          if (this.blocked(nx, nz) || W.groundAt(nx, nz) - W.groundAt(l.x, l.z) > 0.2) { l.life = l.max; l.stopped = true; continue; }
           l.x = nx; l.z = nz; l.turn += l.spin * dt * 0.5;
           const [tx, tz] = W.tileAt(l.x, l.z), water = W.waterAt(l.x, l.z);
           if (Number.isFinite(water) && W.wetAt(l.x, l.z) > 0.6) { l.at = 2; l.y = water + 0.005; }
