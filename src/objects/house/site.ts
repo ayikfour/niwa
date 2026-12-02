@@ -24,8 +24,8 @@ export interface WheelSpot { x: number; dy: number; flow: number; head?: { x: nu
 export interface SideSite {
   tiles: Edge[];
   /** Outside ground at each tile's centre, relative to this part's floor base (world units).
-   * Surface and elevation are independent: a lower path is still a path. */
-  terrain?: { height: number; clear: boolean; stone?: boolean }[];
+   * Surface and elevation are independent: a lower path is still a path. `water`: the water's surface there (a shrine's). */
+  terrain?: { height: number; clear: boolean; stone?: boolean; water?: number }[];
   /**
    * A party wall: the whole side runs against one neighbouring townhouse lined up with this one (a left or right
    * side, the two fronts the same way). The houses then build up to the line between them, as a street does.
@@ -57,6 +57,12 @@ export interface HouseSite {
   environment?: { moisture: number; shade: number }[];
   /** Rice fields near it (a kura's): paddy tiles within reach, and how many of them are reaped in autumn. */
   paddy?: { rice: number; reaped: number };
+  /** How many trees stand close round it (a shrine's). */
+  trees?: number;
+  /** How many houses stand within reach (a shrine's village). */
+  houses?: number;
+  /** The stoutest of them (a shrine's sacred tree): where its trunk is at `y` (world units, from the lot's middle in its own frame and from the floor base), and how thick there. */
+  tree?: { x: number; y: number; z: number; r: number };
 }
 
 /** Water running slower than this along a wheel hardly turns it (still water, as a pond's). */
@@ -64,8 +70,10 @@ export const STILL = 0.12;
 /** Changes only when something a house would show changed (it is rebuilt then). */
 export const houseSiteKey = (s: HouseSite) => (s.fitted ? 'F' : '') + (s.under ? `${s.extra ?? 0}/${(s.base ?? 0).toFixed(2)}:${s.under.map((v) => v.toFixed(2)).join(',')};` : '') + s.sides.map((d) => (d.party ? 'P' : '') + (d.join ? 'J' : '') + (d.wing ? `W${d.wing.join('')}` : '') + (d.crowded?.some(Boolean) ? `C${d.crowded.map(Number).join('')}` : '')
   + (d.wheels ? 'W' + d.wheels.map((w) => `${w.x.toFixed(1)},${w.dy.toFixed(2)},${Math.abs(w.flow) < STILL ? 0 : Math.sign(w.flow)}${w.head ? `^${w.head.x.toFixed(1)},${w.head.y.toFixed(2)}` : ''}`).join(';') : '')
-  + d.tiles.map((e) => e[0]).join('') + (d.terrain ? ':' + d.terrain.map((t) => `${t.height.toFixed(2)},${+t.clear},${+!!t.stone}`).join(';') : '')).join('|')
+  + d.tiles.map((e) => e[0]).join('') + (d.terrain ? ':' + d.terrain.map((t) => `${t.height.toFixed(2)},${+t.clear},${+!!t.stone}${t.water === undefined ? '' : `~${t.water.toFixed(2)}`}`).join(';') : '')).join('|')
   + (s.environment ? '/' + s.environment.map((e) => `${e.moisture.toFixed(1)},${e.shade.toFixed(1)}`).join(';') : '')
+  + (s.trees !== undefined ? `/T${Math.min(s.trees, 9)}` : '') + (s.tree ? `t${[s.tree.x, s.tree.y, s.tree.z, s.tree.r].map((v) => v.toFixed(2)).join()}` : '')
+  + (s.houses !== undefined ? `/H${Math.min(s.houses, 12)}` : '')
   + (s.paddy ? `/R${s.paddy.rice},${s.paddy.reaped}` : '');
 
 

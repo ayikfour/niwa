@@ -220,6 +220,7 @@ body.tuning-open .corner.cam { right: 382px; }
 .cursor-tip { position: fixed; left: 0; top: 0; z-index: 10; height: 30px; padding: 0 11px; border-radius: 10px; display: flex; align-items: center; gap: 7px; font-size: 13px; white-space: nowrap; pointer-events: none;
   background: var(--g-bg); color: var(--g-fg); -webkit-backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)); backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)); box-shadow: var(--g-shadow); }
 .cursor-tip::before { content: ""; }
+.cursor-tip.note::before { display: none; }
 .cursor-tip[hidden] { display: none; }
 .ground-seal { position: fixed; width: 58px; height: 58px; margin: -29px 0 0 -29px; pointer-events: none; z-index: 8; animation: ground-seal 1.9s ease forwards; }
 .ground-seal svg { display: block; width: 100%; height: 100%; }

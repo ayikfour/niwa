@@ -31,6 +31,8 @@ export function createBuildView(h: BuildViewHandlers) {
     { id: 'townhouse' as const, label: ITEMS.townhouse.label, cat: 'Houses' as Cat },
     { id: 'kura' as const, label: ITEMS.kura.label, cat: 'Houses' as Cat },
     { id: 'mill' as const, label: ITEMS.mill.label, cat: 'Houses' as Cat },
+    { id: 'jinja' as const, label: ITEMS.jinja.label, cat: 'Houses' as Cat },
+    { id: 'toriiGate' as const, label: ITEMS.toriiGate.label, cat: 'Houses' as Cat },
     // garden decorations (water features, field things), and the lamps on a tab of their own; the other object
     // categories stay out of the menu
     ...ITEM_IDS.filter((id) => ITEMS[id].category === 'Decor').map((id) => ({ id, label: ITEMS[id].label, cat: (ITEMS[id].light ? 'Lights' : 'Decor') as Cat })),

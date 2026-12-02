@@ -34,6 +34,17 @@ export function mergeStatic(root: THREE.Group): THREE.Group {
   return root;
 }
 
+/** The same for a group that already stands somewhere (under a parent, moved, turned): merged in its own frame, left where it is. */
+export function mergeInPlace(g: THREE.Group): THREE.Group {
+  const parent = g.parent, at = g.position.clone(), turn = g.quaternion.clone(), size = g.scale.clone();
+  parent?.remove(g);
+  g.position.set(0, 0, 0); g.quaternion.identity(); g.scale.set(1, 1, 1);
+  mergeStatic(g);
+  g.position.copy(at); g.quaternion.copy(turn); g.scale.copy(size);
+  parent?.add(g);
+  return g;
+}
+
 /** Give each placed object its own geometry so removal can dispose it independently. */
 export function cloneStatic(root: THREE.Group): THREE.Group {
   const copy = root.clone(true);

@@ -399,6 +399,15 @@ function dress(habit: Habit, g: Grown, shape?: Shape): Model {
         x: (bb.min.x + bb.max.x) / 2 * S, z: (bb.min.z + bb.max.z) / 2 * S,
         r: Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) / 2 * S, top: bb.max.y * S,
       };
+      // the trunk at chest height, below its first fork
+      const bole = K.pos.map((_, i) => i).filter((i) => K.order[i] === 0), topY = Math.max(...bole.map((i) => pos[i].y)), want = Math.min(0.5, topY * 0.62);
+      for (let j = 1; j < bole.length; j++) {
+        const a = pos[bole[j - 1]], b = pos[bole[j]];
+        if (b.y < want && j < bole.length - 1) continue;
+        const t = Math.max(0, Math.min(1, (want - a.y) / Math.max(1e-3, b.y - a.y))), p = a.clone().lerp(b, t);
+        model.trunk = { x: p.x * S, y: p.y * S, z: p.z * S, r: (rad[bole[j - 1]] * (1 - t) + rad[bole[j]] * t) * S };
+        break;
+      }
       // the whole tree's extent (for the handles' box)
       const box = new THREE.Box3();
       bark.geometry.computeBoundingBox(); box.copy(bb).union(bark.geometry.boundingBox!);

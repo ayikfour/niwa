@@ -10,6 +10,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/grown';
 import { houseSiteKey, sideAxes, STILL, type Edge, type HouseSite, type SideSite, type WheelSpot } from '../objects/house/site';
 import { HEAD_FAR, HEAD_MIN, WATER_RANGE, WHEEL } from '../objects/house/mill';
+import { GATE_WIDTH, gateKey, isGateSite, type GateSite } from '../objects/torii';
+import { TREE_REACH, VILLAGE_REACH } from '../objects/house/shrine';
 import type { MillWheelSpot } from '../objects/house/millMesh';
 import { bounds, grid, partition, sideCells } from '../objects/house/blocks';
 import { houseMassing } from '../objects/house/massing';
@@ -20,7 +22,9 @@ import { harvested, paddyPlan, type PaddyPlan } from './paddy';
 import type { Dir } from '../objects/house/plan';
 
 /** A site's key, whichever kind it is (a tree's or a house's). */
-const keyOf = (s: Site | HouseSite[] | undefined) => (Array.isArray(s) ? s.map(houseSiteKey).join('/') : siteKey(s));
+export const keyOf = (s: Site | HouseSite[] | GateSite | undefined) => (Array.isArray(s) ? s.map(houseSiteKey).join('/') : isGateSite(s) ? gateKey(s) : siteKey(s));
+/** Gates let paths and water pass under them. */
+const isGate = (r: Pick<Rec, 'item'> | undefined) => !!r && !!ITEMS[r.item].gate;
 
 /** One placed object. Everything needed to rebuild it exactly (the seed picks its variant). */
 /**
@@ -71,7 +75,7 @@ function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, numb
   const item = r.item;
   if (item.startsWith('shrine')) return [[2.35, 2.15, 0.32]];
   if (item.startsWith('house')) return [[2.0, 1.8, 0.32]];
-  if (item.startsWith('home') || item === 'minka' || item === 'townhouse' || item === 'kura' || item === 'mill') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
+  if (item.startsWith('home') || item === 'minka' || item === 'townhouse' || item === 'kura' || item === 'mill' || item === 'jinja') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
   switch (item) {
     case 'oak': return [[0.75, 0.75, 0.55], [2.0, 2.0, 0.3]];
     case 'pine': return [[0.68, 0.68, 0.5], [1.55, 1.55, 0.28]];
@@ -90,6 +94,7 @@ function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, numb
     case 'barn': return [[1.6, 2.2, 0.32]];
     case 'well': return [[0.6, 0.6, 0.38]];
     case 'torii': return [[1.1, 0.5, 0.24]];
+    case 'toriiGate': return [[Objects.dims(item, 0, r)[0] / 2 + 0.25, 0.35, 0.2]];
     case 'gardenGate': return [[1.55, 0.55, 0.23]];
     case 'wisteriaArbor': return [[1.55, 1.05, 0.24]];
     case 'teaStall': return [[1.4, 1.05, 0.28]];
@@ -214,11 +219,12 @@ export class Objects {
   /** Run the moving parts of the objects that have them (t: seconds), after `dt` seconds of this much rain. */
   update(t: number, dt = 0, rain = 0) {
     this.rain = rain;
-    // (a mill's water may change from far upstream: each looks again about once a second)
     const look = Math.abs(t - this.millLook) > 1;
     if (look) this.millLook = t;
     for (const l of this.live.values()) {
-      if (l.rec.item === 'mill') { this.turn(l.rec, l.model); if (look) this.regrow.add(l.rec.id); }
+      if (l.rec.item === 'mill') this.turn(l.rec, l.model);
+      // (a mill's water may change from far upstream, a shrine's tree may grow: each looks again about once a second)
+      if (look && (l.rec.item === 'mill' || l.rec.item === 'jinja')) this.regrow.add(l.rec.id);
       if (ITEMS[l.rec.item].light?.flame) this.tend(l, Math.max(0, dt)); // (never backward: burn stays within 0..1)
       // (the water's course may change anywhere upstream: asked every frame, there are few)
       this.ride(l.model.root, l.rec);
@@ -250,6 +256,8 @@ export class Objects {
   private touchHouses(x: number, z: number) {
     for (const [id, l] of this.live) if (ITEMS[l.rec.item].sized && Math.abs(l.rec.x - x) <= 6 && Math.abs(l.rec.z - z) <= 6) this.regrow.add(id);
   }
+  /** A torii came or went: every gate looks again (a row keeps one style from end to end, however long). */
+  private touchGates() { for (const [id, l] of this.live) if (l.rec.item === 'toriiGate') this.regrow.add(id); }
   private touch(x: number, z: number, reach: number, except = 0) {
     for (const [id, l] of this.live) {
       if (id === except || !ITEMS[l.rec.item].adapts) continue;
@@ -297,7 +305,43 @@ export class Objects {
     return { downhill, room, water, rim, stand };
   }
   /** What an object that suits its place knows of it: a house its parts' sides, a tree its room and slope. */
-  siteOf(rec: Rec): Site | HouseSite[] { return ITEMS[rec.item].sized ? this.houseSitesFor(rec) : this.siteFor(rec); }
+  siteOf(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b' | 'seed'>): Site | HouseSite[] | GateSite { return rec.item === 'toriiGate' ? this.gateSiteFor(rec) : ITEMS[rec.item].sized ? this.houseSitesFor(rec) : this.siteFor(rec); }
+
+  /** The gate (turned the same way) on a tile. */
+  private gateAt(tx: number, tz: number, rot: number) {
+    const r = this.world.inBounds(tx, tz) ? this.at(tx, tz) : undefined;
+    return r?.item === 'toriiGate' && r.rot % 2 === rot % 2 ? r : undefined;
+  }
+  /** What a torii knows of its place: those right before and behind it make a row, all of it in its eldest's style. */
+  gateSiteFor(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 'seed' | 'b'>): GateSite {
+    const W = this.world, { out } = sideAxes(rec.rot, 0), tiles = (r: Pick<Rec, 'item' | 'x' | 'z' | 'rot' | 'b'>) => Objects.footprint(r.item, r.x, r.z, r.rot, r);
+    const next = (r: Pick<Rec, 'item' | 'x' | 'z' | 'rot' | 'b'>, s: number) => { for (const [x, z] of tiles(r)) { const n = this.gateAt(x + out[0] * s, z + out[1] * s, rec.rot); if (n) return n; } return undefined; };
+    let style = rec.seed, eldest = rec.id, row = false;
+    for (const s of [-1, 1]) for (let r = next(rec, s), k = 0; r && k < 100; r = next(r, s), k++) { row = true; if (r.id < eldest) { eldest = r.id; style = r.seed; } }
+    return { gate: true, row, style, water: tiles(rec).some(([x, z]) => W.inBounds(x, z) && W.isWater(x, z)) };
+  }
+  /** Where a torii goes with the cursor on a tile: across the path there and as wide as it is (else one tile, turned `rot`). */
+  gateSpot(tx: number, tz: number, rot: number): { x: number; z: number; rot: number; b?: number[] } {
+    const W = this.world, at = this.gateFacing(tx, tz), lv = W.inBounds(tx, tz) ? W.level(tx, tz) : 0, one = { x: tx - HALF + 0.5, z: tz - HALF + 0.5, rot: at ?? rot };
+    if (at === null) return one;
+    const { along: [ax, az] } = sideAxes(at, 0), path = (k: number) => { const x = tx + ax * k, z = tz + az * k; return W.inBounds(x, z) && W.isPath(x, z) && W.level(x, z) === lv; };
+    let a = 0, b = 0;
+    while (path(-a - 1)) a++;
+    while (path(b + 1)) b++;
+    const w = a + b + 1;
+    return w === 1 || w > GATE_WIDTH[1] ? one : { x: one.x + ax * (b - a) / 2, z: one.z + az * (b - a) / 2, rot: at, b: [0, 0, w, 1, 1] };
+  }
+  /**
+   * The turn a torii takes on a path: across the way it runs (its longer stretch); on no path, or where it can't
+   * tell, null.
+   */
+  gateFacing(tx: number, tz: number): number | null {
+    const W = this.world, path = (x: number, z: number) => W.inBounds(x, z) && W.isPath(x, z);
+    if (!path(tx, tz)) return null;
+    const run = (dx: number, dz: number) => { let n = 0; for (const s of [-1, 1]) for (let k = 1; k <= 8 && path(tx + dx * k * s, tz + dz * k * s); k++) n++; return n; };
+    const x = run(1, 0), z = run(0, 1);
+    return x === z ? null : x > z ? 1 : 0;
+  }
 
   /**
    * What lies past each tile along each side of each part of a house (its blocks' union cut into rectangles, see
@@ -368,7 +412,7 @@ export class Objects {
           inner.push(-1);
           const [tx, tz] = world(i, j), lv = levelAt(i + inward[side][0], j + inward[side][1]);
           const o = W.inBounds(tx, tz) && W.hasLand(tx, tz) ? this.occ[W.idx(tx, tz)] : 0;
-          const id = o && o !== rec.id && this.live.get(o)?.rec.item !== 'torii' && !this.isLampTile(o) ? o : 0;
+          const id = o && o !== rec.id && !isGate(this.live.get(o)?.rec) && !this.isLampTile(o) ? o : 0;
           ids.push(W.level(tx, tz) === lv ? id : 0);
           return edgeAt(tx, tz, out, id, lv);
         });
@@ -377,8 +421,9 @@ export class Objects {
           const [tx, tz] = world(i, j), land = W.hasLand(tx, tz);
           const id = W.inBounds(tx, tz) ? this.occ[W.idx(tx, tz)] : 0;
           return { height: land ? W.groundAt(tx - HALF + 0.5, tz - HALF + 0.5) - floorBase : 0,
-            clear: land && !g.at(i, j) && !W.isWater(tx, tz) && !W.hasFence(tx, tz) && (!id || id === rec.id || this.live.get(id)?.rec.item === 'torii'),
-            stone: W.surface(tx, tz) === Surface.Stone };
+            clear: land && !g.at(i, j) && !W.isWater(tx, tz) && !W.hasFence(tx, tz) && (!id || id === rec.id || isGate(this.live.get(id)?.rec)),
+            stone: W.surface(tx, tz) === Surface.Stone,
+            ...(rec.item === 'jinja' && land && W.isWater(tx, tz) && Number.isFinite(W.waterAt(tx - HALF + 0.5, tz - HALF + 0.5)) ? { water: W.waterAt(tx - HALF + 0.5, tz - HALF + 0.5) - floorBase } : {}) };
         });
         // (a kura: whether another building stands a tile further out, sharing the ground between them)
         if (!town) site.crowded = cells.map(([i, j]) => {
@@ -395,7 +440,26 @@ export class Objects {
     });
     // a kura knows the rice fields round it: what it stores in autumn
     // (and a mill the ones it mills, and where its wheel can stand)
-    if (rec.item === 'kura' || rec.item === 'mill') sites[0].paddy = this.paddyNear(rec.x, rec.z);
+    // (and a shrine, whose fields they are it looks after)
+    if (rec.item === 'kura' || rec.item === 'mill' || rec.item === 'jinja') sites[0].paddy = this.paddyNear(rec.x, rec.z);
+    if (rec.item === 'jinja') {
+      const [dw, dd] = Objects.dims(rec.item, rec.rot, rec);
+      const gap = (r: Pick<Rec, 'x' | 'z'>, o: Pick<Rec, 'x' | 'z'>, w2: number, d2: number) => Math.hypot(Math.max(0, Math.abs(o.x - r.x) - w2 / 2), Math.max(0, Math.abs(o.z - r.z) - d2 / 2));
+      const near = this.records.filter((o) => ITEMS[o.item].canopy && gap(rec, o, dw, dd) <= TREE_REACH);
+      sites[0].trees = near.length;
+      // its village: the homes round it
+      sites[0].houses = this.records.filter((o) => ITEMS[o.item].category === 'House' && Math.abs(o.x - rec.x) <= VILLAGE_REACH && Math.abs(o.z - rec.z) <= VILLAGE_REACH).length;
+      // its sacred tree: the stoutest close by, unless another shrine stands closer to it
+      const others = this.records.filter((o) => o.item === 'jinja' && o.id !== rec.id);
+      let best: HouseSite['tree'];
+      for (const o of near) {
+        const t = this.live.get(o.id)?.model.trunk, g = gap(rec, o, dw, dd);
+        if (!t || t.r < 0.08 || (best && t.r <= best.r) || others.some((s) => { const [w2, d2] = Objects.dims(s.item, s.rot, s), k = gap(s, o, w2, d2); return k < g || (k === g && s.id < rec.id); })) continue;
+        const x = o.x + t.x - rec.x, z = o.z + t.z - rec.z;
+        best = { x: x * along[0] + z * along[1], z: x * fwd[0] + z * fwd[1], y: W.groundAt(o.x, o.z) + t.y - houseBase, r: t.r };
+      }
+      sites[0].tree = best;
+    }
     if (rec.item === 'mill') for (const d of [0, 1, 2, 3] as Dir[]) sites[0].sides[d].wheels = this.wheelSpots(rec, d, houseBase);
     return sites;
   }
@@ -490,7 +554,7 @@ export class Objects {
    */
   private isParty(r: Pick<Rec, 'item' | 'rot'>, d: Dir, ids: number[]) {
     const n = ids[0] ? this.live.get(ids[0])?.rec : undefined;
-    return r.item !== 'mill' && (d % 2 === 1 || r.item === 'kura') && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
+    return r.item !== 'mill' && r.item !== 'jinja' && (d % 2 === 1 || r.item === 'kura') && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
   }
   get count() { return this.live.size; }
   /** The model standing for a placed object. */
@@ -500,10 +564,10 @@ export class Objects {
   /** The grid object standing on tile (tx, tz), if any. */
   at(tx: number, tz: number) { const id = this.occ[this.world.idx(tx, tz)]; return id ? this.live.get(id)?.rec : undefined; }
   occupied(tx: number, tz: number) { return this.occ[this.world.idx(tx, tz)] !== 0; }
-  /** A torii occupies its footprint but lets paths and water pass underneath. */
+  /** A gate occupies its footprint but lets paths and water pass underneath. */
   blocksLand(tx: number, tz: number) {
     const id = this.occ[this.world.idx(tx, tz)];
-    return id !== 0 && this.live.get(id)?.rec.item !== 'torii';
+    return id !== 0 && !isGate(this.live.get(id)?.rec);
   }
   private blockedBy(tx: number, tz: number, ignore: number) { const o = this.occ[this.world.idx(tx, tz)]; return o !== 0 && o !== ignore; }
   /** A large lamp holds its tile, but it's no building: crowns may hang over it and houses don't wall up to it. */
@@ -584,12 +648,12 @@ export class Objects {
       const tiles = Objects.footprint(item, x, z, rot, size), [t0x, t0z] = tiles[0];
       if (!W.inBounds(t0x, t0z)) return no;
       // (a house may stand across level steps and slopes: it builds a stone base or stilts under its low side)
-      const lv = W.level(t0x, t0z), spans = !!def.sized;
+      const lv = W.level(t0x, t0z), spans = !!def.sized && !def.gate;
       for (const [tx, tz] of tiles) {
         if (W.bridge[W.idx(tx, tz)] && bridgeKind(W, tx, tz) === BridgeKind.Stone) return no;
         // (a stone bridge's landing and buried seat reach into the bank tile at its end: a gate may stand over it, a building can't)
-        if (item !== 'torii' && DIRS.some(([dx, dz], d) => bridgeLanding(W, tx + dx, tz + dz, d ^ 1) && bridgeKind(W, tx + dx, tz + dz) === BridgeKind.Stone)) return no;
-        if (!W.inBounds(tx, tz) || !W.hasLand(tx, tz) || (!spans && W.level(tx, tz) !== lv) || (item !== 'torii' && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
+        if (!def.gate && DIRS.some(([dx, dz], d) => bridgeLanding(W, tx + dx, tz + dz, d ^ 1) && bridgeKind(W, tx + dx, tz + dz) === BridgeKind.Stone)) return no;
+        if (!W.inBounds(tx, tz) || !W.hasLand(tx, tz) || (!spans && W.level(tx, tz) !== lv) || (!def.gate && W.isWater(tx, tz)) || W.hasFence(tx, tz) || this.blockedBy(tx, tz, ignore)) return no;
       }
       if (def.shore) {
         const front = Objects.frontWaterTiles(item, x, z, rot, size);
@@ -679,8 +743,8 @@ export class Objects {
     if (def.grid) {
       // on its plateau, at the lowest hill point of the footprint (so it never floats)
       const fp = Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec), [tx, tz] = fp[0];
-      y = !this.world.inBounds(tx, tz) ? 0 : def.sized ? Objects.houseGround(this.world, fp).base : this.world.topY(tx, tz) + Objects.hills(this.world, fp)[0];
-      if (rec.item === 'torii' && fp.some(([x, z]) => this.world.isWater(x, z))) {
+      y = !this.world.inBounds(tx, tz) ? 0 : def.sized && !def.gate ? Objects.houseGround(this.world, fp).base : this.world.topY(tx, tz) + Objects.hills(this.world, fp)[0];
+      if (def.gate && fp.some(([x, z]) => this.world.isWater(x, z))) {
         // The threshold follows the uncarved bank; the footings extend into the stream.
         y = this.world.landAt(rec.x, rec.z);
       }
@@ -711,12 +775,13 @@ export class Objects {
     this.nextId = Math.max(this.nextId, rec.id + 1);
     // (a house looks as far as its own size reaches, and more)
     const far = (r: Rec) => Math.max(ROOM_MAX + 2.5, ...Objects.dims(r.item, 0, r).map((v) => v / 2 + 3));
+    if (rec.item === 'toriiGate') this.touchGates();
     if (def.canopy || def.grid) this.touch(rec.x, rec.z, far(rec), rec.id);
     else this.touchHouses(rec.x, rec.z);
     if (ITEMS[rec.item].grid) {
       for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec)) {
         this.occ[this.world.idx(tx, tz)] = rec.id;
-        if (rec.item !== 'torii') this.world.pinned[this.world.idx(tx, tz)] = 1;
+        if (!isGate(rec)) this.world.pinned[this.world.idx(tx, tz)] = 1;
       }
       this.onGridChange?.();
     }
@@ -762,12 +827,13 @@ export class Objects {
     else if (!this.fx?.retire(l.rec, l.holder, l.body, l.blobs, l.model.root, () => this.dispose(l))) this.dispose(l);
     this.live.delete(id);
     this.regrow.delete(id);
+    if (l.rec.item === 'toriiGate') this.touchGates();
     if (ITEMS[l.rec.item].canopy || ITEMS[l.rec.item].grid) this.touch(l.rec.x, l.rec.z, Math.max(ROOM_MAX + 2.5, ...Objects.dims(l.rec.item, 0, l.rec).map((v) => v / 2 + 3)));
     else this.touchHouses(l.rec.x, l.rec.z);
     if (ITEMS[l.rec.item].grid) {
       for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot, l.rec)) {
         this.occ[this.world.idx(tx, tz)] = 0;
-        if (l.rec.item !== 'torii') this.world.pinned[this.world.idx(tx, tz)] = 0;
+        if (!isGate(l.rec)) this.world.pinned[this.world.idx(tx, tz)] = 0;
       }
       this.onGridChange?.();
     }

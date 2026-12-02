@@ -6,6 +6,8 @@ import { buildTownHouse } from './house/townMesh';
 import { buildKura } from './house/kuraMesh';
 import { buildMill } from './house/millMesh';
 import { MILL_DEFAULTS, MILL_DEPTH, MILL_FRONT } from './house/mill';
+import { buildShrine } from './house/shrineMesh';
+import { SHRINE_DEFAULTS, SHRINE_DEPTH, SHRINE_FRONT } from './house/shrine';
 import { KURA_DEFAULTS, KURA_LENGTH, KURA_STOREYS } from './house/kura';
 import { blocksOf, SIDE, STOREYS, type BlockDefaults } from './house/blocks';
 import { isHouseSites, type HouseSite } from './house/site';
@@ -18,13 +20,14 @@ import * as LM from './lampModels';
 import { sakura } from './sakura';
 import { maple } from './maple';
 import type { Shape, Site } from './grown';
+import { GATE_DEFAULTS, GATE_WIDTH, toriiGate, toriiWide, type GateSite } from './torii';
 import { buildShrineStudy, SELECTED_SHRINE_NUMBERS, SHRINE_STUDIES } from './shrineStudies';
 
 export type ShrineVariantId = `shrine${typeof SELECTED_SHRINE_NUMBERS[number]}`;
 export type HouseVariantId = `house${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 export { HOME_SIZES };
 export type HomeId = `home${typeof HOME_SIZES[number][0]}x${typeof HOME_SIZES[number][1]}`;
-export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'mill' | 'townhouse' | 'kura' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
+export type ItemId = 'oak' | 'pine' | 'maple' | 'bamboo' | 'bush' | 'flowers' | 'tallGrass' | 'rock' | 'plum' | 'ginkgo' | 'cedar' | 'camellia' | 'hydrangea' | 'chrysanthemum' | 'lotus' | 'reeds' | 'moss' | 'sasa' | 'cottage' | 'minka' | 'mill' | 'jinja' | 'townhouse' | 'kura' | HouseVariantId | HomeId | 'barn' | 'well' | 'shrine' | ShrineVariantId | 'torii' | 'toriiGate' | 'lantern' | 'andon' | 'chochin' | 'tsujiAndon' | 'floatLantern' | 'taimatsu' | 'takibi' | 'kagaribi' | 'joyato' | 'akiba' | 'noroshi' | 'gardenGate' | 'wisteriaArbor' | 'teaStall' | 'fieldShelter' | 'riceRack' | 'pondLanding' | 'tsukubai' | 'shishiOdoshi' | 'steppingStone' | 'scarecrow' | 'irrigationWheel';
 export type Category = 'Nature' | 'Buildings' | 'House' | 'Shrine' | 'Decor';
 
 export interface ItemDef {
@@ -35,9 +38,9 @@ export interface ItemDef {
   /**
    * A house (or a kura): its footprint is its blocks (house/blocks.ts); handles set a block's storeys, frontage and
    * depth in whole steps, each within its range (a range of one value: not set by hand). `dflt`: its size before
-   * it has blocks (absent: the townhouse's).
+   * it has blocks (absent: the townhouse's); `word`: what its frontage is called (absent: that).
    */
-  sized?: { storeys: readonly [number, number]; frontage: readonly [number, number]; depth: readonly [number, number]; dflt?: BlockDefaults };
+  sized?: { storeys: readonly [number, number]; frontage: readonly [number, number]; depth: readonly [number, number]; dflt?: BlockDefaults; word?: string };
   /** Scatter items: personal space (world units) used for spacing and picking. */
   radius: number;
   /** Trees: how far the crown reaches (world units); buildings must stay at least this far from the trunk. */
@@ -56,6 +59,8 @@ export interface ItemDef {
   varies?: boolean;
   /** Grows to suit where it stands (its neighbours, slope, water and the rim): built with a Site, regrown when that changes. */
   adapts?: boolean;
+  /** A gate: paths, water and a path's steps pass under it. */
+  gate?: boolean;
   /**
    * A lamp: how far its pool of light reaches at night (world units), the glow in the air round it
    * (size and strength, as a share of the full halo: a small lamp's full halo would swamp it), and whether it burns
@@ -63,7 +68,7 @@ export interface ItemDef {
    */
   light?: { radius: number; halo: number; flame?: boolean };
   /** `shape`: a tree's height and spread, or a house's size (its storeys, frontage, blocks) and seed. */
-  build(rng: Rng, site?: Site | HouseSite[], shape?: Shape & { b?: number[]; seed?: number }): Model;
+  build(rng: Rng, site?: Site | HouseSite[] | GateSite, shape?: Shape & { b?: number[]; seed?: number }): Model;
 }
 
 const studyByNumber = new Map(SHRINE_STUDIES.map(study => [study.number, study]));
@@ -117,7 +122,10 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   barn:      { label: 'Kura storehouse (legacy)', category: 'Buildings', grid: [3, 4], radius: 1.8, density: 0, rotates: true, build: B.barn },
   well:      { label: 'Stone basin', category: 'Buildings', grid: [1, 1], radius: 0.5, density: 0, rotates: true, build: B.well },
   shrine:    { label: 'Shrine (legacy)', category: 'Shrine', grid: [4, 3], radius: 2, density: 0, rotates: true, build: B.shrine },
-  torii:     { label: 'Torii gate', category: 'Buildings', grid: [2, 1], radius: 0.8, density: 0, rotates: true, build: B.torii },
+  torii:     { label: 'Torii (wide)', category: 'Buildings', grid: [2, 1], radius: 0.8, density: 0, rotates: true, gate: true, build: toriiWide },
+  /** The torii (torii.ts): over a path, 1–5 tiles wide; closes up in a row along it. */
+  toriiGate: { label: 'Torii', category: 'Buildings', grid: [1, 1], radius: 0.6, density: 0, rotates: true, varies: true, gate: true, adapts: true,
+    sized: { storeys: [1, 1], frontage: GATE_WIDTH, depth: [1, 1], dflt: GATE_DEFAULTS, word: 'Width' }, build: toriiGate },
   gardenGate: { label: 'Tiled garden gate', category: 'Buildings', grid: [3, 1], radius: 1.55, density: 0, rotates: true, build: V.gardenGate },
   wisteriaArbor: { label: 'Wisteria arbor', category: 'Buildings', grid: [3, 2], radius: 1.55, density: 0, rotates: true, build: V.wisteriaArbor },
   teaStall: { label: 'Roadside tea stall', category: 'Buildings', grid: [3, 2], radius: 1.45, density: 0, rotates: true, build: V.teaStall },
@@ -192,6 +200,17 @@ export const ITEMS: Record<ItemId, ItemDef> = {
     sized: { storeys: [1, 1], frontage: MILL_FRONT, depth: MILL_DEPTH, dflt: MILL_DEFAULTS }, shore: 'mill',
     adapts: true,
     build: (rng, site, shape) => buildMill(rng, blocksOf(shape ?? {}, MILL_DEFAULTS)[0], isHouseSites(site) ? site[0] : undefined),
+  },
+  /**
+   * The shrine (house/shrine.ts): a new design each placement, 2 tiles across (a wayside shrine) to 5, its hall at the
+   * back of the lot, the steps before it. The land round it decides whom it is for. (`shrine` and `shrine<n>` are the
+   * earlier models, out of the menu.)
+   */
+  jinja: {
+    label: 'Shrine', category: 'Buildings', grid: [SHRINE_DEFAULTS.w, SHRINE_DEFAULTS.d], radius: 1.5, density: 0, rotates: true, varies: true,
+    sized: { storeys: [1, 1], frontage: SHRINE_FRONT, depth: SHRINE_DEPTH, dflt: SHRINE_DEFAULTS },
+    adapts: true,
+    build: (rng, site, shape) => buildShrine(rng, blocksOf(shape ?? {}, SHRINE_DEFAULTS)[0], isHouseSites(site) ? site[0] : undefined),
   },
   /** The farmhouse model tried before the townhouse (house/plan.ts MODEL): loadable, out of the menu. */
   minka: {

@@ -28,6 +28,8 @@ export interface Model {
   animate?: (t: number, burn?: number) => void;
   /** A grown tree's crown as it came out (world units, offset from where it stands): for the reflections. */
   crown?: { x: number; z: number; r: number; top: number };
+  /** A grown tree's trunk a little way up (offset from where it stands, and its radius there): where a rope goes round it. */
+  trunk?: { x: number; y: number; z: number; r: number };
   /** A grown tree's extent (world units, relative to where it stands): the box its handles are drawn on. */
   box?: THREE.Box3;
   /**
@@ -551,21 +553,6 @@ export function shrine(_rng: Rng): Model {
     tbox(0.24, 0.12, 0.22, ridge, x, top + rise + 0.37, 0, root);
   }
   return finish(root, undefined, { lights: [new THREE.Vector3(0, base + 0.82, D / 2 + 0.13)] });
-}
-
-/** A vermilion torii with two posts, a pair of crossbars and a dark curved cap. */
-export function torii(_rng: Rng): Model {
-  const root = new THREE.Group(), red = colMat('#a94731'), dark = colMat('#333a3a'), stone = texMat('stone', '#838781');
-  for (const x of [-0.76, 0.76]) {
-    put(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 2.15, 8), red), root, x, 1.09, 0);
-    put(new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.21, 0.5, 8), stone), root, x, -0.18, 0);
-  }
-  tbox(1.83, 0.14, 0.15, red, 0, 1.61, 0, root);
-  tbox(2.14, 0.2, 0.28, red, 0, 2.17, 0, root);
-  tbox(2.32, 0.08, 0.31, dark, 0, 2.31, 0, root);
-  for (const x of [-1.12, 1.12]) tbox(0.14, 0.08, 0.31, dark, x, 2.34, 0, root).rotation.z = x > 0 ? -0.16 : 0.16;
-  tbox(0.13, 0.32, 0.17, colMat('#d0aa73'), 0, 1.92, 0.13, root);
-  return finish(root);
 }
 
 /** Stone tōrō: broad cap, open lamp box and a warm light at night. Stands a little over a house door. */
