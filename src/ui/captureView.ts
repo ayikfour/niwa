@@ -1,8 +1,8 @@
 import { ICON } from './icons';
-import { FPS, type Reel } from '../render/film';
+import { secs, type Reel } from '../render/film';
 
-/** What the clip tray asks for: play one clip, take it off the reel, or make the whole reel into one video. */
-export interface TrayHandlers { play(id: number): void; remove(id: number): void; compile(): void }
+/** What the clip tray asks for: play one clip, take it off the reel, or move it to another place in the order. */
+export interface TrayHandlers { play(id: number): void; remove(id: number): void; move(id: number, to: number): void }
 
 const REDUCE = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** The print's room: around it, its paper mount, between it and its actions, and the actions' column beside it (px). */
@@ -32,20 +32,61 @@ export function createCaptureView(onOpen: () => void, trayH: TrayHandlers) {
 
   const print = document.createElement('div');
   print.className = 'print'; print.setAttribute('role', 'dialog'); print.setAttribute('aria-label', 'Your postcard');
-  // the moment bar, a glass strip above the dock: on the left what kind of moment (and, for Then & now, when "then"
-  // is), on the right the clips so far, each a still of its first frame (click to play it, × to take it off), then
-  // the reel's length and Make video
+  // the clips so far, in a row above the dock: each a still of its first frame (click to play it, drag or ← →
+  // to move it, × to take it off)
   const trayEl = document.createElement('div');
-  trayEl.className = 'tray glass'; trayEl.setAttribute('role', 'group'); trayEl.setAttribute('aria-label', 'Moment');
-  const kindEl = document.createElement('div'); kindEl.className = 'mk';
-  const clipsEl = document.createElement('div'); clipsEl.className = 'clips';
-  trayEl.append(kindEl, clipsEl);
-  clipsEl.addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-t]'); if (!b) return;
+  trayEl.className = 'tray'; trayEl.setAttribute('role', 'group'); trayEl.setAttribute('aria-label', 'Clips');
+  trayEl.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-t]'); if (!b || dragged) return;
     const id = Number(b.dataset.id);
     if (b.dataset.t === 'play') trayH.play(id);
     if (b.dataset.t === 'remove') trayH.remove(id);
-    if (b.dataset.t === 'compile') trayH.compile();
+  });
+  // dragging a clip: it follows the pointer, the others make way, and it drops into the gap
+  let dragged = false, drag: { el: HTMLElement; id: number; x0: number; from: number; to: number; all: HTMLElement[]; mid: number[]; pitch: number } | null = null;
+  trayEl.addEventListener('dragstart', (e) => e.preventDefault());
+  trayEl.addEventListener('pointerdown', (e) => {
+    dragged = false;
+    const el = (e.target as HTMLElement).closest<HTMLElement>('.clip'), all = [...trayEl.querySelectorAll<HTMLElement>('.clip')];
+    if (!el || e.button !== 0 || all.length < 2 || (e.target as HTMLElement).closest('.cx')) return;
+    const r = all.map((c) => c.getBoundingClientRect());
+    drag = { el, id: Number(el.dataset.id), x0: e.clientX, from: all.indexOf(el), to: all.indexOf(el), all, mid: r.map((b) => b.left + b.width / 2), pitch: r[1].left - r[0].left };
+  });
+  addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x0;
+    if (!dragged) { if (Math.abs(dx) < 5) return; dragged = true; trayEl.classList.add('sorting'); drag.el.classList.add('held'); }
+    const at = drag.mid[drag.from] + dx;
+    drag.to = drag.mid.reduce((best, m, i) => (Math.abs(m - at) < Math.abs(drag!.mid[best] - at) ? i : best), drag.from);
+    drag.all.forEach((c, i) => {
+      const { from, to, pitch } = drag!;
+      c.style.transform = i === from ? `translateX(${dx}px)` : `translateX(${i > from && i <= to ? -pitch : i < from && i >= to ? pitch : 0}px)`;
+    });
+  });
+  const drop = (e: PointerEvent) => {
+    const g = drag; if (!g) return;
+    drag = null;
+    trayEl.classList.remove('sorting'); g.el.classList.remove('held');
+    if (!dragged) return;
+    setTimeout(() => { dragged = false; }, 0); // (the click that ends a drag plays nothing)
+    const at = e.type === 'pointerup' ? g.to : g.from, left = g.el.getBoundingClientRect().left;
+    g.all.forEach((c) => { c.style.transition = 'none'; c.style.transform = ''; });
+    if (at !== g.from) trayH.move(g.id, at);
+    else { void trayEl.offsetWidth; g.all.forEach((c) => { c.style.transition = ''; }); }
+    // it settles into its place from where it was let go
+    const now = trayEl.querySelector<HTMLElement>(`.clip[data-id="${g.id}"]`);
+    if (now && !REDUCE()) now.animate([{ transform: `translateX(${left - now.getBoundingClientRect().left}px)` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  };
+  addEventListener('pointerup', drop);
+  addEventListener('pointercancel', drop);
+  trayEl.addEventListener('keydown', (e) => {
+    const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0, el = (e.target as HTMLElement).closest<HTMLElement>('.clip');
+    if (!d || !el) return;
+    e.preventDefault(); e.stopPropagation();
+    const id = Number(el.dataset.id), all = [...trayEl.querySelectorAll('.clip')], to = all.indexOf(el) + d;
+    if (to < 0 || to >= all.length) return;
+    trayH.move(id, to);
+    trayEl.querySelector<HTMLElement>(`.clip[data-id="${id}"] .cl`)?.focus({ preventScroll: true });
   });
   document.body.append(vf, flashEl, trayEl, print, btn);
 
@@ -114,14 +155,14 @@ export function createCaptureView(onOpen: () => void, trayH: TrayHandlers) {
       flashEl.classList.remove('go'); void flashEl.offsetWidth; flashEl.classList.add('go');
     },
     /** Show the developed postcard, or a moment's video (`video`, with what to say about it). */
-    print(file: Blob, fileName: string, out: readonly [number, number], film?: { video: true; label: string }) {
+    print(file: Blob, fileName: string, out: readonly [number, number], film?: { kind: string; label: string }) {
       if (url) URL.revokeObjectURL(url);
       blob = file; name = fileName; url = URL.createObjectURL(file); size = [out[0], out[1]];
       const kb = file.size / 1024, mb = kb > 1000 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`;
       print.innerHTML = `<div class="pcard"><div class="pf">${film
-        ? `<video src="${url}" autoplay loop muted playsinline aria-label="Your moment of the island"></video>`
+        ? `<video src="${url}" autoplay loop muted playsinline aria-label="Your video of the island"></video>`
         : `<img src="${url}" alt="Your postcard of the island">`}</div>`
-        + `<div class="pa"><span class="pn"><b>${film ? 'Moment' : 'Postcard'}</b><span>${out[0]} × ${out[1]} · ${film ? `${film.label} · ` : ''}${mb}</span></span>`
+        + `<div class="pa"><span class="pn"><b>${film ? film.kind : 'Postcard'}</b><span>${out[0]} × ${out[1]} · ${film ? `${film.label} · ` : ''}${mb}</span></span>`
         + `<button class="pb ghost" data-a="back" title="Back to the viewfinder · Esc">${ICON.close}<span>${film ? 'Back' : 'Retake'}</span></button>`
         + (film ? '' : `<button class="pb" data-a="copy">${ICON.copy}<span>Copy</span></button>`)
         + `<button class="pb go" data-a="download">${ICON.download}<span>Download</span></button></div></div>`;
@@ -131,25 +172,21 @@ export function createCaptureView(onOpen: () => void, trayH: TrayHandlers) {
     },
     closePrint,
     get printing() { return print.classList.contains('open'); },
-    /** Filming: how far along (0 … 1), shown as a ring round the shutter; null when done. */
-    progress(p: number | null) {
-      const b = document.querySelector<HTMLElement>('.shoot.busy');
-      if (b) b.style.setProperty('--p', String(p ?? 0));
+    /** Filming: how far along (0 … 1), shown as a ring round the shutter, and the time so far, where it's counted. */
+    progress(p: number, seconds: number) {
+      document.querySelector<HTMLElement>('.shoot.busy')?.style.setProperty('--p', String(p));
+      const t = document.querySelector<HTMLElement>('.rec-t'), s = Math.floor(seconds), text = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      if (t && t.textContent !== text) t.textContent = text;
     },
-    /** The moment bar shows (in Moment mode). */
-    bar(on: boolean) { trayEl.classList.toggle('open', on); },
-    /** Where the moment's kind and "then" go (the shell fills it). */
-    kindEl,
-    /** The bar's clips are this reel's (none: an empty strip). */
+    /** The clips above the dock are this reel's (null, or none: nothing there). */
     tray(reel: Reel | null) {
       const on = !!reel?.clips.length;
-      clipsEl.classList.toggle('on', on);
-      if (!on) { clipsEl.replaceChildren(); return; }
-      const [W, H] = reel!.format.out, h = 52, w = Math.round(h * W / H), secs = reel!.seconds;
-      clipsEl.innerHTML = `<span class="vr"></span>` + reel!.clips.map((c, i) => `<div class="clip" style="width:${w}px;height:${h}px">`
-        + `<button class="cl" data-t="play" data-id="${c.id}" aria-label="Play clip ${i + 1}" title="Play clip ${i + 1}"><img src="${c.poster}" alt=""><span>${Math.round(c.frames / FPS)} s</span></button>`
-        + `<button class="cx" data-t="remove" data-id="${c.id}" aria-label="Remove clip ${i + 1}" title="Remove clip ${i + 1}">${ICON.close}</button></div>`).join('')
-        + `<span class="vr"></span><button class="pb go" data-t="compile">${ICON.film}<span>Make video · ${Math.round(secs)} s</span></button>`;
+      trayEl.classList.toggle('open', on);
+      if (!on) return; // (they stay as it fades)
+      const [W, H] = reel!.format.out, h = 56, w = Math.round(h * W / H);
+      trayEl.innerHTML = reel!.clips.map((c, i) => `<div class="clip" data-id="${c.id}" style="width:${w}px;height:${h}px">`
+        + `<button class="cl" data-t="play" data-id="${c.id}" aria-label="Clip ${i + 1}: play, or ← → to move" title="Click to play · drag to move"><img src="${c.poster}" alt=""><span>${secs(c.frames)}</span></button>`
+        + `<button class="cx" data-t="remove" data-id="${c.id}" aria-label="Remove clip ${i + 1}" title="Remove clip ${i + 1}">${ICON.close}</button></div>`).join('');
     },
   };
 }

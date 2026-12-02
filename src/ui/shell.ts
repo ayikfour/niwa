@@ -6,13 +6,13 @@ import { WORLD_TOOLS, type Tools, type ToolId } from '../tools/tools';
 import type { SeasonName } from '../world/seasons';
 import type { Clock } from '../world/sky';
 import type { WeatherKind } from '../world/weather';
-import { develop, FORMATS, postcardName, shotOf, type Shot } from '../render/postcard';
+import { develop, FORMATS, postcardName, shotOf, type Format, type Shot } from '../render/postcard';
 import { SHOT_ZOOM } from '../render/camera';
 import { createBuildView } from './buildView';
 import { createCaptureView } from './captureView';
-import { FPS, LENGTHS, Reel } from '../render/film';
+import { createPick } from './pick';
+import { FPS, FREE_MAX, LENGTHS, Reel, secs } from '../render/film';
 import type { ThenPoint } from '../world/thenNow';
-import { createSlider } from './slider';
 import { createLensView } from './lensView';
 import { keepLens, type Lens } from '../render/lens';
 import { createCursorHint } from './cursorHint';
@@ -45,8 +45,11 @@ export interface ShellDeps {
     /** Glide the shot's zoom to `z` (a share of the game's own pixel density). */
     zoom(z: number): void;
     close(): void;
-    /** Where the shot shows on screen (client pixels). */
-    rect(): { x: number; y: number; w: number; h: number };
+    /** Finish closing at once (before anything else is done to the island). */
+    settle(): void;
+    /** Where the shot shows on screen (client pixels): now, or (`rest`) once it's still; and whether it's on its way there. */
+    readonly moving: boolean;
+    rect(rest?: boolean): { x: number; y: number; w: number; h: number };
     /** The shot's art pixels as the next frame draws them (rows bottom-up, RGBA). */
     shoot(): Promise<Uint8Array>;
     /** Keep `px` more room below the shot (a moment's clip tray). */
@@ -61,8 +64,11 @@ export interface ShellDeps {
      * island held aside) or put the real one back, and a script growing "then" into now over a clip's frames.
      */
     then: {
+      /** Is there anything to look back on (cheap to ask, unlike `points`)? */
+      any(): Promise<boolean>;
       points(): Promise<ThenPoint[] | null>;
-      show(k: number): void;
+      /** (`soft`: the picture fades into it, rather than changing with the slider.) */
+      show(k: number, soft: boolean): void;
       restore(): void;
       script(frames: number): (frame: number) => void;
     };
@@ -71,10 +77,10 @@ export interface ShellDeps {
   lens: Lens;
 }
 
-/** The room a moment's clip tray takes below the shot (client pixels). */
-const TRAY_ROOM = 96;
+/** The room the clips take between the shot and the dock (client pixels). */
+const TRAY_ROOM = 68;
 /** A point in the island's history, as it's written: 2 Dec, 14:05. */
-const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 /** The viewfinder's format and zoom are kept for next time. */
 const CAP_KEY = 'niwa:postcard';
 const clampZoom = (z: unknown) => (typeof z === 'number' && Number.isFinite(z) ? Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], z)) : 1);
@@ -82,11 +88,11 @@ function readCap() {
   try {
     const v = JSON.parse(localStorage.getItem(CAP_KEY) ?? '{}');
     return {
-      fmt: v.fmt >= 0 && v.fmt < FORMATS.length ? v.fmt as number : 0, zoom: clampZoom(v.zoom),
-      moment: v.moment === true, len: v.len >= 0 && v.len < LENGTHS.length ? v.len as number : 1,
+      ratio: v.ratio >= 0 && v.ratio < FORMATS.length ? v.ratio as number : 0, tall: v.tall === true, zoom: clampZoom(v.zoom),
+      moment: v.moment === true, len: v.len >= 0 && v.len < LENGTHS.length ? v.len as number : 1, free: v.free === true,
       then: v.then === true, at: Number.isInteger(v.at) && v.at >= 0 ? v.at as number : 0,
     };
-  } catch { return { fmt: 0, zoom: 1, moment: false, len: 1, then: false, at: 0 }; }
+  } catch { return { ratio: 0, tall: false, zoom: 1, moment: false, len: 1, free: false, then: false, at: 0 }; }
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
@@ -142,132 +148,133 @@ export function createShell(d: ShellDeps) {
   const toggleView = (v: View) => (panel.view === v ? closePanel() : openView(v));
 
   // ---------- the postcard camera ----------
-  /** The viewfinder's format, zoom, whether it takes moments (videos) and their length (null: it's away). */
+  /**
+   * The viewfinder's shape and which way up, zoom, whether it takes videos, of what kind (a moment, or a lapse: the
+   * island growing from how it was, `then`, at point `at`) and length (or `free`, a
+   * moment only: until it's stopped). Null: it's away.
+   */
   let cap: ReturnType<typeof readCap> | null = null, shooting = false, keepTimer = 0;
   /** The moment's clips so far (kept while the page is open, the viewfinder in or out), and the one being filmed. */
-  let reel: Reel | null = null, filming: { cancel: boolean } | null = null;
+  let reel: Reel | null = null, filming: { cancel: boolean; stop: boolean; free: boolean } | null = null;
   const capView = createCaptureView(() => openCapture(), {
     play: (id) => void showFilm(reel!.clips.filter((c) => c.id === id)),
-    remove: (id) => { reel?.remove(id); if (reel && !reel.clips.length) { reel.close(); reel = null; } capView.tray(reel); dock.render(specs(), fill); },
-    compile: () => void showFilm(reel!.clips),
+    remove: (id) => { reel?.remove(id); if (reel && !reel.clips.length) { reel.close(); reel = null; } showClips(); dock.render(specs(), fill); },
+    move: (id, to) => { reel?.move(id, to); capView.tray(reel); },
   });
   /** Show clips (one, or the whole reel) as a video on the print. */
   const showFilm = async (clips: Reel['clips']) => {
     if (!reel || !clips.length) return;
-    const f = reel.format, secs = clips.reduce((n, c) => n + c.frames, 0) / FPS;
-    capView.print(await reel.compile(clips), postcardName(f, 'mp4'), f.out, { video: true, label: `${FPS} fps · ${Math.round(secs)} s` });
+    const f = reel.format, frames = clips.reduce((n, c) => n + c.frames, 0);
+    const kind = clips.every((c) => c.lapse) ? 'Lapse' : clips.some((c) => c.lapse) ? 'Video' : 'Moment';
+    capView.print(await reel.compile(clips), postcardName(f, 'mp4'), f.out, { kind, label: `${FPS} fps · ${secs(frames)}` });
   };
-  /** Moment mode keeps room below the shot for the clip tray (so the frame doesn't jump when the first clip lands). */
-  const roomFor = () => d.capture.room(cap?.moment ? TRAY_ROOM : 0);
-  const shotNow = () => shotOf(FORMATS[cap!.fmt]);
+  /** The clips, when there are any (and videos are being taken), above the dock, with room for them below the shot. */
+  const showClips = () => {
+    const on = !!(cap?.moment && reel?.clips.length);
+    capView.tray(on ? reel : null); d.capture.room(on ? TRAY_ROOM : 0); layout();
+  };
+  const formatNow = () => FORMATS[cap!.ratio][cap!.tall ? 1 : 0];
+  const shotNow = () => shotOf(formatNow());
+  /** The shape as the reel has it (its clips all share one). */
+  const matchReel = () => { if (cap && reel) { cap.ratio = FORMATS.findIndex((f) => f.includes(reel!.format)); cap.tall = FORMATS[cap.ratio][1] === reel.format; } };
+  const pick = createPick();
   const keepCap = () => { clearTimeout(keepTimer); keepTimer = window.setTimeout(() => { try { localStorage.setItem(CAP_KEY, JSON.stringify(cap ?? readCap())); } catch { /* not kept */ } }, 400); };
+  let moved = false;
   const layout = () => {
     if (!cap) return;
-    const f = FORMATS[cap.fmt], r = d.capture.rect(), then = thenShown();
+    moved = d.capture.moving;
+    const f = formatNow(), r = d.capture.rect(), then = thenShown();
     // the how-to beside the label, when the frame is wide enough to hold both (and while "then" shows, when it is)
     capView.frame(r, `<b>${f.label}</b><span>${f.out[0]} × ${f.out[1]}</span><span>${f.use}</span>`
       + (then ? `<span class="then">Then · ${when(then.t)}</span>` : '')
-      + (r.w >= 720 ? '<em>Drag to frame · click to focus · wheel to zoom</em>' : ''));
+      + (d.capture.rect(true).w >= 720 ? '<em>Drag to frame · click to focus · wheel to zoom</em>' : ''));
   };
 
-  // ---------- Then & now ----------
-  /** The points "then" can be (null: nothing to compare yet; undefined: not asked since the moment bar opened). */
+  // ---------- lapses ----------
+  /** The points "then" can be (null: nothing to look back on yet; undefined: not asked since the viewfinder opened). */
   let points: ThenPoint[] | null | undefined;
   /** The point showing as "then" (null: the real island shows). */
   const thenShown = () => (cap?.moment && cap.then && points ? points[Math.min(cap.at, points.length - 1)] : null);
-  /** Show the island as it should be: "then" for a Then & now moment, else the real one. */
-  const showIsland = () => {
+  /** Show the island as it should be: "then" for a lapse, else the real one. */
+  const showIsland = (soft = true) => {
     const p = thenShown();
-    if (p) d.capture.then.show(p.k); else d.capture.then.restore();
+    if (p) d.capture.then.show(p.k, soft); else d.capture.then.restore();
     layout();
   };
-  /** The kind of moment, and for Then & now when "then" is: on the left of the moment bar. */
-  const renderKind = () => {
-    const el = capView.kindEl;
-    if (!cap?.moment) { el.replaceChildren(); return; }
-    const none = points === null, then = !!(cap.then && points);
-    el.innerHTML = seg('kind', 'Kind of moment', [
-      { html: 'Now', title: 'The island as it is' },
-      { html: 'Then & now', title: none ? 'Nothing to compare yet: the island hasn’t changed since its history began' : 'Grow the island from how it was into how it is' },
-    ], then ? 1 : 0, 'kind').replace('data-act="kind:1"', `data-act="kind:1"${none ? ' disabled' : ''}`);
-    if (!then) return;
-    const ps = points!, at = Math.min(cap.at, ps.length - 1);
-    if (ps.length === 1) { el.insertAdjacentHTML('beforeend', `<span class="then-one">Then <b>${when(ps[0].t)}</b></span>`); return; }
-    const sl = createSlider({
-      label: 'Then', min: 0, max: ps.length - 1, step: 1, value: at, width: 260, format: (i) => when(ps[i].t),
-      onCommit: (i) => { if (!cap) return; cap.at = i; keepCap(); showIsland(); },
-    });
-    el.append(sl.el);
-  };
-  capView.kindEl.addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-act^="kind:"]');
-    if (!b || b.disabled || !cap || filming) return;
-    const then = b.dataset.act === 'kind:1';
-    if (then === cap.then) return;
-    cap.then = then; keepCap(); renderKind(); showIsland();
-  });
-  /** The moment bar opened: ask the edit log what "then" can be, and show the island accordingly. */
-  const openBar = async () => {
-    points = undefined; renderKind();
+  /** …on the next frame (the interface answers first, and the slider may pass many points in one). */
+  let showQueued = 0;
+  const showSoon = () => { showQueued ||= requestAnimationFrame(() => { showQueued = 0; if (cap) showIsland(false); }); };
+  /** The viewfinder opened: ask the edit log what "then" can be, and show the island accordingly. */
+  const askPoints = async () => {
     const ps = await d.capture.then.points();
-    if (!cap?.moment) return;
-    points = ps; renderKind(); showIsland();
+    if (!cap) return;
+    points = ps; dock.render(specs(), fill);
+    if (cap.moment && cap.then) showIsland();
   };
-  const setFormat = (fmt: number) => {
-    if (!cap || cap.fmt === fmt || (cap.moment && reel)) return; // a reel's clips all share one format
-    cap.fmt = fmt; keepCap();
+  const setKind = (then: boolean) => {
+    if (!cap || filming || cap.then === then) return;
+    cap.then = then; keepCap(); dock.render(specs(), fill);
+    // (the menu and the dock answer first: the log is read, and the island changes, right after)
+    if (then) setTimeout(() => { if (cap?.then) void askPoints(); }, 60); else showIsland();
+  };
+  /** Another shape, or the same one turned (not while the reel has clips: they all share one). */
+  const setFormat = (ratio: number, tall: boolean) => {
+    if (!cap || formatLocked()) return;
+    cap.ratio = ratio; cap.tall = tall; keepCap();
     d.capture.set(shotNow()); layout(); dock.render(specs(), fill);
   };
+  const formatLocked = () => !!(cap?.moment && reel);
   function openCapture() {
     if (cap) return;
     closePanel(); more.close();
-    cap = readCap();
-    if (reel) cap.fmt = FORMATS.indexOf(reel.format);
-    d.capture.open(shotNow(), cap.zoom); roomFor();
-    capView.show(true); capView.bar(cap.moment); capView.tray(reel); layout(); sync();
-    if (cap.moment) void openBar();
+    cap = readCap(); cap.then = false; // (always on the island as it is: a lapse is chosen each time)
+    if (cap.moment) matchReel();
+    d.capture.open(shotNow(), cap.zoom);
+    capView.show(true); showClips(); sync();
+    void d.capture.then.any().then((any) => { if (cap && points === undefined && !any) points = null; });
   }
   const setMoment = (on: boolean) => {
     if (!cap || cap.moment === on || filming) return;
     cap.moment = on; keepCap();
-    if (on && reel && FORMATS[cap.fmt] !== reel.format) { cap.fmt = FORMATS.indexOf(reel.format); d.capture.set(shotNow()); }
-    roomFor(); capView.bar(on); capView.tray(reel); layout(); dock.render(specs(), fill);
-    if (on) void openBar(); else { renderKind(); showIsland(); }
+    if (on && reel) { matchReel(); d.capture.set(shotNow()); }
+    showClips(); dock.render(specs(), fill);
+    if (on && cap.then && points === undefined) void askPoints(); else showIsland();
   };
   /** Film a clip of the chosen length onto the reel. */
   const film = async () => {
-    if (!cap || filming || !d.capture.film.ready) return;
-    const f = FORMATS[cap.fmt];
+    if (!cap || filming || !d.capture.film.ready || (lapsing() && !points)) return;
+    const f = formatNow();
     reel ??= new Reel(f, shotNow());
-    filming = { cancel: false }; closePanel();
+    const free = cap.free && !thenShown();
+    filming = { cancel: false, stop: false, free }; closePanel(); pick.close();
     document.body.classList.add('filming'); dock.render(specs(), fill);
-    const job = filming, frames = LENGTHS[cap.len] * FPS;
-    // Then & now: the island grows from "then" into now as the clip runs
+    const job = filming, frames = (free ? FREE_MAX : LENGTHS[cap.len]) * FPS;
+    // a lapse: the island grows from "then" into now as the clip runs
     const grow = thenShown() ? d.capture.then.script(frames) : null;
     let n = 0;
     const step = () => { grow?.(n++); return d.capture.film.step(); };
-    d.capture.film.begin();
+    d.capture.film.begin(); layout();
     try {
-      await reel.record(frames, step, (p) => capView.progress(p), () => job.cancel);
+      await reel.record(frames, step, (done) => capView.progress(done / frames, done / FPS), () => job.cancel, { lapse: !!grow, free: free ? () => job.stop : undefined });
     } catch (e) { console.error(e); } finally {
       d.capture.film.end();
       if (grow) showIsland(); // back to "then", ready for another take
-      filming = null; document.body.classList.remove('filming'); capView.progress(null);
+      filming = null; document.body.classList.remove('filming');
       if (reel && !reel.clips.length) { reel.close(); reel = null; }
-      capView.tray(reel); dock.render(specs(), fill);
+      showClips(); dock.render(specs(), fill);
     }
   };
   const closeCapture = () => {
     if (!cap) return false;
-    cap = null; closePanel(); points = undefined;
-    d.capture.then.restore(); renderKind();
-    d.capture.room(0); d.capture.close(); capView.show(false); capView.bar(false); capView.tray(null); sync();
+    cap = null; closePanel(); pick.close(); points = undefined;
+    cancelAnimationFrame(showQueued); showQueued = 0;
+    showClips(); d.capture.close(); capView.show(false); sync();
     return true;
   };
   const shoot = async () => {
     if (!cap || shooting) return;
     shooting = true; closePanel();
-    const f = FORMATS[cap.fmt], shot = shotNow();
+    const f = formatNow(), shot = shotNow();
     capView.flash();
     try {
       const png = await develop(await d.capture.shoot(), shot, f);
@@ -297,10 +304,34 @@ export function createShell(d: ShellDeps) {
   const thumbHtml = (id: string | null) => `<span class="th">${id ? `<canvas width="40" height="40" data-thumb="${id}"></canvas>` : ''}</span>`;
   const deselect = () => { tools.selected = null; tools.selectedBridge = null; tools.onChange?.(); };
   const dock = createDock((a, b) => {
-    if (a.startsWith('fmt:')) setFormat(+a.slice(4));
+    const keyed = b.matches(':focus-visible');
+    if (!cap) d.capture.settle();
+    if (a === 'fmt' || a === 'kind' || a === 'len') closePanel();
+    if (a === 'fmt' && cap && !formatLocked()) {
+      const way = cap.tall ? 1 : 0;
+      pick.open(b, 'Format', FORMATS.map((f) => ({ mark: shape(f[way]), label: f[way].label, note: f[way].use })), cap.ratio, (i) => setFormat(i, !!cap?.tall), keyed);
+    }
+    else if (a === 'turn') { if (cap) setFormat(cap.ratio, !cap.tall); }
+    else if (a === 'film-stop') { if (filming) filming.stop = true; }
     else if (a === 'shoot') void (cap?.moment ? film() : shoot());
-    else if (a === 'mode:0' || a === 'mode:1') setMoment(a === 'mode:1');
-    else if (a === 'len' && cap && !filming) { cap.len = (cap.len + 1) % LENGTHS.length; keepCap(); dock.render(specs(), fill); }
+    else if (a === 'photo') setMoment(false);
+    else if (a === 'kind' && cap) {
+      if (!cap.moment) { setMoment(true); return; }
+      pick.open(b, 'Kind of video', [
+        { label: 'Moment', note: 'The island as it is' },
+        { label: 'Lapse', note: points === null ? 'Nothing to look back on yet' : 'Grow it from how it was', disabled: points === null },
+      ], lapsing() ? 1 : 0, (i) => setKind(i === 1), keyed);
+    }
+    else if (a === 'compile') { if (reel) void showFilm(reel.clips); }
+    else if (a === 'len' && cap && !filming) {
+      const lapse = lapsing();
+      pick.open(b, 'Clip length', [...LENGTHS.map((n) => ({ label: `${n} s` })), ...(lapse ? [] : [{ label: 'Free', note: 'Until you stop it, up to a minute' }])],
+        cap.free && !lapse ? LENGTHS.length : cap.len, (i) => {
+          if (!cap) return;
+          cap.free = i === LENGTHS.length; if (!cap.free) cap.len = i;
+          keepCap(); dock.render(specs(), fill);
+        }, keyed);
+    }
     else if (a === 'film-cancel') { if (filming) filming.cancel = true; }
     else if (a === 'capture-done') closeCapture();
     else if (a === 'build') toggleView('build');
@@ -316,36 +347,48 @@ export function createShell(d: ShellDeps) {
     else if (a === 'deselect') deselect();
     else if (a === 'rotate') tools.rotateSelected();
     else if (a === 'delete') tools.deleteSelected();
-    void b;
   });
 
-  /** A row of choices in a pill (one is on). */
-  const seg = (name: string, label: string, items: { html: string; title?: string }[], on: number, act: string) =>
-    `<div class="seg ${name}" role="radiogroup" aria-label="${label}">${items.map((it, i) =>
-      `<button role="radio" aria-checked="${i === on}" data-act="${act}:${i}"${it.title ? ` title="${it.title}"` : ''}>${it.html}</button>`).join('')}</div>`;
   /** A format's shape, drawn small. */
-  const ratio = (w: number, h: number) => { const m = Math.max(w, h); return `<i class="ar" style="width:${Math.round(14 * w / m)}px;height:${Math.round(14 * h / m)}px"></i>`; };
+  const shape = (f: Format) => { const [w, h] = f.out, m = Math.max(w, h); return `<i class="ar" style="width:${Math.round(15 * w / m)}px;height:${Math.round(15 * h / m)}px"></i>`; };
+  /** The video being taken is a lapse (there's something to look back on). */
+  const lapsing = () => !!(cap?.moment && cap.then && points !== null);
   const sceneBtn = `<button class="fill sc" data-act="scene" aria-label="Time, weather and season"><i class="dot"></i><b></b><span class="t"></span></button>`;
 
   const specs = (): PillSpec[] => {
     if (cap) {
-      return [
-        { key: 'how-0', kind: 'acts', html: seg('fmt', 'Format', FORMATS.map((f) => ({ html: `${ratio(f.out[0], f.out[1])}${f.label}`,
-          title: cap!.moment && reel ? 'Every clip on the reel has one format (remove the clips to change it)' : `${f.use} · ${f.out[0]} × ${f.out[1]}` })), cap.fmt, 'fmt')
-          .replace('class="seg fmt"', `class="seg fmt${cap.moment && reel ? ' locked' : ''}"`) },
+      const f = formatNow(), locked = formatLocked(), square = f.out[0] === f.out[1], lapse = lapsing();
+      const why = 'Every clip on the reel has one format (remove the clips to change it)';
+      const out: PillSpec[] = [
+        { key: 'how-0', kind: 'acts', html: `<button class="sel" data-act="fmt" aria-haspopup="menu" aria-expanded="false" aria-label="Format, now ${f.label}" title="${locked ? why : `${f.use} · ${f.out[0]} × ${f.out[1]}`}"${locked ? ' disabled' : ''}>${shape(f)}${f.label}${ICON.chevron}</button>`
+          + act('turn', cap.tall ? 'Turn to landscape' : 'Turn to portrait', ICON.turn, locked || square ? ' disabled' : '') },
         { key: 'how-1', kind: 'slider', slider: { id: 'shot-zoom', options: {
-          label: 'Zoom', min: Math.round(SHOT_ZOOM[0] * 100), max: Math.round(SHOT_ZOOM[1] * 100), step: 1, value: Math.round(cap.zoom * 100), width: 172,
+          label: 'Zoom', min: Math.round(SHOT_ZOOM[0] * 100), max: Math.round(SHOT_ZOOM[1] * 100), step: 1, value: Math.round(cap.zoom * 100), width: 148,
           format: (n) => `${n}%`, onInput: (n) => d.capture.zoom(n / 100),
         } } },
         { key: 'how-2', kind: 'btn', html: sceneBtn },
-        { key: 'how-3', kind: 'btn', html: `<button class="fill lens" data-act="lens" aria-label="Lens: focus and light">${ICON.lens}Lens</button>` },
-        { key: 'do', kind: 'acts', html: filming
-          ? `<button class="shoot busy" aria-label="Filming" disabled></button><button class="done" data-act="film-cancel">Cancel <kbd>Esc</kbd></button>`
-          : seg('mode', 'Photo or moment', [{ html: 'Photo', title: 'A still postcard' }, { html: 'Moment', title: `A short video, ${FPS} frames a second` }], cap.moment ? 1 : 0, 'mode')
-            + (cap.moment ? `<button class="len" data-act="len" title="Clip length (click to change)">${LENGTHS[cap.len]} s</button>` : '')
-            + `<button class="shoot${cap.moment ? ' rec' : ''}" data-act="shoot" aria-label="${cap.moment ? 'Film a clip' : 'Take the postcard'} · Space" title="${cap.moment ? 'Film a clip' : 'Take the postcard'} · Space"></button>`
-            + DIVIDER + done('capture-done', ICON.check) },
+        { key: 'how-3', kind: 'btn', html: `<button class="fill lens" data-act="lens" aria-label="Lens: focus and light">${ICON.lens}<span>Lens</span></button>` },
       ];
+      // a lapse: how far back it starts
+      if (lapse && points?.length === 1 && !filming) out.push({ key: 'how-4', kind: 'info', html: `<span class="from">From <b>${when(points[0].t)}</b></span>` });
+      else if (lapse && points && !filming) out.push({ key: 'how-4', kind: 'slider', slider: { id: `then-${points.length}-${points[0].t}`, options: {
+        label: 'From', min: 0, max: points.length - 1, step: 1, value: Math.min(cap.at, points.length - 1), width: 196,
+        format: (i) => when(points?.[i]?.t ?? 0),
+        onInput: (i) => { if (!cap) return; cap.at = i; keepCap(); showSoon(); },
+        onCommit: (i) => { if (!cap) return; cap.at = i; keepCap(); showSoon(); },
+      } } });
+      const take = cap.moment ? 'Film a clip' : 'Take the postcard';
+      out.push({ key: 'do', kind: 'acts', html: filming
+        ? (filming.free ? `<button class="shoot busy stop" data-act="film-stop" aria-label="Stop filming · Space" title="Stop · Space"></button><span class="rec-t">0:00</span>`
+          : `<button class="shoot busy" aria-label="Filming" disabled></button>`) + `<button class="done" data-act="film-cancel">Cancel <kbd>Esc</kbd></button>`
+        : `<div class="seg"><button aria-pressed="${!cap.moment}" data-act="photo" title="A still postcard">Photo</button>`
+          + `<button class="sel" aria-pressed="${cap.moment}" data-act="kind" aria-haspopup="menu" aria-expanded="false" title="${cap.moment ? 'Moment or lapse' : `A short video, ${FPS} frames a second`}">${cap.then && points !== null ? 'Lapse' : 'Moment'}${ICON.chevron}</button></div>`
+          + (cap.moment ? `<button class="sel len" data-act="len" aria-haspopup="menu" aria-expanded="false" title="Clip length">${cap.free && !lapse ? 'Free' : `${LENGTHS[cap.len]} s`}${ICON.chevron}</button>` : '')
+          + `<button class="shoot${cap.moment ? ' rec' : ''}" data-act="shoot" aria-label="${take} · Space" title="${take} · Space"></button>`
+          + DIVIDER
+          + (cap.moment && reel?.clips.length ? `<button class="done make" data-act="compile" title="Join the clips into one video">${ICON.film}<span>Make video</span><i>${secs(Math.round(reel.seconds * FPS))}</i></button>` : '')
+          + `<button class="done" data-act="capture-done" title="Close the camera · Esc">Close</button>` });
+      return out;
     }
     const t = tools.tool, sel = tools.selection;
     if (t) {
@@ -474,14 +517,19 @@ export function createShell(d: ShellDeps) {
     /** Every frame (cheap: the DOM changes only when the minute does). */
     update() {
       hint.set(hintHtml()); hint.track();
+      if (cap && (d.capture.moving || moved)) layout(); // the viewfinder's edge keeps with its picture
       if (clock.label !== lastLabel) { lastLabel = clock.label; fill(); if (panel.view === 'scene') sceneView.sync(); }
     },
     /** Keys for the interface; returns true when the key was used. */
     key(e: KeyboardEvent) {
       const k = e.key.toLowerCase();
       if (panel.view === 'keys' && k !== 'escape' && e.key !== '?') { e.preventDefault(); keys.keydown(e); return true; }
-      if (filming) { if (k === 'escape') filming.cancel = true; e.preventDefault(); return true; } // nothing else while filming
-      if (k === 'escape') return more.close() || closePanel() || capView.closePrint() || closeCapture();
+      if (filming) {
+        if (k === 'escape') filming.cancel = true; else if (e.key === ' ' && filming.free && !e.repeat) filming.stop = true;
+        e.preventDefault(); return true; // nothing else while filming
+      }
+      if (pick.isOpen && k !== 'escape') return true; // its own keys (Enter and Space pick, Tab moves)
+      if (k === 'escape') return pick.close() || more.close() || closePanel() || capView.closePrint() || closeCapture();
       if (e.metaKey || e.ctrlKey || e.altKey) return false;
       if (e.key === '?') { toggleView('keys'); return true; }
       if (k === 'c') { if (cap) closeCapture(); else openCapture(); return true; }

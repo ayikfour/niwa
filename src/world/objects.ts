@@ -158,6 +158,10 @@ export class Objects {
   private live = new Map<number, Live>();
   /** Trees that grow to suit their place, waiting to see whether their place changed (regrown a few per frame). */
   private regrow = new Set<number>();
+  /** Objects set aside with their models (an island held aside), by id: adding one again brings it back as it was. */
+  private shelf = new Map<number, Live>();
+  /** Many look again at their place at once: take it a few ms a frame until they're done (not all in one). */
+  easy = false;
   private hidden = new Set<number>();
   /** Tile → id of the grid object standing on it (0 = free). */
   private occ = new Int32Array(N * N);
@@ -211,6 +215,8 @@ export class Objects {
     }
     // a few a frame after an edit (no hitch); all at once when many wait (an island loading: no visible regrowth)
     let budget = this.regrow.size > 6 ? Infinity : 3;
+    const began = performance.now();
+    if (!this.regrow.size) this.easy = false;
     for (const id of this.regrow) {
       this.regrow.delete(id);
       const l = this.live.get(id);
@@ -218,7 +224,7 @@ export class Objects {
       const site = this.siteOf(l.rec), key = keyOf(site);
       if (key === l.site) continue;
       this.swapModel(l, this.build(l.rec, site), key);
-      if (--budget <= 0) break;
+      if (--budget <= 0 || (this.easy && performance.now() - began > 5)) break;
     }
   }
   private swapModel(l: Live, model: Model, key?: string) {
@@ -617,19 +623,10 @@ export class Objects {
 
   add(rec: Rec) {
     if (this.live.has(rec.id)) return;
-    const def = ITEMS[rec.item], site = def.adapts ? this.siteOf(rec) : undefined;
-    // the holder keeps the id and the ground blobs; the body under it is what the edit effects move
-    const model = this.build(rec, site), holder = new THREE.Group(), body = new THREE.Group();
-    holder.userData.id = rec.id;
-    body.add(model.root);
-    holder.add(body);
-    const blobs = makeBlobs(rec, this.world);
-    if (blobs) { blobs.position.set(rec.x, 0, rec.z); holder.add(blobs); }
-    holder.visible = !this.hidden.has(rec.id);
-    this.group.add(holder);
-    const burn = this.kindled;
-    this.live.set(rec.id, { rec, model, holder, body, blobs, site: keyOf(site), burn, wait: 0, steam: 0, smoke: burn * SMOKE_S });
-    this.fx?.arrive(rec, body, blobs, model.root);
+    const def = ITEMS[rec.item], kept = this.shelf.get(rec.id);
+    if (kept) this.unshelve(kept); else this.make(rec);
+    const live = this.live.get(rec.id)!;
+    this.fx?.arrive(rec, live.body, live.blobs, live.model.root);
     this.nextId = Math.max(this.nextId, rec.id + 1);
     // (a house looks as far as its own size reaches, and more)
     const far = (r: Rec) => Math.max(ROOM_MAX + 2.5, ...Objects.dims(r.item, 0, r).map((v) => v / 2 + 3));
@@ -643,17 +640,45 @@ export class Objects {
       this.onGridChange?.();
     }
   }
+  private make(rec: Rec) {
+    const site = ITEMS[rec.item].adapts ? this.siteOf(rec) : undefined;
+    // the holder keeps the id and the ground blobs; the body under it is what the edit effects move
+    const model = this.build(rec, site), holder = new THREE.Group(), body = new THREE.Group();
+    holder.userData.id = rec.id;
+    body.add(model.root);
+    holder.add(body);
+    const blobs = makeBlobs(rec, this.world);
+    if (blobs) { blobs.position.set(rec.x, 0, rec.z); holder.add(blobs); }
+    holder.visible = !this.hidden.has(rec.id);
+    this.group.add(holder);
+    const burn = this.kindled;
+    this.live.set(rec.id, { rec, model, holder, body, blobs, site: keyOf(site), burn, wait: 0, steam: 0, smoke: burn * SMOKE_S });
+  }
+  /** Bring back an object set aside: seated on the ground as it now is, looking again at its place. */
+  private unshelve(l: Live) {
+    this.shelf.delete(l.rec.id);
+    l.holder.visible = !this.hidden.has(l.rec.id);
+    this.group.add(l.holder);
+    this.live.set(l.rec.id, l);
+    this.place(l.model.root, l.rec);
+    if (l.blobs) this.placeBlobs(l.blobs, l.rec);
+    if (ITEMS[l.rec.item].adapts) this.regrow.add(l.rec.id);
+  }
+  private dispose(l: Live) {
+    l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
+    l.blobs?.geometry.dispose();
+  }
+  /** Free whatever is still set aside. */
+  clearShelf() { for (const l of this.shelf.values()) this.dispose(l); this.shelf.clear(); }
 
-  remove(id: number) {
+  /** Take an object away (`aside`: at once, its model kept for when it's added again). */
+  remove(id: number, aside = false) {
     const l = this.live.get(id);
     if (!l) return;
     this.group.remove(l.holder);
-    const dispose = () => {
-      l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
-      l.blobs?.geometry.dispose();
-    };
     // a departing object stays drawn (out of picking and the reflections) until its effect is over
-    if (!this.fx?.retire(l.rec, l.holder, l.body, l.blobs, l.model.root, dispose)) dispose();
+    if (aside) this.shelf.set(id, l);
+    else if (!this.fx?.retire(l.rec, l.holder, l.body, l.blobs, l.model.root, () => this.dispose(l))) this.dispose(l);
     this.live.delete(id);
     this.regrow.delete(id);
     if (ITEMS[l.rec.item].canopy || ITEMS[l.rec.item].grid) this.touch(l.rec.x, l.rec.z, Math.max(ROOM_MAX + 2.5, ...Objects.dims(l.rec.item, 0, l.rec).map((v) => v / 2 + 3)));
@@ -667,12 +692,11 @@ export class Objects {
     }
   }
 
-  /** Re-seat every object on the ground after the land changed. */
-  /** Re-seat objects on the ground; with `area` ([x0, z0, x1, z1]) only those whose ground blobs reach into it. */
-  reposition(area?: readonly [number, number, number, number]) {
+  /** Re-seat objects on the ground after the land changed; with `areas` ([x0, z0, x1, z1] each) only those whose ground blobs reach into one. */
+  reposition(areas?: readonly (readonly [number, number, number, number])[]) {
     this.paddies = undefined;
     for (const { rec, model, blobs } of this.live.values()) {
-      if (area && (rec.x < area[0] - BLOB_REACH || rec.x > area[2] + BLOB_REACH || rec.z < area[1] - BLOB_REACH || rec.z > area[3] + BLOB_REACH)) continue;
+      if (areas && !areas.some((a) => rec.x >= a[0] - BLOB_REACH && rec.x <= a[2] + BLOB_REACH && rec.z >= a[1] - BLOB_REACH && rec.z <= a[3] + BLOB_REACH)) continue;
       this.place(model.root, rec);
       if (blobs) this.placeBlobs(blobs, rec);
       if (ITEMS[rec.item].adapts) this.regrow.add(rec.id);
@@ -716,9 +740,14 @@ export class Objects {
   }
 
   clear() { for (const id of [...this.live.keys()]) this.remove(id); this.nextId = 1; this.paddies = undefined; }
-  /** The next id a new object gets; ids below a saved one stay taken (the undo history may still hold them). */
+  /** The next id a new object gets (ids below it stay taken: the undo history may still hold them). */
   get idCursor() { return this.nextId; }
-  set idCursor(n: number) { this.nextId = Math.max(this.nextId, n); }
+  /** Put the objects back in this order, with this id next (a held island, put back just as it was). */
+  arrange(ids: readonly number[], next: number) {
+    const was = this.live;
+    this.live = new Map(ids.flatMap((id) => { const l = was.get(id); return l ? [[id, l] as const] : []; }));
+    this.nextId = next;
+  }
   /** Rebuild the models of the placed objects that match (a tuning change to their builders); records stay as they are. */
   rebuild(match: (item: Rec['item']) => boolean) {
     for (const l of this.live.values()) {
@@ -835,6 +864,6 @@ export class Objects {
 
   setSeason(s: Season) {
     this.season = s;
-    for (const { model } of this.live.values()) model.recolor(s);
+    for (const { model } of [...this.live.values(), ...this.shelf.values()]) model.recolor(s);
   }
 }

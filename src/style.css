@@ -89,6 +89,9 @@ kbd { font: 500 11px/1 var(--f-ui); padding: 2px 5px; border-radius: 4px; backgr
 .done { height: 44px; border-radius: 22px; padding: 0 18px 0 16px; font-size: 15px; font-weight: 700; background: var(--g-pill); display: flex; align-items: center; gap: 8px; }
 .done svg { width: 18px; height: 18px; }
 .done kbd { background: none; color: var(--g-muted); padding: 0; }
+.done.make { background: #f1ece0; color: #23211c; margin-right: 4px; }
+.done.make i { font-style: normal; font-weight: 600; opacity: .6; font-variant-numeric: tabular-nums; }
+@media (hover: hover) { .done.make:hover { background: #fffaf0; } }
 
 /* ---------- the stepped slider (after DialKit's); in the dock the glass pill is its track ---------- */
 .dk { position: relative; width: var(--w, 150px); height: 56px; flex: none; cursor: ew-resize; touch-action: none; border-radius: 28px; }
@@ -249,6 +252,7 @@ canvas.grabbing, canvas.grabbing:active { cursor: grabbing; }
 .tuning .dialkit-button[aria-pressed="true"] { background: #c4c78e; color: #20241c; }
 .tuning button:focus-visible { outline: 2px solid #c4c78e; outline-offset: 2px; }
 
+.cover { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
 /* ---------- the postcard camera: the viewfinder, the shutter's flash and the print ---------- */
 body.capturing .corner, body.capturing .menu, body.capturing .tag, body.capturing .cursor-tip, body.capturing .ground-seal { display: none; }
 .vf { position: fixed; z-index: 4; pointer-events: none; display: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, .1); }
@@ -265,9 +269,27 @@ body.capturing .vf { display: block; }
 .vl span + span::before { content: "·"; margin-right: 10px; }
 .seg { display: flex; gap: 2px; }
 .seg button { height: 44px; padding: 0 15px; border-radius: 22px; display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 500; color: var(--g-muted); transition: background-color .2s, color .2s; }
-.seg button[aria-checked="true"] { background: var(--g-pill); color: var(--g-fg); }
-@media (hover: hover) { .seg button:hover { color: var(--g-fg); } .seg button:hover:not([aria-checked="true"]) { background: var(--g-hover); } }
-.seg .ar { display: inline-block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2.5px; flex: none; }
+.seg button[aria-checked="true"], .seg button[aria-pressed="true"] { background: var(--g-pill); color: var(--g-fg); }
+@media (hover: hover) { .seg button:hover { color: var(--g-fg); } .seg button:hover:not([aria-checked="true"], [aria-pressed="true"]) { background: var(--g-hover); } }
+/* a drop-down's button, and the menu it opens */
+.sel { height: 44px; padding: 0 10px 0 15px; border-radius: 22px; display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 500; font-variant-numeric: tabular-nums; transition: background-color .2s, color .2s, opacity .2s; }
+.sel > svg { width: 16px; height: 16px; margin-left: -3px; opacity: .6; transition: transform .24s var(--ease); }
+.sel[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.sel:disabled { opacity: .4; cursor: default; }
+@media (hover: hover) { .sel:hover:not(:disabled):not([aria-pressed]) { background: var(--g-hover); } }
+.seg button.sel { padding: 0 10px 0 15px; gap: 8px; }
+.pick { z-index: 7; min-width: 216px; padding: 6px; border-radius: 20px; opacity: 0; visibility: hidden; transform: translateY(6px) scale(.97); transition: opacity .14s, transform .18s var(--ease), visibility 0s .18s; }
+.pick.open { opacity: 1; visibility: visible; transform: none; transition: opacity .18s, transform .32s var(--ease), visibility 0s; }
+.pick .r { width: 100%; min-height: 48px; padding: 5px 10px 5px 12px; border-radius: 14px; display: flex; align-items: center; gap: 12px; text-align: left; transition: background-color .15s; }
+.pick .r:disabled { opacity: .45; cursor: default; }
+@media (hover: hover) { .pick .r:hover:not(:disabled) { background: var(--g-hover); } }
+.pick .mk { width: 18px; display: grid; place-items: center; flex: none; }
+.pick .tx { display: flex; flex-direction: column; line-height: 1.25; margin-right: auto; padding-right: 14px; white-space: nowrap; }
+.pick .tx b { font-size: 14.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pick .tx span { font-size: 12.5px; color: var(--g-muted); }
+.pick .ck { width: 18px; height: 18px; flex: none; }
+.pick .ck svg { width: 18px; height: 18px; display: block; }
+.ar { display: inline-block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2.5px; flex: none; }
 .shoot { width: 44px; height: 44px; border-radius: 50%; background: var(--seal); flex: none; margin: 0 2px;
   box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .18), 0 1px 2px rgba(120, 30, 15, .35); transition: transform .16s var(--ease), filter .15s; }
 @media (hover: hover) { .shoot:hover { filter: brightness(1.08); } }
@@ -285,27 +307,28 @@ body.capturing .vf { display: block; }
 .lreset { height: 30px; padding: 0 12px; border-radius: 10px; font-size: 13px; color: var(--g-muted); transition: background-color .15s, color .15s; }
 @media (hover: hover) { .lreset:hover { background: var(--g-hover); color: var(--g-fg); } }
 /* a moment: its length, the filming ring round the shutter, and the clips so far in a strip above the dock */
-.len { height: 44px; min-width: 52px; padding: 0 14px; border-radius: 22px; margin: 0 4px 0 6px; font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; background: var(--g-track); transition: background-color .15s; }
-@media (hover: hover) { .len:hover { background: var(--g-hover); } }
-.seg.fmt.locked button:not([aria-checked="true"]) { opacity: .35; cursor: default; }
+.sel.len { padding: 0 9px 0 14px; margin: 0 4px 0 6px; font-weight: 700; background: var(--g-track); }
+.rec-t { min-width: 48px; text-align: center; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .shoot.busy { cursor: default; background: conic-gradient(var(--seal) calc(var(--p, 0) * 1turn), rgba(255, 255, 255, .16) 0); box-shadow: none; }
 .shoot.busy::after { content: ""; display: block; width: 32px; height: 32px; margin: 6px; border-radius: 50%; background: var(--g-bg); }
+.shoot.stop { cursor: pointer; }
+.shoot.stop::after { background: linear-gradient(var(--seal), var(--seal)) center / 14px 14px no-repeat, var(--g-bg); }
 body.filming canvas { pointer-events: none; }
 body.filming .vl b::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--seal); vertical-align: 1px; animation: rec 1s ease-in-out infinite alternate; }
 @keyframes rec { to { opacity: .3; } }
-.tray { left: 50%; bottom: 96px; z-index: 5; padding: 8px; border-radius: 22px; display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 112px); overflow-x: auto; scrollbar-width: none;
+.tray { position: fixed; left: 50%; bottom: 96px; z-index: 5; display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 112px); overflow-x: auto; scrollbar-width: none;
   opacity: 0; visibility: hidden; transform: translateX(-50%) translateY(8px); transition: opacity .2s, transform .3s var(--ease), visibility 0s .3s; }
 .tray.open { opacity: 1; visibility: visible; transform: translateX(-50%); transition: opacity .2s, transform .4s var(--spring), visibility 0s; }
 .panel.open ~ .tray, body.printing .tray { opacity: 0; visibility: hidden; pointer-events: none; }
 body.filming .tray { opacity: .5; pointer-events: none; }
-.tray .mk, .tray .clips { display: flex; align-items: center; gap: 8px; flex: none; }
-.tray .clips:not(.on) { display: none; }
-.tray .dk { background: var(--g-track); height: 52px; }
-.tray .seg button:disabled { opacity: .35; cursor: default; }
-.then-one { padding: 0 14px; font-size: 13.5px; color: var(--g-muted); white-space: nowrap; }
-.then-one b { color: var(--g-fg); }
+.from { padding: 0 2px 0 18px; font-size: 14.5px; color: var(--g-muted); }
+.from b { color: var(--g-fg); font-weight: 600; margin-left: 6px; }
 .vl .then { color: #f2c9a0; }
-.tray .clip { position: relative; flex: none; }
+.tray .clip { position: relative; flex: none; touch-action: none; }
+.tray.sorting .clip { transition: transform .22s var(--ease); cursor: grabbing; }
+.tray.sorting .clip.held { transition: none; z-index: 1; }
+.tray .clip.held .cl { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .3), 0 8px 18px -4px rgba(0, 0, 0, .6); }
+.tray.sorting .cx { display: none; }
 .tray .cl { display: block; width: 100%; height: 100%; border-radius: 9px; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); transition: transform .16s var(--ease); }
 .tray .cl:active { transform: scale(.96); }
 .tray .cl img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -313,8 +336,11 @@ body.filming .tray { opacity: .5; pointer-events: none; }
 .tray .cx { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: #2a2e2c; color: var(--g-fg); box-shadow: 0 1px 3px rgba(0, 0, 0, .4); opacity: 0; transition: opacity .15s; }
 .tray .cx svg { width: 12px; height: 12px; }
 .tray .clip:hover .cx, .tray .cx:focus-visible { opacity: 1; }
-.tray .vr { height: 36px; }
-.tray .pb { flex: none; }
+/* a narrow window: the viewfinder's dock keeps its words for what needs them (a lapse's holds a slider more) */
+@media (max-width: 1480px) { body.capturing .dock-bar:has(> [data-key="how-4"]) .fill.lens { padding: 0 18px; } body.capturing .dock-bar:has(> [data-key="how-4"]) .fill.lens span { display: none; } }
+@media (max-width: 1400px) { body.capturing .dock-bar:has(> [data-key="how-4"]) .fill.sc .t { display: none; } }
+@media (max-width: 1310px) { body.capturing .done.make { padding: 0 14px; } body.capturing .done.make span { display: none; } }
+@media (max-width: 1200px) { body.capturing .fill.lens { padding: 0 18px; } body.capturing .fill.lens span, body.capturing .fill.sc .t { display: none; } }
 .flash { position: fixed; inset: 0; z-index: 7; background: #fff; opacity: 0; pointer-events: none; }
 .flash.go { animation: flash .5s ease-out; }
 @keyframes flash { 0% { opacity: .75; } 100% { opacity: 0; } }
@@ -348,5 +374,5 @@ body.printing .vf { opacity: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   .print, .pcard, .print .pf img, .shoot, .focus-mark,
-  .dock-bar *, .pill, .panel, .panel *, .menu, .menu *, .corner, .tag, .ground-seal { animation-duration: 1ms !important; transition-property: opacity, background-color, color !important; }
+  .dock-bar *, .pill, .panel, .panel *, .menu, .menu *, .pick, .corner, .tag, .ground-seal { animation-duration: 1ms !important; transition-property: opacity, background-color, color !important; }
 }

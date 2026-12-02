@@ -9,8 +9,9 @@ import { createPrinter, type Format, type Shot } from './postcard';
  * encoded frames end to end into one file: no re-encoding, near instant, in any order.
  */
 export const FPS = 60;
-/** Clip lengths to choose from (seconds). */
+/** Clip lengths to choose from (seconds), and the most a free one runs to. */
 export const LENGTHS = [3, 5, 10] as const;
+export const FREE_MAX = 60;
 /** H.264 High at level 4.2: 1080p at 60 frames a second, either way up. */
 const CODEC = 'avc1.64002a';
 /** Bits a second: high, so the pixels come through the platforms' own recompression. */
@@ -21,6 +22,8 @@ export interface Clip {
   id: number;
   frames: number;
   packets: Packet[];
+  /** It grows the island from how it was. */
+  lapse: boolean;
   /** A small picture of its first frame (a data URL). */
   poster: string;
 }
@@ -60,34 +63,42 @@ export class Reel {
   }
 
   /**
-   * Record a clip of `frames` frames, each rendered by `step`. `progress` hears 0 … 1; `cancelled` is asked every
-   * frame (a cancelled clip is dropped). Resolves with the clip, or null when cancelled.
+   * Record a clip of `frames` frames, each rendered by `step`. `progress` hears how many are done; `cancelled` is
+   * asked every frame (a cancelled clip is dropped). A `free` clip runs no faster than life, until `free` says it's
+   * over (or `frames` are done). Resolves with the clip, or null when cancelled.
    */
-  async record(frames: number, step: Step, progress: (p: number) => void, cancelled: () => boolean): Promise<Clip | null> {
+  async record(frames: number, step: Step, progress: (done: number) => void, cancelled: () => boolean, o: { lapse?: boolean; free?: () => boolean } = {}): Promise<Clip | null> {
     const enc = await this.open(), printer = this.printer!;
     this.out = []; this.start = this.clock;
-    let poster = '';
+    const began = performance.now();
+    let poster = '', done = 0;
     for (let i = 0; i < frames; i++) {
-      if (cancelled()) break;
+      if (cancelled() || (done && o.free?.())) break;
       const canvas = printer.print(step());
       if (i === 0) poster = thumb(canvas);
       const frame = new VideoFrame(canvas, { timestamp: this.clock, duration: 1e6 / FPS });
       enc.encode(frame, { keyFrame: i === 0 }); // every clip opens on a keyframe, so clips can be joined in any order
       frame.close();
-      this.clock += 1e6 / FPS;
+      this.clock += 1e6 / FPS; done++;
       // let the encoder keep up, and the page show the progress
       while (enc.encodeQueueSize > 4) await new Promise((r) => setTimeout(r, 1));
-      if (i % 6 === 5) { progress((i + 1) / frames); await new Promise((r) => setTimeout(r, 0)); }
+      const wait = o.free ? began + done * 1000 / FPS - performance.now() : 0;
+      if (wait > 4 || i % 6 === 5) { progress(done); await new Promise((r) => setTimeout(r, Math.max(0, wait))); }
     }
     await enc.flush();
     if (cancelled()) { this.out = []; return null; }
-    progress(1);
-    const clip: Clip = { id: this.nextId++, frames, packets: this.out, poster };
+    progress(done);
+    const clip: Clip = { id: this.nextId++, frames: done, lapse: !!o.lapse, packets: this.out, poster };
     this.out = [];
     this.clips.push(clip);
     return clip;
   }
 
+  /** Put a clip at another place in the order. */
+  move(id: number, to: number) {
+    const i = this.clips.findIndex((c) => c.id === id);
+    if (i >= 0) this.clips.splice(Math.max(0, Math.min(this.clips.length - 1, to)), 0, ...this.clips.splice(i, 1));
+  }
   remove(id: number) { const i = this.clips.findIndex((c) => c.id === id); if (i >= 0) this.clips.splice(i, 1); }
 
   /** The clips (all of them, or those given) joined into one MP4. */
@@ -113,6 +124,9 @@ export class Reel {
 
   close() { if (this.encoder && this.encoder.state !== 'closed') this.encoder.close(); this.encoder = null; }
 }
+
+/** A length in seconds, as it's written: 5, 4.3, 12. */
+export const secs = (frames: number) => { const s = frames / FPS; return `${s < 9.95 ? +s.toFixed(1) : Math.round(s)} s`; };
 
 /** A small poster for the clip tray (the frame's first look, 160 pixels on its long side). */
 function thumb(src: HTMLCanvasElement) {

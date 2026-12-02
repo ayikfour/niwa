@@ -4,7 +4,6 @@
  * is doesn't change the pixels: the camera takes in more or less of the island instead (see CameraRig.zoomShot).
  */
 export interface Format {
-  id: 'wide' | 'square' | 'portrait' | 'tall';
   /** The ratio, as it's written. */
   label: string;
   /** Where it's for. */
@@ -13,15 +12,17 @@ export interface Format {
   out: readonly [number, number];
 }
 
-export const FORMATS: readonly Format[] = [
-  { id: 'wide', label: '16:9', use: 'Landscape, for X', out: [1920, 1080] },
-  { id: 'square', label: '1:1', use: 'Square post', out: [1080, 1080] },
-  { id: 'portrait', label: '4:5', use: 'Instagram portrait', out: [1080, 1350] },
-  { id: 'tall', label: '9:16', use: 'Reels and Stories', out: [1080, 1920] },
+/** Each shape lying down and standing up (a square is the same either way). */
+const SQUARE: Format = { label: '1:1', use: 'Square post', out: [1080, 1080] };
+export const FORMATS: readonly (readonly [wide: Format, tall: Format])[] = [
+  [{ label: '16:9', use: 'Landscape, for X', out: [1920, 1080] }, { label: '9:16', use: 'Reels and Stories', out: [1080, 1920] }],
+  [{ label: '5:4', use: 'Landscape post', out: [1350, 1080] }, { label: '4:5', use: 'Instagram portrait', out: [1080, 1350] }],
+  [{ label: '5:3', use: 'Wide post', out: [1800, 1080] }, { label: '3:5', use: 'Tall post', out: [1080, 1800] }],
+  [SQUARE, SQUARE],
 ];
 /**
  * Export pixels per art pixel. Three keeps the pixel art legible after the platforms recompress it, and fits
- * every format exactly (640 × 360, 360 × 360, 360 × 450, 360 × 640 art pixels).
+ * every format exactly (640 × 360, 450 × 360, 600 × 360 and 360 × 360 art pixels, or stood up).
  */
 export const PIXEL = 3;
 

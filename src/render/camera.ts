@@ -4,8 +4,14 @@ import { PPU } from './shared';
 const ZOOM_MIN = 1, ZOOM_MAX = 4; // screen pixels per art pixel (32 art px per tile)
 /** Room the viewfinder leaves around a shot: the label strip above it, the dock below, a margin each side (client px). */
 export const FRAME_TOP = 64, FRAME_BOTTOM = 124, FRAME_SIDE = 56;
-/** How far a shot zooms: the share of the game's art density, out and in. */
-export const SHOT_ZOOM = [0.6, 1.6] as const;
+/** How far a shot zooms: the share of the game's art density, out and in (closer than this, the models and paint show how coarse they are). */
+export const SHOT_ZOOM = [0.6, 3] as const;
+
+/** Seconds the viewfinder takes to change shape, and whether it's to jump there instead. */
+const MORPH_S = 0.42;
+const still = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+/** A view of the island on screen: `w` × `h` art pixels, each `show` screen pixels, centred on (x, y) in client pixels. */
+interface View { w: number; h: number; show: number; x: number; y: number }
 
 /**
  * Orthographic 2:1 camera with 90° rotation steps, pixel-snapped rendering and
@@ -34,10 +40,19 @@ export class CameraRig {
    * centred on `center`; the lens (tilt-shift, vignette) is framed on the shot as the export will see it.
    */
   private frame: { w: number; h: number; lens: number } | null = null;
-  /** Screen pixels per art pixel the shot is shown at, and where its middle is (client pixels). */
-  show = 1;
+  /**
+   * What shows now, and what it's on its way to: the viewfinder glides from one shape to the next (and from the full
+   * view and back), its edge and the picture within it moving together; the picture is rendered large enough for both.
+   */
+  private view: View = { w: 1, h: 1, show: 1, x: 0, y: 0 };
+  private rest: View = { w: 1, h: 1, show: 1, x: 0, y: 0 };
+  private morph: { from: View; zoom: number; t: number } | null = null;
+  /** The viewfinder is being put away (the frame stays until the picture fills the screen again). */
+  private leaving = false;
+  /** Screen pixels per art pixel as shown now, and where the picture's middle is (client pixels). */
+  get show() { return this.view.show; }
   /** More room kept below the shot (a moment's clip tray sits there), client pixels. */
-  frameRoom = 0;
+  private frameRoom = 0;
   readonly center = new THREE.Vector2();
   /**
    * How close the shot is: art pixels per world unit as a share of the game's own (1 = as the island is drawn in
@@ -63,21 +78,56 @@ export class CameraRig {
   get quarter() { return (((Math.round((this.azTarget - Math.PI / 4) / (Math.PI / 2))) % 4) + 4) % 4; }
 
   resize() {
-    this.renderer.setSize(innerWidth, innerHeight);
-    const f = this.frame;
-    const rw = f ? f.w * this.k + 4 : Math.ceil(innerWidth * this.k / this.rtPixel) + 4, rh = f ? f.h * this.k + 4 : Math.ceil(innerHeight * this.k / this.rtPixel) + 4;
+    // (setting the canvas's size reallocates it, even to the same)
+    const el = this.renderer.domElement, px = this.renderer.getPixelRatio();
+    if (el.width !== Math.floor(innerWidth * px) || el.height !== Math.floor(innerHeight * px)) this.renderer.setSize(innerWidth, innerHeight);
+    const f = this.frame, g = this.rest = this.restNow();
+    if (!this.morph) this.view = g;
+    const m = this.morph ? this.morph.from : g, even = (v: number) => Math.ceil(v / 2) * 2;
+    const rw = f ? even(Math.max(m.w, g.w)) * this.k + 4 : Math.ceil(innerWidth * this.k / this.rtPixel) + 4;
+    const rh = f ? even(Math.max(m.h, g.h)) * this.k + 4 : Math.ceil(innerHeight * this.k / this.rtPixel) + 4;
     this.rt.setSize(rw, rh);
     const u = this.post.uniforms, dpr = this.renderer.getPixelRatio();
     u.uRes.value.set(rw, rh); u.uScreen.value.set(innerWidth, innerHeight); u.uDpr.value = dpr;
-    if (f) {
-      // the shot fills the room between a strip at the top (its label) and the dock, as large as fits: every
-      // format as tall as the screen allows (the preview may round its pixels unevenly; the export never does)
-      const top = FRAME_TOP, bottom = FRAME_BOTTOM + this.frameRoom, aw = innerWidth - 2 * FRAME_SIDE, ah = innerHeight - top - bottom;
-      this.show = Math.min(aw / f.w, ah / f.h);
-      this.center.set(Math.round(innerWidth / 2), Math.round(top + ah / 2));
-    } else this.center.set(innerWidth / 2, innerHeight / 2);
+    this.center.set(this.view.x, this.view.y);
     u.uCenter.value.set(this.center.x, innerHeight - this.center.y);
     this.fitCamera();
+  }
+
+  /** The view as it is once nothing's moving: the shot in its place, or the whole screen. */
+  private restNow(): View {
+    const f = this.leaving ? null : this.frame, full = this.dispScale;
+    if (!f) return { w: innerWidth / full, h: innerHeight / full, show: full, x: innerWidth / 2, y: innerHeight / 2 };
+    // the shot fills the room between a strip at the top (its label) and the dock, as large as fits: every
+    // format as tall as the screen allows (the preview may round its pixels unevenly; the export never does)
+    const top = FRAME_TOP, bottom = FRAME_BOTTOM + this.frameRoom, aw = innerWidth - 2 * FRAME_SIDE, ah = innerHeight - top - bottom;
+    return { w: f.w, h: f.h, show: Math.min(aw / f.w, ah / f.h), x: Math.round(innerWidth / 2), y: Math.round(top + ah / 2) };
+  }
+  /** Set off for the new resting view from what shows now. */
+  private setOff() {
+    this.morph = still?.matches ? null : { from: { ...this.view }, zoom: this.shotZoom, t: 0 };
+    if (!this.morph) this.arrive(); else this.resize();
+  }
+  private arrive() {
+    this.morph = null;
+    if (this.leaving) { this.leaving = false; this.frame = null; }
+    if (this.frame) this.shotZoom = this.shotZoomTo;
+    this.resize();
+  }
+  /** The viewfinder is changing shape. */
+  get morphing() { return this.morph !== null; }
+  /** Get to the resting view at once (a film is about to start). */
+  endMorph() { if (this.morph) this.arrive(); }
+  /** Where the shot shows on screen (client pixels): now, or (`rest`) once it's still. */
+  shotRect(rest = false) {
+    const v = rest ? this.rest : this.view, w = v.w * v.show, h = v.h * v.show;
+    return { x: v.x - w / 2, y: v.y - h / 2, w, h };
+  }
+  /** Keep `px` more room below the shot. */
+  setRoom(px: number) {
+    if (px === this.frameRoom) return;
+    this.frameRoom = px;
+    if (this.shot) this.setOff();
   }
 
   /** Art pixels per world unit, as rendered now (the shot's zoom changes it while framing). */
@@ -92,6 +142,7 @@ export class CameraRig {
 
   /** Zoom the shot by `factor`, or to `to`; it glides there unless `instant`. */
   zoomShot(factor: number, to?: number, instant = false) {
+    if (this.leaving) return;
     const z = Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], to ?? this.shotZoomTo * factor));
     if (z === this.shotZoomTo && !instant) return;
     this.shotZoomTo = z;
@@ -99,15 +150,26 @@ export class CameraRig {
     this.onShotZoom?.(z);
   }
 
-  /** Frame a shot of `w` × `h` art pixels (null: back to the full view). */
-  setFrame(f: { w: number; h: number; lens: number } | null) {
-    this.frame = f;
-    this.resize();
+  /** Frame a shot of `w` × `h` art pixels (null: back to the full view), gliding there from what shows now. */
+  setFrame(f: { w: number; h: number; lens: number } | null, zoom?: number) {
+    if (!f) {
+      if (!this.shot) return;
+      this.leaving = true; this.shotZoomTo = 1;
+    } else {
+      const was = this.frame;
+      if (!was) this.view = this.restNow();
+      if (was && !this.leaving && was.w === f.w && was.h === f.h && was.lens === f.lens) return;
+      if (!was) this.shotZoom = this.shotZoomTo = 1; // (from the full view, as close as it is)
+      this.frame = f; this.leaving = false;
+      if (zoom !== undefined) this.shotZoomTo = Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], zoom));
+    }
+    this.setOff();
   }
-  /** The shot being framed (null: the full view). */
-  get shot() { return this.frame; }
+  /** The shot being framed (null: the full view, or on the way back to it). */
+  get shot() { return this.leaving ? null : this.frame; }
 
   setZoom(z: number) {
+    if (this.leaving) return;
     if (this.frame) { if (z !== this.zoom) this.zoomShot(z > this.zoom ? 1.15 : 1 / 1.15); return; }
     z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
     if (z === this.zoom) return;
@@ -176,17 +238,31 @@ export class CameraRig {
       this.dispScale = this.zoomFrom + (this.zoom - this.zoomFrom) * e;
       if (this.zoomT === 1) { this.dispScale = this.zoom; this.rtPixel = this.zoom; this.resize(); }
     }
-    if (this.frame && this.shotZoom !== this.shotZoomTo) {
+    if (this.morph) {
+      const m = this.morph, g = this.rest;
+      m.t = Math.min(1, m.t + dt / MORPH_S);
+      if (m.t === 1) this.arrive();
+      else {
+        const e = 1 - Math.pow(1 - m.t, 4), mix = (a: number, b: number) => a + (b - a) * e;
+        const show = mix(m.from.show, g.show); // (the shot's size in art pixels then stays between the two, within what's rendered)
+        this.view = { w: mix(m.from.w * m.from.show, g.w * g.show) / show, h: mix(m.from.h * m.from.show, g.h * g.show) / show, show, x: mix(m.from.x, g.x), y: mix(m.from.y, g.y) };
+        this.shotZoom = m.zoom * Math.pow(this.shotZoomTo / m.zoom, e);
+        this.center.set(this.view.x, this.view.y);
+        this.post.uniforms.uCenter.value.set(this.center.x, innerHeight - this.center.y);
+        this.fitCamera();
+      }
+    } else if (this.frame && this.shotZoom !== this.shotZoomTo) {
       // the shot's zoom glides (by ratio, so zooming in and out feel the same), then lands exactly
       const k = 1 - Math.exp(-dt * 12), r = Math.log(this.shotZoomTo / this.shotZoom);
       this.shotZoom = Math.abs(r) < 0.002 ? this.shotZoomTo : this.shotZoom * Math.exp(r * k);
       this.fitCamera();
     }
-    const u = this.post.uniforms, f = this.frame;
+    const u = this.post.uniforms, f = this.frame, v = this.view;
     // the lens is set in output pixels: screen pixels normally, the export's pixels while framing a shot
-    u.uScale.value = (f ? f.lens : this.dispScale) / this.k;
-    u.uShow.value = (f ? this.show : this.dispScale) / this.k;
-    if (f) u.uView.value.set(f.w * this.k / 2, f.h * this.k / 2);
+    u.uScale.value = (this.shot ? this.shot.lens : this.dispScale) / this.k;
+    u.uShow.value = (f ? v.show : this.dispScale) / this.k;
+    if (f) u.uClip.value.set(v.w * v.show / 2, v.h * v.show / 2); else u.uClip.value.set(1e6, 1e6);
+    if (f) u.uView.value.set(v.w * this.k / 2, v.h * this.k / 2);
     else u.uView.value.set(innerWidth / 2 / u.uShow.value, innerHeight / 2 / u.uShow.value);
 
     const c = this.camera, R = 60, t = this.target;

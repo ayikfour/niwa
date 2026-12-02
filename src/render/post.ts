@@ -65,7 +65,7 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       // uScale: output pixels per render pixel (the lens is set in those); uShow: screen pixels per render pixel, and
       // uCenter: where the image's middle shows (device-independent pixels, from the bottom left); uView: half the
       // framed view in render pixels (the screen, or a viewfinder's shot), which the focus and vignette are set on
-      uShow: { value: 4 }, uCenter: { value: new THREE.Vector2() }, uView: { value: new THREE.Vector2(1, 1) },
+      uShow: { value: 4 }, uCenter: { value: new THREE.Vector2() }, uClip: { value: new THREE.Vector2(1e6, 1e6) }, uView: { value: new THREE.Vector2(1, 1) },
       uEdges: { value: 1 }, uEdge: { value: 0.35 / 300 }, uRim: { value: 0.15 }, uRimColor: { value: new THREE.Vector3(1, 1, 0.9) },
       uOutline: { value: 1 }, uTopOutline: { value: 0.6 }, uOutlineColor: { value: new THREE.Vector3(0.66, 0.68, 0.76) },
       uShafts: { value: 0.3 }, uShaftDir: { value: new THREE.Vector2(1, 0) }, uShaftWidth: { value: 26 }, uShaftSpeed: { value: 0.25 },
@@ -261,14 +261,14 @@ export function createPost(rt: THREE.WebGLRenderTarget) {
       }`,
   });
   const up = new THREE.ShaderMaterial({
-    uniforms: { tArt: { value: art.texture }, uRes: u.uRes, uCenter: u.uCenter, uOffset: u.uOffset, uShow: u.uShow, uDpr: u.uDpr },
+    uniforms: { tArt: { value: art.texture }, uRes: u.uRes, uCenter: u.uCenter, uOffset: u.uOffset, uShow: u.uShow, uDpr: u.uDpr, uClip: u.uClip },
     vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
-    fragmentShader: `uniform sampler2D tArt; uniform vec2 uRes; uniform vec2 uCenter; uniform vec2 uOffset; uniform float uShow; uniform float uDpr;
+    fragmentShader: `uniform sampler2D tArt; uniform vec2 uRes; uniform vec2 uCenter; uniform vec2 uOffset; uniform float uShow; uniform float uDpr; uniform vec2 uClip;
       void main(){
         vec2 css = gl_FragCoord.xy / uDpr;
         vec2 px = floor((css - uCenter) / uShow + uRes * 0.5 + uOffset);
-        // past the image (a viewfinder's shot is smaller than the screen): the page's own dark
-        if (any(lessThan(px, vec2(0.0))) || any(greaterThanEqual(px, uRes))) { gl_FragColor = vec4(0.082, 0.098, 0.102, 1.0); return; }
+        // past the image (a viewfinder's shot is smaller than the screen) or its edge: the page's own dark
+        if (any(greaterThan(abs(css - uCenter), uClip)) || any(lessThan(px, vec2(0.0))) || any(greaterThanEqual(px, uRes))) { gl_FragColor = vec4(0.082, 0.098, 0.102, 1.0); return; }
         gl_FragColor = texture2D(tArt, (px + 0.5) / uRes);
       }`,
   });

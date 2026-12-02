@@ -568,6 +568,14 @@ export class Fx {
     r.dispose?.();
   }
 
+  /** End every effect at once: what's arriving is there, what's leaving is gone, and the dust with them. */
+  still() {
+    for (const r of [...this.runs.values()]) this.finish(r);
+    for (const r of this.leaving) this.free(r);
+    for (const k of this.chunks) k.restore();
+    this.leaving = []; this.chunks = []; this.puffs = [];
+  }
+
   /** `px`: render pixels per art pixel. */
   update(dt: number, px: number) {
     dt = Math.max(0, dt) * F.slowMotion;

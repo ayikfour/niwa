@@ -19,6 +19,8 @@ export const ICON = {
   film: line('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/>'),
   download: line('<path d="M12 4v11"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20h14"/>'),
   copy: line('<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5A2 2 0 0 0 13.5 4.5h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>'),
+  turn: line('<rect x="3.5" y="11" width="17" height="9.5" rx="2" opacity=".45"/><rect x="3.5" y="3.5" width="9.5" height="17" rx="2"/><path d="M16 3.5a4.5 4.5 0 0 1 4.5 4.5"/><path d="m18.6 6.4 1.9 1.9 1.9-1.9" transform="translate(-.2 .2)"/>'),
+  chevron: line('<path d="m7 10 5 5 5-5"/>'),
   close: line('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>'),
   dice: line('<rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M9 9h.01M15 15h.01M15 9h.01M9 15h.01"/>'),
 } as const;

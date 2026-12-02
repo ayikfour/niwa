@@ -141,6 +141,14 @@ export class BridgeFx {
     return true;
   }
 
+  /** End every bridge's coming and going at once. */
+  still() {
+    this.events = [];
+    const over = Math.max(this.clock, ...this.ends.values(), ...this.ghosts.map((g) => g.end));
+    this.clock = over;
+    this.update(0);
+  }
+
   /** dt: seconds. */
   update(dt: number) {
     if (!this.ends.size && !this.ghosts.length) { U.uBuildOn.value = 0; return; }

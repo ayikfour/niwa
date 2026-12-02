@@ -88,6 +88,8 @@ export class EditLog {
   private restart = false;
   /** A segment is being begun (batches wait for it). */
   private opening = false;
+  /** Goes up with each thing logged (what reads the log knows when to read it again). */
+  version = 0;
   /** The island as it loaded: a new segment from `start` begins here, even if edits came while the log opened. */
   private initial: { base: Segment['base']; print: string };
 
@@ -127,7 +129,7 @@ export class EditLog {
       return;
     }
     const e = this.diff(mid);
-    if (e) { this.buffer.push(e); this.later(); }
+    if (e) { this.buffer.push(e); this.version++; this.later(); }
   }
 
   /** How much is logged (for the debug handle). */
@@ -136,6 +138,11 @@ export class EditLog {
     const tx = this.db.transaction(['segments', 'entries']);
     const [segments, entries] = await Promise.all([req(tx.objectStore('segments').count()), req(tx.objectStore('entries').count())]);
     return { on: true, segment: this.seg, segments, entries: entries + this.buffer.length, unwritten: this.buffer.length };
+  }
+  /** Is there anything in this segment yet (without reading it)? */
+  async any() {
+    if (this.buffer.some((e) => e.seg === this.seg)) return true;
+    return !!this.db && await req(this.db.transaction('entries').objectStore('entries').index('seg').count(this.seg)) > 0;
   }
   /** A segment and its entries, in order (what a replay reads). */
   async read(seg = this.seg): Promise<{ segment: Segment; entries: Entry[] } | null> {
@@ -200,7 +207,7 @@ export class EditLog {
 
   /** Begin a segment from `base` (whose fingerprint is `print`); what's noted after it belongs to it. */
   private async newSegment(base: Segment['base'], print: string) {
-    this.fresh = true;
+    this.fresh = true; this.version++;
     if (!this.db) return;
     await this.flush(); // what came before belongs to the old segment
     const pending = this.buffer.length; // (none, unless noted while that wrote)
@@ -210,7 +217,7 @@ export class EditLog {
       const id = await req(tx.objectStore('segments').add({ started: Date.now(), base } as Segment)) as number;
       tx.objectStore('state').put({ seg: id, print }, 'tail');
       await done(tx);
-      this.seg = id;
+      this.seg = id; this.version++;
       this.buffer.forEach((e, i) => { if (i >= pending || e.seg === 0) e.seg = id; });
     } finally { this.opening = false; }
     if (this.buffer.length) this.later();

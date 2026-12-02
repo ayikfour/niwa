@@ -314,6 +314,8 @@ let drawn = landState(), refreshedAt = 0;
 let landQuiet = false;
 type Rect = [number, number, number, number];
 const grow = (r: TileRect, n: number): Rect => [Math.max(0, r[0] - n), Math.max(0, r[1] - n), Math.min(N - 1, r[2] + n), Math.min(N - 1, r[3] + n)];
+/** Mark the tiles of `from`, and those within `n` of them. */
+const spreadTiles = (out: Uint8Array, from: Uint8Array, n: number) => { for (const area of tileRegions(from)) markTiles(out, area, n); };
 const worldBox = (r: TileRect) => [r[0] - HALF, r[1] - HALF, r[2] + 1 - HALF, r[3] + 1 - HALF] as const;
 /** Is there water (painted or derived) on any tile of a block? */
 const waterIn = (r: TileRect) => { for (let z = r[1]; z <= r[3]; z++) for (let x = r[0]; x <= r[2]; x++) if (world.isWater(x, z) || world.isPainted(x, z)) return true; return false; };
@@ -331,11 +333,14 @@ function refreshLand(): boolean {
 function refreshLandNow(): boolean {
   worldDirty = false;
   const was = drawn, now = landState();
-  let land: Rect | null = null, deco: Rect | null = null, paths: Rect | null = null;
+  // what changed, tile by tile (a wide edit may be a few scattered spots): the ground, what stands on it, the paths
+  const land = new Uint8Array(N * N), deco = new Uint8Array(N * N), paths = new Uint8Array(N * N);
+  let anyLand = false, anyDeco = false, anyPaths = false;
   let fenceChanged = false, bridgeChanged = false, pinned = false, onlyPinned = true;
   let stairsNear = false;
   // where rice fields were laid, lifted or cleared: the plots around may split or join anew (see paddyPlan)
-  let paddies: Rect | null = null;
+  const paddies = new Uint8Array(N * N);
+  let anyPaddies = false;
   const banks = new Uint8Array(N * N), outlines = new Uint8Array(N * N), repaint = new Uint8Array(N * N);
   const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone || v === Surface.Gravel || v === Surface.Paddy; // drawn in the path image
   // A tile turning between grass, dirt and stone on flat ground (no level change or bridge beside it) can't move
@@ -358,7 +363,6 @@ function refreshLandNow(): boolean {
   };
   const surfOnly = new Uint8Array(N * N);
   let anySurfOnly = false;
-  const mark = (r: Rect | null, x: number, z: number): Rect => r ? [Math.min(r[0], x), Math.min(r[1], z), Math.max(r[2], x), Math.max(r[3], z)] : [x, z, x, z];
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
     const leveled = was.h[t] !== now.h[t], surfaced = was.surf[t] !== now.surf[t], padChanged = was.pinned[t] !== now.pinned[t];
@@ -366,13 +370,13 @@ function refreshLandNow(): boolean {
     const landed = was.land[t] !== now.land[t];
     if (landed) markTiles(outlines, [x, z, x, z], 3);
     if (surfaced && !leveled && !padChanged && !landed && walkable(was.surf[t]) && walkable(now.surf[t]) && flatAround(x, z) && !nearStairs(x, z)) {
-      paths = mark(paths, x, z); surfOnly[t] = 1; anySurfOnly = true;
+      paths[t] = 1; anyPaths = true; surfOnly[t] = 1; anySurfOnly = true;
     } else if (leveled || surfaced || padChanged || landed) {
-      land = mark(land, x, z);
+      land[t] = 1; anyLand = true;
       if (leveled || surfaced || landed) onlyPinned = false;
       if (surfaced || leveled) stairsNear ||= nearStairs(x, z);
-      if (pathy(was.surf[t]) || pathy(now.surf[t])) paths = mark(paths, x, z);
-      if (was.surf[t] === Surface.Paddy || now.surf[t] === Surface.Paddy) paddies = mark(paddies, x, z);
+      if (pathy(was.surf[t]) || pathy(now.surf[t])) { paths[t] = 1; anyPaths = true; }
+      if (was.surf[t] === Surface.Paddy || now.surf[t] === Surface.Paddy) { paddies[t] = 1; anyPaddies = true; }
       pinned ||= padChanged;
     }
     if (was.bridge[t] !== now.bridge[t] || was.bridgeKind[t] !== now.bridgeKind[t]) {
@@ -380,18 +384,19 @@ function refreshLandNow(): boolean {
       if (pathy(was.surf[t]) || pathy(now.surf[t])) markTiles(repaint, [x, z, x, z], 3);
     }
     if (was.fence[t] !== now.fence[t]) fenceChanged = true;
-    if (was.bund[t] !== now.bund[t]) paddies = mark(paddies, x, z); // a bund raised or taken away: the field's plots change
+    if (was.bund[t] !== now.bund[t]) { paddies[t] = 1; anyPaddies = true; } // a bund raised or taken away: the field's plots change
     if (was.canal[t] !== now.canal[t]) {
       // a canal dug or filled in: its paint and grass, and the field it ends at (whose gate comes or goes)
-      paths = mark(paths, x, z); paddies = mark(paddies, x, z);
+      paths[t] = 1; paddies[t] = 1; anyPaths = anyPaddies = true;
       surfOnly[t] = 1; anySurfOnly = true;
     }
-    if (was.fence[t] !== now.fence[t] || was.occ[t] !== now.occ[t]) deco = mark(deco, x, z); // grass only grows around these
+    if (was.fence[t] !== now.fence[t] || was.occ[t] !== now.occ[t]) { deco[t] = 1; anyDeco = true; } // grass only grows around these
   }
   for (let i = 0; i < HN * HN; i++) if (was.hill[i] !== now.hill[i]) { // hills (an undone sculpt stroke)
     onlyPinned = false;
     const gx = i % HN, gz = (i / HN) | 0;
-    land = mark(mark(land, Math.min(N - 1, Math.floor(gx / K)), Math.min(N - 1, Math.floor(gz / K))), Math.max(0, Math.ceil(gx / K) - 1), Math.max(0, Math.ceil(gz / K) - 1));
+    for (const z of [Math.max(0, Math.ceil(gz / K) - 1), Math.min(N - 1, Math.floor(gz / K))]) for (const x of [Math.max(0, Math.ceil(gx / K) - 1), Math.min(N - 1, Math.floor(gx / K))]) land[z * N + x] = 1;
+    anyLand = true;
   }
   // Compare the actual landings, including neighbouring lanes whose shared height
   // changed. The span itself can change without touching ground, grass or water.
@@ -407,14 +412,14 @@ function refreshLandNow(): boolean {
   };
   changedLandings(was.landings, now.landings);
   drawn = now;
-  if (paths) markTiles(repaint, paths, 3);
+  spreadTiles(repaint, paths, 3);
   // the rice in every field touched, all of it (a field's rows are laid out over its whole extent, and the notches
   // to the fields above and below it hang on them too), and in the fields beside ground that moved (a field's edge
   // follows the lip of a step beside it)
   const fields = new Uint8Array(N * N);
-  if (paddies) markTiles(fields, paddies, 1);
-  if (land) markTiles(fields, land, 2);
-  if (paddies || land) {
+  spreadTiles(fields, paddies, 1);
+  spreadTiles(fields, land, 2);
+  if (anyPaddies || anyLand) {
     const isField = (i: number) => world.surf[i] === Surface.Paddy && world.land[i] > 0;
     const q: number[] = [];
     for (let i = 0; i < fields.length; i++) { fields[i] = fields[i] && isField(i) ? 1 : 0; if (fields[i]) q.push(i); }
@@ -430,23 +435,25 @@ function refreshLandNow(): boolean {
   const pathRepaints = () => tileRegions(repaint);
   const ground = banks.slice();
   // (around a flight of steps, as far as it may reach: its ground follows the tiles about its head and foot)
-  if (land) markTiles(ground, land, stairsNear ? 4 : 1);
+  spreadTiles(ground, land, stairsNear ? 4 : 1);
   const groundAreas = tileRegions(ground);
   if (!groundAreas.length) {
     const repaints = pathRepaints();
-    if (fenceChanged || repaints.length) features.build(repaints, [], paths ? [paths] : []); // the ground didn't move
+    if (fenceChanged || repaints.length) features.build(repaints, [], anyPaths ? tileRegions(paths) : []); // the ground didn't move
     else if (bridgeChanged) features.rebuildBridges();
     for (const area of repaints) objects.reconsider(worldBox(area)); // a house may turn its door to a new path
-    if (deco) {
+    if (anyDeco) {
       // A building pad or fence came or went: the wear around it changes too.
-      const area = grow(deco, 2);
-      ecology.refresh([area]); terrain.retint([area]);
-      objects.reconsider(worldBox(area));
-      grass.rebuild(area); snowDirty = true;
+      const around = new Uint8Array(N * N);
+      spreadTiles(around, deco, 2);
+      const areas = tileRegions(around);
+      ecology.refresh(areas); terrain.retint(areas);
+      for (const area of areas) objects.reconsider(worldBox(area));
+      grass.rebuildAreas(areas); snowDirty = true;
     }
     if (anySurfOnly) surfaceChanged(surfOnly);
-    if (paddies) grass.rebuildAreas(tileRegions(fields)); // (bunds alone: the rice in the fields they divide)
-    return bridgeChanged || !!deco;
+    if (anyPaddies) grass.rebuildAreas(tileRegions(fields)); // (bunds alone: the rice in the fields they divide)
+    return bridgeChanged || anyDeco;
   }
 
   waterTiles = -1;
@@ -469,7 +476,7 @@ function refreshLandNow(): boolean {
   // Moisture is felt about two tiles from water and wear beside paths and pads: refresh the conditions that far out.
   const ecoTiles = updated.slice();
   for (const area of updatedAreas) markTiles(ecoTiles, area, 2);
-  if (deco) markTiles(ecoTiles, deco, 2);
+  spreadTiles(ecoTiles, deco, 2);
   const ecoAreas = tileRegions(ecoTiles);
   // Mid-stroke only the ground under the brush is kept right; the growing conditions and ground tints further
   // out (and the grass, fireflies there) catch up once the stroke ends (see catchUp).
@@ -493,20 +500,20 @@ function refreshLandNow(): boolean {
   const repaints = pathRepaints();
   const groundedFeatures = updated.some((dirty, t) => dirty && (pathy(now.surf[t]) || was.fence[t] || now.fence[t] ||
     bankMouths(world, t % N, Math.floor(t / N)).length));
-  if (fenceChanged || repaints.length || groundedFeatures) features.build(repaints, updatedAreas, paths ? [paths] : []);
+  if (fenceChanged || repaints.length || groundedFeatures) features.build(repaints, updatedAreas, anyPaths ? tileRegions(paths) : []);
   else if (bridgeChanged || wet || updated.some((dirty, t) => dirty && now.bridge[t])) features.rebuildBridges();
 
   const grassTiles = updated.slice();
   for (const area of updatedAreas) markTiles(grassTiles, area, 1);
   for (let i = 0; i < grassTiles.length; i++) grassTiles[i] ||= ecoTiles[i] || fields[i];
-  if (deco) markTiles(grassTiles, deco, 1);
+  spreadTiles(grassTiles, deco, 1);
   if (anySurfOnly) surfaceChanged(surfOnly);
   if (stroking) {
     // grass on the edited tiles themselves now (so none pokes out of fresh water), the ring around them later
     grass.rebuildAreas(updatedAreas);
     for (let i = 0; i < grassTiles.length; i++) pending.grass[i] ||= grassTiles[i];
   } else grass.rebuildAreas(tileRegions(grassTiles));
-  for (const area of updatedAreas) objects.reposition(worldBox(area));
+  objects.reposition(updatedAreas.map(worldBox));
   if (!stroking) ambient.placeFlies();
   snowDirty = true;
   return true;
@@ -550,6 +557,56 @@ function catchUp() {
   catchStage++;
 }
 
+/** An island from the edit log shows (see ThenNow), or grew a little: refresh what its land and objects reach. */
+function refreshShown() {
+  refreshEdits();
+  refreshShade(); refreshAround(); refreshDoors();
+  if (mirrorKey() !== waterSaw) waterLifeDirty = true;
+  const g = gravelKey(); if (g !== gravelSaw) { gravelSaw = g; features.repaintGravel(); }
+  snowDirty = true;
+}
+/** The camera is being put away; when an island from the past last went on show. */
+let closing = false, stagedAt = 0;
+/** Put the real island back, if one from the past shows. */
+function putBack() { if (thenNow?.holding) { stagedAt = performance.now(); thenNow.restore(); scheduleSave(); } }
+/** Finish putting the camera away: the real island back, and edits taken again. */
+function putAway() {
+  if (!closing) return;
+  closing = false; covering = null; rig.endMorph(); putBack(); tools.paused = false;
+}
+/**
+ * Another island is about to be put on show, which may hold up a frame or two: what's on screen stays up as a still
+ * meanwhile, and fades into it (`covering`: what to do, once this frame's picture is taken).
+ */
+let covering: (() => void) | null = null;
+function cover(swap: () => void) { covering = swap; }
+function takeCover() {
+  const from = renderer.domElement, still = document.createElement('canvas');
+  still.width = from.width; still.height = from.height; still.className = 'cover';
+  still.getContext('2d')!.drawImage(from, 0, 0);
+  from.after(still);
+  const swap = covering;
+  // (the still is on screen first; whatever replaced or dropped the swap meanwhile stands)
+  setTimeout(() => {
+    if (covering === swap) { covering = null; swap!(); }
+    const fade = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280;
+    setTimeout(() => { still.style.transition = `opacity ${fade}ms ease-out`; still.style.opacity = '0'; setTimeout(() => still.remove(), fade + 40); }, 40);
+  }, 34);
+  coveringAt = performance.now();
+}
+let coveringAt = -Infinity;
+/** End the edit effects still playing (land settling, things arriving and leaving). */
+function stillEffects() {
+  if (terrain.settling) { terrain.updateSettle(1e3); U.uSettleOn.value = 0; objects.rideLand(null); }
+  fx.still(); bridgeFx.still();
+}
+/** Do all that's left for later at once (a film's every frame is a finished one; live play spreads it over frames). */
+function finishRefresh() {
+  while (pending.any) catchUp();
+  features.update(Infinity);
+  if (waterLifeDirty) refreshWaterLife();
+}
+
 const rig = new CameraRig(renderer, rt, post.mat, HALF);
 if (BRIDGE_STUDY && ['raised', 'underpass', 'underpass-edge', 'underpass-wide', 'junction', 'junction-wood', 'staggered-raised', 'staggered-ends'].includes(studyArgs.get('bridges') ?? '')) rig.target.y = 1.5;
 if (BRIDGE_STUDY && studyArgs.get('bridges') === 'staggered-ends') rig.setZoom(3);
@@ -560,7 +617,7 @@ const tools = new Tools(scene, world, objects, history, rig, renderer.domElement
 const editLog = HOUSE_STUDY || BRIDGE_STUDY ? null : new EditLog(world, objects, () => [rig.target.x, rig.target.z, rig.quarter]);
 void editLog?.start();
 /** The island as it was (Then & now moments), shown from the edit log and grown back into what it is. */
-const thenNow = editLog ? new ThenNow({ world, objects, fx, log: editLog, rebuild: () => refreshWorld(), landChanged: () => { worldDirty = true; } }) : null;
+const thenNow = editLog ? new ThenNow({ world, objects, fx, log: editLog, refresh: () => refreshShown(), still: () => stillEffects() }) : null;
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
@@ -604,15 +661,16 @@ function refreshDoors() {
 }
 
 // ---------- autosave ----------
-let saveTimer = 0;
+let saveTimer = 0, savePending = false;
 function saveNow() {
   clearTimeout(saveTimer);
   if (HOUSE_STUDY || BRIDGE_STUDY) return;
   if (thenNow?.holding) return; // an island from the past is showing: the real one is held aside, and is what's saved
+  savePending = false;
   writeSave(world, objects.records, { hour: clock.hour, day: clock.day, speed: clock.speed, playing: clock.playing, season, letChange, weather: weather.kind, autoWeather: weather.auto });
 }
 /** Save shortly after a change (edits come in bursts: a stroke, then undo, …). */
-function scheduleSave() { clearTimeout(saveTimer); saveTimer = window.setTimeout(() => ('requestIdleCallback' in window ? requestIdleCallback(() => saveNow(), { timeout: 2000 }) : saveNow()), 800); } // in idle time, between frames
+function scheduleSave() { savePending = true; clearTimeout(saveTimer); saveTimer = window.setTimeout(() => ('requestIdleCallback' in window ? requestIdleCallback(() => saveNow(), { timeout: 2000 }) : saveNow()), 800); } // in idle time, between frames
 addEventListener('pagehide', saveNow);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
 setInterval(saveNow, 30000); // keeps the time of day roughly where it was
@@ -708,24 +766,38 @@ shell = createShell({
   toScreen: (p) => rig.toScreen(p),
   lens,
   capture: {
-    open: (shot, zoom) => { tools.paused = true; rig.setFrame(shot); rig.zoomShot(1, zoom, true); },
+    open: (shot, zoom) => { putAway(); tools.paused = true; rig.setFrame(shot, zoom); },
     zoom: (z) => rig.zoomShot(1, z),
     set: (shot) => rig.setFrame(shot),
-    close: () => { rig.setFrame(null); tools.paused = false; },
-    rect: () => {
-      const s = rig.shot!, w = s.w * rig.show, h = s.h * rig.show;
-      return { x: rig.center.x - w / 2, y: rig.center.y - h / 2, w, h };
-    },
+    // (a lapse's island goes back once the view has glided out: the glide itself starts at once)
+    close: () => { rig.setFrame(null); closing = true; covering = null; if (!thenNow?.holding) putAway(); },
+    settle: () => putAway(),
+    rect: (rest) => rig.shotRect(rest),
+    get moving() { return rig.morphing; },
     shoot: () => new Promise<Uint8Array>((res) => { shotWanted = res; }),
-    room: (px) => { rig.frameRoom = px; rig.resize(); },
+    room: (px) => rig.setRoom(px),
     then: {
+      any: async () => !!editLog && editLog.any(),
       points: async () => (thenNow ? thenNow.points() : null),
-      show: (k) => thenNow?.show(k),
-      restore: () => thenNow?.restore(),
-      script: (frames) => thenNow?.grow(frames, rig.target) ?? (() => {}),
+      // (what's saved is the real island: any edit not saved yet is now, before it's held aside)
+      show: (k, soft) => {
+        const go = () => { if (!rig.shot) return; if (thenNow && !thenNow.holding && savePending) saveNow(); stagedAt = performance.now(); thenNow?.show(k); };
+        if (soft) cover(go); else { covering = null; go(); }
+      },
+      restore: () => { if (thenNow?.holding) cover(putBack); else covering = null; },
+      script: (frames) => {
+        rig.endMorph(); rig.update(0);
+        const p = new THREE.Vector3(), at = new THREE.Vector2(), s = rig.shot;
+        const px = rig.show * PPU * rig.shotZoom; // client pixels a world unit
+        return thenNow?.grow(frames, rig.target, (x, z, pad) => {
+          if (!s) return true;
+          rig.toScreen(p.set(x, world.groundAt(x, z), z), at);
+          return Math.abs(at.x - rig.center.x) < s.w * rig.show / 2 + pad * px && Math.abs(at.y - rig.center.y) < s.h * rig.show / 2 + pad * px;
+        }) ?? (() => {});
+      },
     },
     film: {
-      begin: () => { renderer.setAnimationLoop(null); filmNow = last; pacer.everyShadow = true; },
+      begin: () => { rig.endMorph(); rig.update(0); renderer.setAnimationLoop(null); filmNow = last; pacer.everyShadow = true; filming = true; finishRefresh(); },
       step: () => {
         // exactly one frame later, rendered and read back at once
         filmNow += 1000 / FPS; frame(filmNow);
@@ -735,14 +807,15 @@ shell = createShell({
       },
       end: () => {
         // carry on from the film's last moment, so time doesn't jump back (or ahead) when the live loop resumes
-        clockShift = filmNow - performance.now(); last = filmNow; pacer.everyShadow = false;
+        clockShift = filmNow - performance.now(); last = filmNow; pacer.everyShadow = false; filming = false;
         renderer.setAnimationLoop(loop);
       },
-      get ready() { return rig.k === 1 && !rig.rotating; },
+      get ready() { return rig.k === 1 && !rig.rotating && !covering; },
     },
   },
   reset: () => {
     // a total reset: empty, flat meadow. One undo step brings everything back.
+    putAway();
     tools.setTool(null); tools.selected = null; tools.selectedBridge = null;
     history.do({ add: [], remove: objects.records, world: { before: world.snapshot(), after: new World().snapshot() } });
     editLog?.reset();
@@ -908,6 +981,8 @@ let shotWanted: ((px: Uint8Array) => void) | null = null;
 /** The last frame's art image, the time a moment's film has reached (ms), and how far the live loop's clock is
  * shifted to carry on from it. */
 let lastArt: THREE.WebGLRenderTarget | null = null, filmNow = 0, clockShift = 0;
+/** A moment is being filmed (frames are stepped, each finished before the next). */
+let filming = false;
 /** In-game hours that passed this frame. */
 let hoursPassed = 0;
 /** Which lights cast shadows last frame (bit 1 the sun, bit 2 the moon). */
@@ -956,9 +1031,13 @@ function frame(now: number) {
   const catching = pending.any && !worldDirty && !tools.stroking && !refreshed;
   if (catching) catchUp();
   // (not in a frame that already refreshed the land or caught up: the two together would overrun it)
-  if (!refreshed && !catching) features.update();
+  // (an island from the past has much to paint at once and nothing else to do: more of it each frame)
+  // while the viewfinder glides or the past is being stepped through, what nobody could make out meanwhile waits
+  const later = rig.morphing || now - clockShift - stagedAt < 300;
+  if (filming) { objects.easy = false; finishRefresh(); }
+  else if (!refreshed && !catching) features.update(thenNow?.holding && !rig.morphing ? 8 : 2);
   if (grassDirty) { grassDirty = false; grass.build(); }
-  if (waterLifeDirty && !worldDirty && !tools.stroking && !refreshed && !catching) refreshWaterLife();
+  if (waterLifeDirty && !worldDirty && !tools.stroking && !refreshed && !catching && !later) refreshWaterLife();
   if (snowDirty && U.uSnow.value > 0) { snowDirty = false; snowMap.build(world, objects.records); }
   water.update(dt, rig.k);
   objects.update(U.uTime.value, dt, weather.rain);
@@ -975,7 +1054,7 @@ function frame(now: number) {
   if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); refreshDoors(); } // a tree or house rebuilt to suit its place
   // keep the full frame rate while anything moves on its own: held keys, a turn, a stroke, settling land,
   // a season crossfade, edits still landing
-  if (keys.size || rig.rotating || tools.stroking || settling || fadeT < 1 || worldDirty || pending.any) pacer.busy(performance.now());
+  if (keys.size || rig.rotating || rig.morphing || tools.stroking || settling || fadeT < 1 || worldDirty || pending.any) pacer.busy(performance.now());
   // a light that just started casting (sun at dawn, moon at dusk) has no shadow map yet: draw it this frame
   const casting = (sun.castShadow ? 1 : 0) | (moon.castShadow ? 2 : 0);
   renderer.shadowMap.needsUpdate = pacer.shadowDue(now, casting !== castingWas);
@@ -986,11 +1065,13 @@ function frame(now: number) {
   const art = lastArt = post.render(renderer);
   // the viewfinder's shot, read straight from the art image (inside the 2-pixel margin), once it's still
   const shot = rig.shot;
-  if (shotWanted && shot && rig.k === 1 && !rig.rotating) {
+  if (shotWanted && shot && rig.k === 1 && !rig.rotating && !rig.morphing && !covering) {
     const px = new Uint8Array(shot.w * shot.h * 4);
     renderer.readRenderTargetPixels(art, 2, 2, shot.w, shot.h, px);
     shotWanted(px); shotWanted = null;
   }
+  if (closing && !covering && !rig.morphing) cover(putAway); // (the view has glided out)
+  else if (covering && !rig.morphing && performance.now() - coveringAt > 200) takeCover(); // (read while this frame's picture is still there)
   stats?.endRender();
   const t2 = performance.now();
   if (waterTiles < 0) waterTiles = world.surf.reduce((n, s) => n + (s === Surface.Water ? 1 : 0), 0);
@@ -1171,4 +1252,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { editLog, lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + clockShift + t); } } });
+Object.assign(window, { niwa: { editLog, thenNow, lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + clockShift + t); } } });
