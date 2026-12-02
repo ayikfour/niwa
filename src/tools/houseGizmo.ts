@@ -89,7 +89,7 @@ export class HouseGizmo {
           if (n === want) break;
         }
         this.candidate = best;
-        this.showLabel(`${across ? 'Depth' : 'Frontage'} ${got} tiles${got !== want ? ' · no room' : ''}`, e.clientX, e.clientY);
+        this.showLabel(`${across ? 'Depth' : sized.word ?? 'Frontage'} ${got} tile${got > 1 ? 's' : ''}${got !== want ? ' · no room' : ''}`, e.clientX, e.clientY);
       }
     });
     const end = (e: PointerEvent, cancel: boolean) => {
@@ -109,7 +109,7 @@ export class HouseGizmo {
   /** The handled block's storeys, frontage and depth, with the ranges its item allows. */
   size(rec: Rec) {
     const f = frameOf(rec), b = f.bs[this.rec?.id === rec.id ? this.block : 0] ?? f.bs[0], sized = ITEMS[rec.item].sized!;
-    return { h: b.h, w: b.w, d: b.d, storeys: sized.storeys, frontage: sized.frontage, depth: sized.depth };
+    return { h: b.h, w: b.w, d: b.d, storeys: sized.storeys, frontage: sized.frontage, depth: sized.depth, word: sized.word };
   }
 
   /**

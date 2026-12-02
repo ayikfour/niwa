@@ -96,9 +96,9 @@ function readCap() {
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
-type HouseSize = { h: number; w: number; d: number; storeys: readonly [number, number]; frontage: readonly [number, number]; depth: readonly [number, number] };
+type HouseSize = { h: number; w: number; d: number; storeys: readonly [number, number]; frontage: readonly [number, number]; depth: readonly [number, number]; word?: string };
 /** A selected house's size sliders: storeys, frontage, depth, leaving out any the item fixes (a kura's frontage). */
-const houseSliders = (s: HouseSize) => ([['h', 'Storeys', s.storeys, s.h], ['w', 'Frontage', s.frontage, s.w], ['d', 'Depth', s.depth, s.d]] as const)
+const houseSliders = (s: HouseSize) => ([['h', 'Storeys', s.storeys, s.h], ['w', s.word ?? 'Frontage', s.frontage, s.w], ['d', 'Depth', s.depth, s.d]] as const)
   .filter(([, , range]) => range[0] !== range[1]);
 
 /**

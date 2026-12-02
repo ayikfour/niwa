@@ -42,6 +42,7 @@ export function useText(t: ToolId, brush: number, keys = true): string {
   if (t === 'delete') return `Click or drag to erase${k('[ ]', 'size')}`;
   if (isLand(t)) return `${LAND_USE[t] ?? 'Drag to shape'}${hasSize(t) ? k('[ ]', sizeWord(t).toLowerCase()) : ''}`;
   const def = item(t);
+  if (t === 'toriiGate') return `Click, or drag along a path for a row${k('R', 'rotate')}${k('V', 'another style')}`;
   if (def.grid) return `Click to ${def.category === 'House' ? 'build' : 'place'}${def.rotates ? k('R', 'rotate') : ''}${def.varies ? k('V', 'another design') : ''}`;
   const tree = t === 'oak' || t === 'maple', one = tree ? 'Click to plant one tree' : 'Click to place one', many = tree ? 'Drag to plant a grove' : 'Drag to scatter';
   return `${brush === 0 ? one : many}${k('[ ]', 'size')}${def.rotates && brush === 0 ? k('R', 'rotate') : ''}`;

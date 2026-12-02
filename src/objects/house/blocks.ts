@@ -13,8 +13,8 @@ export const STOREYS = [1, 3] as const, SIDE = [2, 6] as const;
 const clampInt = (v: number | undefined, [lo, hi]: readonly [number, number], dflt: number) =>
   v === undefined || !Number.isFinite(v) ? dflt : Math.max(lo, Math.min(hi, Math.round(v)));
 
-/** A record's size when it has no blocks yet: frontage, depth and storeys (the townhouse's; a kura has its own). */
-export interface BlockDefaults { w: number; d: number; h: number }
+/** A record's size when it has no blocks yet: frontage, depth and storeys (the townhouse's; a kura has its own), and the shortest and longest a side of it may be (absent: SIDE's). */
+export interface BlockDefaults { w: number; d: number; h: number; least?: number; longest?: number }
 const TOWN_DEFAULTS: BlockDefaults = { w: 3, d: 3, h: 2 };
 /**
  * A record's blocks: its own, or the one block its storeys (`h`) and frontage (`s`) make, `dflt.d` deep (absent:
@@ -22,9 +22,9 @@ const TOWN_DEFAULTS: BlockDefaults = { w: 3, d: 3, h: 2 };
  */
 export function blocksOf(r: { h?: number; s?: number; b?: number[] }, dflt: BlockDefaults = TOWN_DEFAULTS): Block[] {
   if (r.b && r.b.length >= 5 && r.b.length % 5 === 0) {
-    const out: Block[] = [];
+    const out: Block[] = [], side = [dflt.least ?? SIDE[0], dflt.longest ?? SIDE[1]] as const;
     for (let k = 0; k < r.b.length; k += 5) out.push({
-      i: Math.round(r.b[k]), j: Math.round(r.b[k + 1]), w: clampInt(r.b[k + 2], SIDE, 3), d: clampInt(r.b[k + 3], SIDE, 3), h: clampInt(r.b[k + 4], STOREYS, 2),
+      i: Math.round(r.b[k]), j: Math.round(r.b[k + 1]), w: clampInt(r.b[k + 2], side, 3), d: clampInt(r.b[k + 3], side, 3), h: clampInt(r.b[k + 4], STOREYS, 2),
     });
     return normalize(out);
   }

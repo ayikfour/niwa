@@ -108,11 +108,13 @@ world.updatePlateau(); // objects are placed (and checked against slopes) on the
 loadStarter(objects);
 /** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
 const studyArgs = new URLSearchParams(location.search);
-const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street') || studyArgs.has('mill'));
+const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street') || studyArgs.has('mill') || studyArgs.has('shrine') || studyArgs.has('shrine-site'));
 if (BRIDGE_STUDY) bridgeStudy(world, objects, ['wide', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'raised', ['underpass', 'underpass-edge', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'underpass-edge', ['junction', 'junction-wood'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') ?? '');
 else if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
 else if (HOUSE_STUDY && studyArgs.has('kura')) kuraStudy(+(studyArgs.get('kura') || 1));
 else if (HOUSE_STUDY && studyArgs.has('mill')) millStudy(+(studyArgs.get('mill') || 1));
+else if (HOUSE_STUDY && studyArgs.has('shrine-site')) shrineSiteStudy(+(studyArgs.get('shrine-site') || 1));
+else if (HOUSE_STUDY && studyArgs.has('shrine')) shrineStudy(+(studyArgs.get('shrine') || 1));
 else if (HOUSE_STUDY && studyArgs.has('kura-street')) kuraStreetStudy(+(studyArgs.get('kura-street') || 1));
 else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
 else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
@@ -137,7 +139,7 @@ function thresholds(): Threshold[] {
   const out: Threshold[] = [];
   for (const r of objects.records) {
     const def = ITEMS[r.item];
-    if (!def.grid || !def.rotates || def.light || r.item === 'torii') continue; // (paths don't lead up to a lamp)
+    if (!def.grid || !def.rotates || def.light || def.gate) continue; // (paths don't lead up to a lamp, and run under a gate)
     const model = objects.modelOf(r.id);
     if (model?.doors) {
       // a house that knows its doors: the tile just outside each one
@@ -282,7 +284,7 @@ function refreshWaterLife() {
   const kindOf = (item: keyof typeof ITEMS) => {
     const def = ITEMS[item];
     return def.canopy || def.habitat ? null // trees are crowns; water and shore plants lie too low to matter
-      : item === 'torii' ? MIRROR.bridge : def.category === 'Decor' ? MIRROR.stone : def.category === 'Nature' ? MIRROR.plant : MIRROR.building;
+      : def.gate ? MIRROR.bridge : def.category === 'Decor' ? MIRROR.stone : def.category === 'Nature' ? MIRROR.plant : MIRROR.building;
   };
   for (const { rec, root } of [...objects.models(), ...fx.leavingSolids().map(({ root, item }) => ({ rec: { item }, root }))]) {
     const kind = kindOf(rec.item);
@@ -840,7 +842,7 @@ function warmGlow(out: THREE.Color, source: THREE.Color, warmth: number, brightn
 }
 
 // ---------- nature, world & building tuning ----------
-const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].light || ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || ITEMS[id as keyof typeof ITEMS].category === 'House')]);
+const TREES = new Set(['oak', 'pine', 'maple', 'bamboo', 'bush', 'plum', 'ginkgo', 'cedar']), BUILDINGS = new Set(['cottage', 'barn', 'well', 'shrine', 'torii', 'toriiGate', ...Object.keys(ITEMS).filter(id => ITEMS[id as keyof typeof ITEMS].light || ITEMS[id as keyof typeof ITEMS].category === 'Buildings' || ITEMS[id as keyof typeof ITEMS].category === 'House')]);
 function applyWorldTuning(...[groups, gp]: Parameters<Parameters<typeof CreateWorldPanels>[0]>) {
   U.uStrata.value = TUNE.terrain.strata;
   if (groups.has('wind')) { U.uTreeSway.value = TUNE.wind.treeSway; U.uGrassSway.value = TUNE.wind.grassSway; }
@@ -1206,6 +1208,84 @@ function millStudy(seed: number) {
   mill(16, 11, 3, 2); mill(21, 10, 3, 3); mill(27, 11, 3, 2); mill(35, 10, 2, 3); mill(40, 11, 4, 2);
   put('townhouse', 13, 21, [0, 0, 3, 3, 2]); put('kura', 18, 21, [0, 0, 2, 3, 2]);
   mill(12, 31, 2, 3); mill(18, 32, 3, 2, 0, true); mill(30, 30, 3, 2, 0, true);
+}
+/**
+ * Shrines, many seeds of them (`?shrine[=<n>]`): a townhouse and a kura for scale, and halls with no court at the back;
+ * then precincts of every size, a farmland (Inari) row by its fields, one in a grove, wayside shrines; and torii: alone
+ * over a path, in rows along it, as wide as a wide one, off the path and in water.
+ */
+function shrineStudy(seed: number) {
+  objects.clear(); world.restore(new World().snapshot()); world.solveWater(); // (no trace of the starter's stream)
+  const ed = new Editor(world, objects);
+  for (let z = 17; z <= 23; z++) for (let x = 36; x <= 45; x++) if (x !== 41) ed.paddy(x, z);
+  for (let z = 40; z <= 45; z++) for (let x = 36; x <= 42; x++) ed.water(x, z);
+  const path = (x0: number, z0: number, x1: number, z1: number, stone: boolean) => { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) ed.path(x, z, stone); };
+  path(3, 37, 33, 37, true); path(3, 41, 33, 42, true); path(3, 45, 20, 47, false); path(29, 31, 29, 37, true);
+  world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const put = (id: 'jinja' | 'kura' | 'townhouse', tx: number, tz: number, b: number[], rot = 0) => {
+    const size = { b }, [dw, dd] = Objects.dims(id, rot, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    const rec = objects.rec(id, x, z, rot, seed * 1000 + n++);
+    if (!objects.check(id, x, z, rot, 0, size).ok) { console.warn('shrine study: no room for', id, tx, tz); return; }
+    rec.b = b; objects.add(rec);
+  };
+  const shrine = (tx: number, tz: number, w: number, d: number, rot = 0) => put('jinja', tx, tz, [0, 0, w, d, 1], rot);
+  put('townhouse', 2, 2, [0, 0, 3, 3, 1]); put('townhouse', 7, 2, [0, 0, 3, 3, 2]); put('kura', 12, 2, [0, 0, 2, 3, 2]);
+  for (let k = 0; k < 5; k++) shrine(16 + k * 5, 2, 3, 3, k === 4 ? 1 : 0);
+  shrine(42, 2, 4, 3);
+  for (let k = 0; k < 4; k++) shrine(2 + k * 5, 7, 3, 4);
+  shrine(22, 7, 3, 5); shrine(27, 7, 4, 5); shrine(33, 7, 5, 6); shrine(40, 7, 5, 7);
+  shrine(2, 13, 4, 6); shrine(8, 13, 3, 7); shrine(13, 13, 4, 4); shrine(19, 14, 4, 3, 1); shrine(24, 14, 5, 4, 1);
+  // by the fields
+  shrine(31, 15, 4, 5); shrine(33, 22, 2, 5); shrine(36, 25, 3, 5); shrine(41, 25, 2, 3); shrine(44, 25, 2, 2);
+  // wayside shrines, some turned
+  shrine(2, 22, 2, 2); shrine(6, 22, 2, 3); shrine(10, 22, 2, 4); shrine(14, 22, 3, 2, 1); shrine(18, 21, 4, 2, 3); shrine(2, 27, 2, 3, 3); shrine(7, 28, 4, 3, 3);
+  // in a grove
+  shrine(22, 22, 3, 5);
+  for (const [x, z] of [[21, 20.5], [24, 20], [26.8, 22], [27.2, 25.4], [20.2, 24.4], [26.8, 28.5]]) objects.add(objects.rec('maple', x - HALF, z - HALF, 0, seed * 77 + n++));
+  const gate = (tx: number, tz: number, s = 0, rot = 0, w = 0) => {
+    const at = objects.gateSpot(tx, tz, rot), rec = objects.rec('toriiGate', at.x, at.z, at.rot, seed * 31 + s);
+    if (w) { rec.b = [0, 0, w, 1, 1]; [rec.x, rec.z] = Objects.snap('toriiGate', tx, tz, rot, rec); } else if (at.b) rec.b = at.b;
+    if (objects.check('toriiGate', rec.x, rec.z, rec.rot, 0, rec).ok) objects.add(rec);
+  };
+  gate(4, 37, 1); gate(7, 37, 2); gate(10, 37, 3); for (let x = 14; x <= 22; x++) gate(x, 37, 4); gate(29, 35, 5); gate(29, 33, 5);
+  gate(5, 41, 5); gate(9, 41, 9); for (let x = 14; x <= 19; x++) gate(x, 41, 14);
+  gate(6, 46, 2); gate(12, 46, 3);
+  gate(24, 34, 4); gate(38, 42, 4, 0, 3); gate(24, 45, 6, 0, 5); gate(26, 47, 7, 0, 2);
+}
+/**
+ * Shrines reading their place (`?shrine-site[=<n>]`): on a slope, the step at the court's edge, across it, before the
+ * lot, and two steps; a way that meets a path off the middle; shut in at the front, a path behind; on an islet and
+ * before a pond; a sacred tree beside one, and in a grove.
+ */
+function shrineSiteStudy(seed: number) {
+  objects.clear(); world.restore(new World().snapshot()); world.solveWater();
+  const ed = new Editor(world, objects), lv = world.level(24, 24);
+  const path = (x0: number, z0: number, x1: number, z1: number, stone = true) => { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) ed.path(x, z, stone); };
+  for (let z = 0; z <= 9; z++) for (let x = 0; x <= 47; x++) ed.setLevel(x, z, lv + 1);
+  for (let z = 0; z <= 7; z++) for (let x = 38; x <= 47; x++) ed.setLevel(x, z, lv + 2);
+  path(2, 13, 45, 13); for (const [x, z] of [[4, 11], [9, 11], [15, 11], [21, 11], [26, 10], [31, 10]]) path(x, z, x, 12);
+  for (let z = 34; z <= 44; z++) for (let x = 3; x <= 12; x++) if (x < 6 || x > 8 || z < 36 || z > 41) ed.water(x, z);
+  for (let z = 40; z <= 45; z++) for (let x = 17; x <= 25; x++) ed.water(x, z);
+  path(6, 33, 6, 33); path(15, 28, 45, 28); path(18, 25, 18, 27); path(23, 25, 23, 27); path(31, 25, 31, 27); path(38, 16, 38, 18);
+  world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const put = (id: 'jinja' | 'townhouse', tx: number, tz: number, b: number[], rot = 0) => {
+    const size = { b }, [dw, dd] = Objects.dims(id, rot, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2], rec = objects.rec(id, x, z, rot, seed * 1000 + n++);
+    if (!objects.check(id, x, z, rot, 0, size).ok) { console.warn('shrine site study: no room for', id, tx, tz); return; }
+    rec.b = b; objects.add(rec);
+  };
+  const shrine = (tx: number, tz: number, w: number, d: number, rot = 0) => put('jinja', tx, tz, [0, 0, w, d, 1], rot);
+  // the step at the court's edge, across it, longer courts, before the lot (with a court, without), wayside, two steps
+  shrine(3, 7, 3, 4); shrine(8, 6, 3, 5); shrine(14, 5, 3, 6); shrine(20, 3, 4, 7); shrine(25, 6, 3, 4); shrine(30, 7, 3, 3); shrine(34, 8, 2, 4); shrine(36, 2, 2, 2); shrine(40, 5, 3, 7); shrine(44, 8, 2, 3);
+  // off the middle (4 wide, 5 wide, 3 wide); a house before it and a path behind
+  shrine(17, 20, 4, 5); shrine(22, 20, 5, 5); shrine(31, 20, 3, 5); put('townhouse', 37, 24, [0, 0, 3, 2, 1]); shrine(37, 19, 3, 5);
+  // the islet, and before the pond
+  shrine(6, 36, 3, 6); shrine(18, 35, 4, 5);
+  // a sacred tree, and a grove
+  const tree = (x: number, z: number, item: 'oak' | 'maple' = 'oak', h?: number) => { const r = objects.rec(item, x - HALF, z - HALF, 0, seed * 77 + n++); if (h) { r.h = h; r.s = 1.2; } objects.add(r); };
+  shrine(3, 18, 3, 4); tree(8, 21, 'oak', 1.3);
+  shrine(36, 34, 4, 6); for (const [x, z] of [[34.4, 35], [34.2, 38.5], [42, 35], [42.2, 38.4], [37, 32.2], [40, 32]]) tree(x, z, 'maple');
 }
 /**
  * Houses reading their surroundings (`?street[=<n>]`): a street of houses wall to wall along a stone path; houses

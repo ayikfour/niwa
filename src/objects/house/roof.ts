@@ -92,7 +92,7 @@ export function fascia(g: THREE.Object3D, pts: THREE.Vector3[], drop: number, ma
 }
 
 /** A vertical gable infill in the plane x = at: from `bottom(z)` up to `top(z)` for z in [-hz, hz]. Faces +X when side > 0. */
-function gableWall(g: THREE.Object3D, at: number, hz: number, bottom: (z: number) => number, top: (z: number) => number, mat: THREE.Material, side: number) {
+export function gableWall(g: THREE.Object3D, at: number, hz: number, bottom: (z: number) => number, top: (z: number) => number, mat: THREE.Material, side: number) {
   const n = 12, pos: number[] = [], uv: number[] = [], idx: number[] = [];
   for (let i = 0; i <= n; i++) {
     const z = -hz + 2 * hz * i / n, b = bottom(z), t = Math.max(b, top(z));

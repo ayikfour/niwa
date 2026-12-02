@@ -8,11 +8,11 @@ import { pickStoneDeck } from '../world/stoneBridge';
 import { Editor } from '../world/edit';
 import type { Features } from '../world/features';
 import { GridStroke } from './gridStroke';
-import { newSeed, Objects, type Rec } from '../world/objects';
+import { keyOf, newSeed, Objects, type Rec } from '../world/objects';
 import { TreeGizmo } from './treeGizmo';
 import { HouseGizmo } from './houseGizmo';
 import { blockAt } from './houseShape';
-import { houseSiteKey } from '../objects/house/site';
+import { dedicationOf } from '../objects/house/shrine';
 import type { Season } from '../world/seasons';
 import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
@@ -76,6 +76,8 @@ interface BridgePreview {
   problem?: string | null;
 }
 
+/** What a shrine's land makes it (a plain village shrine says nothing). */
+const SHRINE_TIP = { village: '', inari: 'Rice fields near: an Inari shrine, a row of torii', benten: 'By the water: a Benten shrine', forest: 'Among trees: a forest shrine' } as const;
 /** The tiles round a cursor a mill looks for its bank from, nearest first (up to two away). */
 const BANK_STEPS = Array.from({ length: 25 }, (_, k) => [(k % 5) - 2, Math.floor(k / 5) - 2]).filter(([x, z]) => x || z).sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
 /**
@@ -255,7 +257,7 @@ export class Tools {
   // ---------- per frame ----------
   update() {
     const sel = this.selected, held = this.grab?.moving || this.bridgeGrab;
-    this.gizmo.update(!this.tool && sel && ITEMS[sel.item].adapts && !ITEMS[sel.item].sized && !held && this.objects.has(sel.id) ? sel : null);
+    this.gizmo.update(!this.tool && sel && ITEMS[sel.item].adapts && !ITEMS[sel.item].grid && !held && this.objects.has(sel.id) ? sel : null);
     const house = !this.tool && sel && ITEMS[sel.item].sized && !held && this.objects.has(sel.id) ? sel : null, resized = this.houseGizmo.candidate;
     if (resized) {
       // a size handle held: the house as it would be, in place of the one standing
@@ -276,15 +278,18 @@ export class Tools {
     if (isWorldTool(t)) { this.updateWorld(t, hit); return; }
 
     const def = ITEMS[t];
+    if (this.down && this.gateTrail) { this.gateStep(hit); this.showGhost(null); this.objects.setHidden([]); this.hideOverlay(); return; }
     if (def.grid) {
-      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = this.snapSpot(t, tx, tz), spot: Spot = { item: t, x, z, rot: this.facing(t, x, z) };
+      const [tx, tz] = this.world.tileAt(hit.x, hit.z), spot = this.gridSpot(t, tx, tz), { x, z } = spot;
       const c = this.preview(spot, this.seed);
       // a kura says when it will build wall to wall with the kura beside it (a side wholly against it, lined up)
       const joins = c.ok && t === 'kura' && this.objects.houseSitesFor({ id: Number.MAX_SAFE_INTEGER, item: t, x, z, rot: spot.rot, seed: this.seed })[0].sides.some((d) => d.party);
       // a mill says what its wheel is missing
       const water = t === 'mill' ? this.objects.millWater({ id: Number.MAX_SAFE_INTEGER, item: t, x, z, rot: spot.rot }) : null;
-      this.showTip(joins ? 'Joins the kura beside it, wall to wall' : water && !water.any ? 'A watermill needs water along one side'
-        : water && c.ok && water.still ? 'Still water: the wheel will hardly turn' : '');
+      // a shrine says whom the land there makes it for
+      const whose = c.ok && t === 'jinja' ? SHRINE_TIP[dedicationOf(this.objects.houseSitesFor({ id: Number.MAX_SAFE_INTEGER, item: t, x, z, rot: spot.rot })[0])] : '';
+      this.showTip(whose || (joins ? 'Joins the kura beside it, wall to wall' : water && !water.any ? 'A watermill needs water along one side'
+        : water && c.ok && water.still ? 'Still water: the wheel will hardly turn' : ''), !!whose);
       return;
     }
 
@@ -295,6 +300,18 @@ export class Tools {
     else { this.showGhost(null); this.drawTiles([], VALID); this.drawRing(hit, r, VALID); }
   }
 
+  /** Where a grid item goes, and which way round, with the cursor on a tile: a shrine turns its front to a path beside its lot, if its front as turned has none. */
+  private gridSpot(t: ItemId, tx: number, tz: number): Spot {
+    // (a torii fits the path it stands on)
+    if (t === 'toriiGate') return { item: t, ...this.objects.gateSpot(tx, tz, this.rot) };
+    if (t === 'jinja') for (let k = 0; k < 4; k++) {
+      const rot = (this.rot + k) % 4, [x, z] = Objects.snap(t, tx, tz, rot), front = Objects.frontWaterTiles(t, x, z, rot), n = front.length;
+      if (![Math.floor((n - 1) / 2), Math.ceil((n - 1) / 2)].some((i) => this.world.inBounds(...front[i]) && this.world.isPath(...front[i]))) continue;
+      if (this.objects.check(t, x, z, rot).ok) return { item: t, x, z, rot };
+    }
+    const [x, z] = this.snapSpot(t, tx, tz);
+    return { item: t, x, z, rot: this.facing(t, x, z) };
+  }
   /** Where a grid item goes with the cursor on a tile: a mill moves up to the bank, if there's one within two tiles. */
   private snapSpot(t: ItemId, tx: number, tz: number): [number, number] {
     const at = Objects.snap(t, tx, tz, this.rot);
@@ -770,7 +787,7 @@ export class Tools {
     const r = this.selected;
     if (!r) return null;
     const def = ITEMS[r.item];
-    return { kind: def.sized ? 'house' : def.adapts ? 'tree' : 'plain', label: def.label, item: r.item, rotates: !!def.rotates };
+    return { kind: def.sized ? 'house' : def.adapts && !def.grid ? 'tree' : 'plain', label: def.label, item: r.item, rotates: !!def.rotates };
   }
   /** The selected house's handled block: storeys, frontage and depth, and their ranges. */
   houseSize() { return this.selected && ITEMS[this.selected.item].sized ? this.houseGizmo.size(this.selected) : null; }
@@ -785,7 +802,7 @@ export class Tools {
   /** Stretch the selected tree live; `commit` keeps it as one undo step. */
   reshapeTree(shape: { h?: number; s?: number }, commit = false) {
     const r = this.selected;
-    if (!r || !ITEMS[r.item].adapts || ITEMS[r.item].sized) return;
+    if (!r || !ITEMS[r.item].adapts || ITEMS[r.item].grid) return;
     const next = { h: shape.h ?? r.h, s: shape.s ?? r.s };
     if (commit) this.gizmo.commitShape(r, next); else this.gizmo.preview(r, next);
   }
@@ -914,8 +931,9 @@ export class Tools {
     }
     if (isWorldTool(t)) { this.beginWorld(t, hit); return; }
     const def = ITEMS[t];
+    if (t === 'toriiGate') { this.stroke = { add: [], remove: [] }; this.gateTrail = new GridStroke(true); this.gateStep(hit); return; }
     if (def.grid) {
-      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = this.snapSpot(t, tx, tz), rot = this.facing(t, x, z);
+      const [tx, tz] = this.world.tileAt(hit.x, hit.z), { x, z, rot } = this.gridSpot(t, tx, tz);
       const c = this.objects.check(t, x, z, rot);
       if (!c.ok) return;
       this.history.do({ add: [this.objects.rec(t, x, z, rot, this.seed)], remove: c.clears });
@@ -934,6 +952,19 @@ export class Tools {
     }
     if (this.stroke) this.history.record(this.stroke);
     this.stroke = null; this.lastDab = null;
+    if (this.gateTrail) { this.gateTrail = null; this.seed = newSeed(); }
+  }
+
+  /** Torii go up on every tile the press is dragged over, in one style and one undoable step. */
+  private gateTrail: GridStroke | null = null;
+  private gateStep(hit: THREE.Vector3) {
+    for (const { x: tx, z: tz } of this.gateTrail!.feed(hit.x, hit.z, this.shift)) {
+      const s = this.gridSpot('toriiGate', tx, tz), c = this.objects.check('toriiGate', s.x, s.z, s.rot, 0, s);
+      if (!c.ok) continue;
+      for (const r of c.clears) { this.objects.remove(r.id); this.stroke!.remove.push(r); }
+      const rec: Rec = { ...this.objects.rec('toriiGate', s.x, s.z, s.rot, this.seed), ...(s.b ? { b: s.b } : {}) };
+      this.objects.add(rec); this.stroke!.add.push(rec);
+    }
   }
 
   private spacing() { const r = BRUSH[this.brush]; return r === 0 ? ITEMS[this.tool as ItemId].radius * 1.3 : r * 0.6; }
@@ -1046,8 +1077,8 @@ export class Tools {
    */
   private showGhost(r: Spot | null, seed = this.seed, ok = true, ignore = 0) {
     // a house is shown as it would be built there (its door to the path, its party walls; a new one ranks as the newest)
-    const site = r && ITEMS[r.item].sized ? this.objects.houseSitesFor({ id: ignore || Number.MAX_SAFE_INTEGER, item: r.item, x: r.x, z: r.z, rot: r.rot, s: r.s, h: r.h, b: r.b, seed }) : undefined;
-    const key = r ? `${r.item}:${seed}:${ITEMS[r.item].rotates ? r.rot : 0}:${r.h ?? ''}:${r.s ?? ''}:${r.b?.join(',') ?? ''}:${site ? site.map(houseSiteKey).join('/') : ''}` : '';
+    const site = r && ITEMS[r.item].sized ? this.objects.siteOf({ id: ignore || Number.MAX_SAFE_INTEGER, item: r.item, x: r.x, z: r.z, rot: r.rot, s: r.s, h: r.h, b: r.b, seed }) : undefined;
+    const key = r ? `${r.item}:${seed}:${ITEMS[r.item].rotates ? r.rot : 0}:${r.h ?? ''}:${r.s ?? ''}:${r.b?.join(',') ?? ''}:${site ? keyOf(site) : ''}` : '';
     if (this.ghost && this.ghost.key !== key) {
       this.scene.remove(this.ghost.model.root);
       this.ghost.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
@@ -1126,7 +1157,8 @@ export class Tools {
   }
 
   /** A short note next to the cursor. */
-  private showTip(text: string) {
+  private showTip(text: string, note = false) {
+    this.tip.classList.toggle('note', note); // (news, not a warning: no warning dot)
     this.tip.hidden = !text || !this.pointer;
     if (this.tip.hidden) return;
     this.tip.textContent = text;
