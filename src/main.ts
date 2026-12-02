@@ -797,7 +797,7 @@ if (import.meta.env.DEV) {
 // (window bays, paper lanterns), so a first-come cut silently dropped lanterns placed after a few houses.
 // Every fragment on screen loops over the lamps it's given, so a lamp whose pool can't reach the view is left out.
 const allLamps = Array.from({ length: 256 }, () => new THREE.Vector4()), allKinds: number[] = [], lampOrder: number[] = [], lampScore: number[] = [];
-const allHalos: number[] = [], haloShares: number[] = []; // each lamp's share of the full halo: all lamps, then those shown
+const allHalos: number[] = [], haloShares: number[] = [], lampKinds: number[] = []; // each lamp's share of the full halo: all lamps, then those shown
 const viewProj = new THREE.Matrix4(), viewFrustum = new THREE.Frustum(), lampSphere = new THREE.Sphere();
 const lampGrid = new LampGrid(HALF);
 U.uLampGrid.value = lampGrid.tex; U.uLampGridInfo.value.set(lampGrid.origin, lampGrid.origin, 1 / LAMP_CELL, lampGrid.size);
@@ -815,7 +815,11 @@ function gatherLamps() {
   }
   if (lampOrder.length > MAX_LAMPS) lampOrder.sort((a, b) => lampScore[a] - lampScore[b]);
   const m = Math.min(MAX_LAMPS, lampOrder.length);
-  for (let i = 0; i < m; i++) { const j = lampOrder[i]; U.uLamps.value[i].copy(allLamps[j]); U.uLampKinds.value[i] = allKinds[j]; haloShares[i] = allHalos[j]; }
+  for (let i = 0; i < m; i++) {
+    const j = lampOrder[i], l = U.uLamps.value[i].copy(allLamps[j]);
+    if (allKinds[j] === 1) l.w = -l.w; // a lantern: the shaders read its kind from the sign of its reach
+    lampKinds[i] = allKinds[j]; haloShares[i] = allHalos[j];
+  }
   lampGrid.fill(U.uLamps.value, m, U.uLampBounds.value);
   return m;
 }
@@ -916,7 +920,7 @@ function frame(now: number) {
   // halos: this frame's view (not last render's), art pixels per world unit, and how far in front of its lamp a
   // surface must be to hide it (half a unit)
   viewProj.copy(rig.renderCam.matrixWorld).invert().premultiply(rig.renderCam.projectionMatrix);
-  post.setHalos(U.uLamps.value, U.uLampKinds.value, haloShares, U.uLampCount.value, viewProj, rig.ppu, 0.5 / (rig.renderCam.far - rig.renderCam.near));
+  post.setHalos(U.uLamps.value, lampKinds, haloShares, U.uLampCount.value, viewProj, rig.ppu, 0.5 / (rig.renderCam.far - rig.renderCam.near));
   const h0 = clock.hour, d0 = clock.day;
   clock.update(dt); shell?.update();
   hoursPassed = Math.max(0, (clock.day - d0) * 24 + clock.hour - h0);

@@ -36,8 +36,12 @@ export const lin = (hex: string) => { const c = new THREE.Color(hex); return new
 export const srgb = (hex: string) => { const c = new THREE.Color(hex).convertLinearToSRGB(); return new THREE.Vector3(c.r, c.g, c.b); };
 export const sstep = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
-/** Lamps and lit windows that cast light pools at night (nearest to the camera's view win). */
-export const MAX_LAMPS = 32;
+/**
+ * Lamps and lit windows that cast light pools at night (nearest to the camera's view win). Each pixel only checks
+ * the few near it (the lamp grid), so the count costs little; it's held by the shaders' uniform space. A town
+ * house brings about a dozen, so 32 left a zoomed-out village with its far side dark.
+ */
+export const MAX_LAMPS = 128;
 /** Rings spreading on the water at once (koi rising, things dropping in). */
 export const MAX_RINGS = 8;
 
@@ -70,15 +74,15 @@ export class LampGrid {
     const end = origin + size * LAMP_CELL;
     bounds.set(Infinity, Infinity, -Infinity, -Infinity);
     for (let i = 0; i < n; i++) {
-      const l = lamps[i];
-      bounds.set(Math.min(bounds.x, l.x - l.w), Math.min(bounds.y, l.z - l.w), Math.max(bounds.z, l.x + l.w), Math.max(bounds.w, l.z + l.w));
+      const l = lamps[i], r = Math.abs(l.w);
+      bounds.set(Math.min(bounds.x, l.x - r), Math.min(bounds.y, l.z - r), Math.max(bounds.z, l.x + r), Math.max(bounds.w, l.z + r));
     }
     if (n) bounds.set(Math.max(bounds.x, origin), Math.max(bounds.y, origin), Math.min(bounds.z, end), Math.min(bounds.w, end));
     else bounds.set(0, 0, 0, 0);
     for (let i = 0; i < n; i++) {
-      const l = lamps[i];
-      const x0 = Math.max(0, Math.floor((l.x - l.w - origin) / LAMP_CELL)), x1 = Math.min(size - 1, Math.floor((l.x + l.w - origin) / LAMP_CELL));
-      const z0 = Math.max(0, Math.floor((l.z - l.w - origin) / LAMP_CELL)), z1 = Math.min(size - 1, Math.floor((l.z + l.w - origin) / LAMP_CELL));
+      const l = lamps[i], r = Math.abs(l.w); // (a lantern's reach is stored negative)
+      const x0 = Math.max(0, Math.floor((l.x - r - origin) / LAMP_CELL)), x1 = Math.min(size - 1, Math.floor((l.x + r - origin) / LAMP_CELL));
+      const z0 = Math.max(0, Math.floor((l.z - r - origin) / LAMP_CELL)), z1 = Math.min(size - 1, Math.floor((l.z + r - origin) / LAMP_CELL));
       for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++) {
         const c = cz * size + cx, at = c * LAMP_SLOTS;
         if (data[at] === LAMP_ALL) continue;
@@ -126,8 +130,8 @@ export const U = {
   uReflKinds: { value: Array.from({ length: 8 }, () => new THREE.Vector3(0.1, 0.2, 0.1)) },
   // time of day: a tint over every lit surface, and warm light pools around lamps and windows at night
   uTint: { value: new THREE.Vector3(1, 1, 1) }, uNight: { value: 0 },
+  /** x, y, z and reach; a lantern's reach is negative (its kind rides in the sign, sparing a second array). */
   uLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4()) }, uLampCount: { value: 0 },
-  uLampKinds: { value: Array.from({ length: MAX_LAMPS }, () => 0) },
   uLampColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
   uWindowLightColor: { value: new THREE.Vector3(1.0, 0.7, 0.36) },
   uLampGrid: { value: NO_LAMP_GRID as THREE.Texture }, uLampBounds: { value: new THREE.Vector4() }, uLampGridInfo: { value: new THREE.Vector4(0, 0, 1 / LAMP_CELL, 0) },
@@ -171,7 +175,7 @@ float artDither(vec2 px){
 }`;
 
 const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm; uniform float uPPU;
-uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor; uniform vec3 uWindowLightColor; uniform float uLampKinds[${MAX_LAMPS}]; uniform float uLampFalloff; uniform float uLampHue; uniform float uLampFacing; uniform float uLampFace; uniform sampler2D uLampGrid; uniform vec4 uLampGridInfo; uniform vec4 uLampBounds;
+uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor; uniform vec3 uWindowLightColor; uniform float uLampFalloff; uniform float uLampHue; uniform float uLampFacing; uniform float uLampFace; uniform sampler2D uLampGrid; uniform vec4 uLampGridInfo; uniform vec4 uLampBounds;
 uniform float uShadowStrength; uniform vec3 uSunTint; uniform vec3 uSkyTint; uniform vec3 uBounceTint; uniform float uBounceStrength;
 uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable; uniform float uSnowUp; uniform float uSnowMix; uniform float uSnowCover; uniform float uSnowGround;
 uniform sampler2D uSnowMap; uniform float uSnowMapOn;
@@ -286,12 +290,12 @@ const TOON_BODY = `
       }
       vec4 l = uLamps[i];
       vec3 toL = l.xyz - vWPos;
-      float d2 = dot(toL, toL);
-      if (d2 >= l.w * l.w) continue; // out of reach: most lamps, for most of the screen
+      float d2 = dot(toL, toL), reach = abs(l.w);
+      if (d2 >= reach * reach) continue; // out of reach: most lamps, for most of the screen
       float dist = sqrt(d2);
-      float g = pow(1.0 - dist / l.w, uLampFalloff);
+      float g = pow(1.0 - dist / reach, uLampFalloff);
       if (facing > 0.0) g *= mix(1.0, smoothstep(-0.35, 0.5, dot(nrm, toL / max(dist, 1e-4))), facing);
-      if (abs(uLampKinds[i] - 1.0) < 0.5) lantern += g; else windowLight += g; // 1 lantern; 0 window, 2 doorway: window light
+      if (l.w < 0.0) lantern += g; else windowLight += g; // a lantern; windows and doorways give window light
     }
     float total = lantern + windowLight;
     if (total > 0.0) {
