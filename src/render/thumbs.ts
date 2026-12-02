@@ -267,6 +267,7 @@ export class Thumbs {
     // outlines are measured in depth units: keep the same thickness as on the island
     u.uEdge.value = look.edgeThreshold / 300;
     const r = this.renderer;
+    r.shadowMap.needsUpdate = true; // the island's loop only asks for its own shadows when they're due
     r.setRenderTarget(this.rt); r.setClearColor('#000000', 0); r.clear(); r.render(this.scene, this.cam);
     const art = this.post.renderArt(r);
     this.queueReadback(id, canvas, art);

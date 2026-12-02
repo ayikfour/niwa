@@ -51,12 +51,16 @@ import { Terrain } from './world/terrain';
 import { DIRS, dirIndex, HALF, HN, K, N, Surface, World } from './world/world';
 import type { PaddyPhase } from './world/paddy';
 import { sideAxes } from './objects/house/site';
+import { Pacer } from './render/pacer';
 
 // ---------- renderer ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false });
 renderer.setPixelRatio(devicePixelRatio);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+// the frame loop asks for the shadow maps when they're due (at most 30 times a second), not every frame
+renderer.shadowMap.autoUpdate = false;
+const pacer = new Pacer();
 renderer.setClearColor('#000000', 0); // alpha 0 marks "sky" for the post pass
 document.getElementById('app')!.appendChild(renderer.domElement);
 
@@ -721,7 +725,7 @@ shell = createShell({
       script: (frames) => thenNow?.grow(frames, rig.target) ?? (() => {}),
     },
     film: {
-      begin: () => { renderer.setAnimationLoop(null); filmNow = last; },
+      begin: () => { renderer.setAnimationLoop(null); filmNow = last; pacer.everyShadow = true; },
       step: () => {
         // exactly one frame later, rendered and read back at once
         filmNow += 1000 / FPS; frame(filmNow);
@@ -731,8 +735,8 @@ shell = createShell({
       },
       end: () => {
         // carry on from the film's last moment, so time doesn't jump back (or ahead) when the live loop resumes
-        clockShift = filmNow - performance.now(); last = filmNow;
-        renderer.setAnimationLoop((t) => frame(t + clockShift));
+        clockShift = filmNow - performance.now(); last = filmNow; pacer.everyShadow = false;
+        renderer.setAnimationLoop(loop);
       },
       get ready() { return rig.k === 1 && !rig.rotating; },
     },
@@ -906,6 +910,8 @@ let shotWanted: ((px: Uint8Array) => void) | null = null;
 let lastArt: THREE.WebGLRenderTarget | null = null, filmNow = 0, clockShift = 0;
 /** In-game hours that passed this frame. */
 let hoursPassed = 0;
+/** Which lights cast shadows last frame (bit 1 the sun, bit 2 the moon). */
+let castingWas = 0;
 function frame(now: number) {
   const frameMs = now - last, dt = Math.min(0.05, frameMs / 1000); last = now;
   const t0 = performance.now();
@@ -967,6 +973,13 @@ function frame(now: number) {
   bridgeFx.update(dt);
   if (fx.version !== fxSettled) waterLifeDirty = true; // placed things came to rest: the reflections trace them where they stand
   if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); refreshDoors(); } // a tree or house rebuilt to suit its place
+  // keep the full frame rate while anything moves on its own: held keys, a turn, a stroke, settling land,
+  // a season crossfade, edits still landing
+  if (keys.size || rig.rotating || tools.stroking || settling || fadeT < 1 || worldDirty || pending.any) pacer.busy(performance.now());
+  // a light that just started casting (sun at dawn, moon at dusk) has no shadow map yet: draw it this frame
+  const casting = (sun.castShadow ? 1 : 0) | (moon.castShadow ? 2 : 0);
+  renderer.shadowMap.needsUpdate = pacer.shadowDue(now, casting !== castingWas);
+  castingWas = casting;
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   const tScene = performance.now();
@@ -985,7 +998,9 @@ function frame(now: number) {
   const sum = stats?.frame(now, frameMs, t1 - t0 - thumbMs, thumbMs, tScene - t1, t2 - tScene, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y });
   if (sum) hud.setStats(sum.fps, sum.lines);
 }
-renderer.setAnimationLoop((t) => frame(t + clockShift));
+/** Every display refresh: draw a frame only when the pacer says one is due (60 fps active, 30 idle). */
+function loop(t: number) { if (pacer.due(t)) frame(t + clockShift); }
+renderer.setAnimationLoop(loop);
 
 // handy for debugging in the console (development only): window.niwa
 if (import.meta.env.DEV) Object.assign(window, { niwa: { objects, world, rig } });
