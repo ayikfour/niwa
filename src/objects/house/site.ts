@@ -13,6 +13,14 @@ export type Edge = 'open' | 'path' | 'water' | 'garden' | 'rim' | 'step' | 'hous
 /** What a house opens up to (a veranda, shoji, paper windows): water and garden. */
 export const isView = (e: Edge) => e === 'water' || e === 'garden';
 
+/**
+ * A place along a side where a mill's waterwheel can stand in the water (a mill only): its middle along the side
+ * (world units from the lot's middle, left to right seen from outside), the water's surface relative to the floor
+ * base, how fast it runs along the side there (signed), and, where higher water lies just upstream, where that
+ * begins and how high it is (a flume brings it to the wheel).
+ */
+export interface WheelSpot { x: number; dy: number; flow: number; head?: { x: number; y: number } }
+
 export interface SideSite {
   tiles: Edge[];
   /** Outside ground at each tile's centre, relative to this part's floor base (world units).
@@ -23,6 +31,8 @@ export interface SideSite {
    * side, the two fronts the same way). The houses then build up to the line between them, as a street does.
    */
   party: boolean;
+  /** Where a mill's wheel can stand along this side, left to right (a mill only). */
+  wheels?: WheelSpot[];
   /** Per tile: another building stands a tile further out (a kura then keeps to its half of the ground between). */
   crowded?: boolean[];
   /** Against another part of the same house that outranks this one: this part builds on in under its eaves (a wing). */
@@ -49,8 +59,11 @@ export interface HouseSite {
   paddy?: { rice: number; reaped: number };
 }
 
+/** Water running slower than this along a wheel hardly turns it (still water, as a pond's). */
+export const STILL = 0.12;
 /** Changes only when something a house would show changed (it is rebuilt then). */
 export const houseSiteKey = (s: HouseSite) => (s.fitted ? 'F' : '') + (s.under ? `${s.extra ?? 0}/${(s.base ?? 0).toFixed(2)}:${s.under.map((v) => v.toFixed(2)).join(',')};` : '') + s.sides.map((d) => (d.party ? 'P' : '') + (d.join ? 'J' : '') + (d.wing ? `W${d.wing.join('')}` : '') + (d.crowded?.some(Boolean) ? `C${d.crowded.map(Number).join('')}` : '')
+  + (d.wheels ? 'W' + d.wheels.map((w) => `${w.x.toFixed(1)},${w.dy.toFixed(2)},${Math.abs(w.flow) < STILL ? 0 : Math.sign(w.flow)}${w.head ? `^${w.head.x.toFixed(1)},${w.head.y.toFixed(2)}` : ''}`).join(';') : '')
   + d.tiles.map((e) => e[0]).join('') + (d.terrain ? ':' + d.terrain.map((t) => `${t.height.toFixed(2)},${+t.clear},${+!!t.stone}`).join(';') : '')).join('|')
   + (s.environment ? '/' + s.environment.map((e) => `${e.moisture.toFixed(1)},${e.shade.toFixed(1)}`).join(';') : '')
   + (s.paddy ? `/R${s.paddy.rice},${s.paddy.reaped}` : '');

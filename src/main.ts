@@ -108,10 +108,11 @@ world.updatePlateau(); // objects are placed (and checked against slopes) on the
 loadStarter(objects);
 /** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
 const studyArgs = new URLSearchParams(location.search);
-const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street'));
+const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street') || studyArgs.has('mill'));
 if (BRIDGE_STUDY) bridgeStudy(world, objects, ['wide', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'raised', ['underpass', 'underpass-edge', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'underpass-edge', ['junction', 'junction-wood'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') ?? '');
 else if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
 else if (HOUSE_STUDY && studyArgs.has('kura')) kuraStudy(+(studyArgs.get('kura') || 1));
+else if (HOUSE_STUDY && studyArgs.has('mill')) millStudy(+(studyArgs.get('mill') || 1));
 else if (HOUSE_STUDY && studyArgs.has('kura-street')) kuraStreetStudy(+(studyArgs.get('kura-street') || 1));
 else if (HOUSE_STUDY) houseStudy(+(studyArgs.get('houses') || 1));
 else if (saved) { objects.clear(); world.restore(saved.land); world.solveWater(); world.updatePlateau(); for (const r of saved.objects) if (!ITEMS[r.item].canopy || objects.treeSupported(r.item, r.x, r.z)) objects.add(r); }
@@ -298,7 +299,7 @@ function refreshWaterLife() {
     const a = r.rot * Math.PI / 2, x = r.x + Math.sin(a) * WHEEL_OFF, z = r.z + Math.cos(a) * WHEEL_OFF;
     return [-0.45, 0, 0.45].map((k) => ({ x: x + Math.cos(a) * k, z: z - Math.sin(a) * k }));
   });
-  life.setPosts([...features.wetPosts, ...records.filter((r) => r.item === 'steppingStone'), ...wheels]);
+  life.setPosts([...features.wetPosts, ...records.filter((r) => r.item === 'steppingStone'), ...wheels, ...objects.wheelFeet()]);
   waterSaw = mirrorKey(); waterLifeDirty = false;
 }
 /** The placed objects as the water last saw them: placing, moving or removing one refreshes its reflections. */
@@ -1171,6 +1172,40 @@ function kuraStreetStudy(seed: number) {
   put('townhouse', 24, 16, [0, 0, 3, 3, 2]); kura(27, 16, 3);
   objects.add(objects.rec('oak', 31.5 - HALF, 17.5 - HALF, 0, seed));
   [[2, 1], [2, 2], [3, 1], [3, 2], [4, 1], [4, 2]].forEach(([len, h], k) => kura(24 + 3 * k, 24, len, h));
+}
+/**
+ * Watermills reading their place (`?mill[=<n>]`): along a river that comes down a fall, mills on either bank of every
+ * length (one to three wheels), one beside the fall (a flume), one on a high bank (its wheel hung low), one by a still
+ * pond, one with no water at all, and one with rice fields behind it; a townhouse and a kura for scale.
+ */
+function millStudy(seed: number) {
+  objects.clear(); world.restore(new World().snapshot());
+  const ed = new Editor(world, objects), lv0 = world.level(10, 10);
+  const path = (x0: number, z0: number, x1: number, z1: number) => { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) ed.path(x, z, false); };
+  // high ground at the river's head: it comes down a fall at x = 12
+  for (let z = 6; z <= 24; z++) for (let x = 0; x <= 11; x++) ed.setLevel(x, z, lv0 + 1);
+  // the far bank, along its middle, a level up
+  for (let z = 9; z <= 12; z++) for (let x = 26; x <= 32; x++) ed.setLevel(x, z, lv0 + 1);
+  for (let z = 13; z <= 14; z++) for (let x = 2; x <= 47; x++) ed.water(x, z);
+  // a still pond
+  for (let z = 30; z <= 34; z++) for (let x = 6; x <= 11; x++) ed.water(x, z);
+  path(2, 19, 46, 19);
+  for (let z = 21; z <= 27; z++) for (let x = 22; x <= 42; x++) if (x !== 27 && x !== 32 && x !== 37) ed.paddy(x, z);
+  world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const put = (id: 'mill' | 'kura' | 'townhouse', tx: number, tz: number, b: number[], rot = 0, force = false) => {
+    const size = { b }, [dw, dd] = Objects.dims(id, rot, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check(id, x, z, rot, 0, size).ok && !force) { console.warn('mill study: no room for', id, tx, tz); return; }
+    const rec = objects.rec(id, x, z, rot, seed * 1000 + n++);
+    rec.b = b; objects.add(rec);
+  };
+  const mill = (tx: number, tz: number, w: number, d: number, rot = 0, force = false) => put('mill', tx, tz, [0, 0, w, d, 1], rot, force);
+  // the near bank: by the fall, then one wheel, two and three
+  mill(13, 15, 3, 2); mill(19, 15, 2, 2); mill(23, 15, 4, 3); mill(29, 15, 6, 3); mill(37, 15, 3, 3); mill(42, 15, 2, 3, 1);
+  // the far bank: level with the water, on the high bank, and turned end on
+  mill(16, 11, 3, 2); mill(21, 10, 3, 3); mill(27, 11, 3, 2); mill(35, 10, 2, 3); mill(40, 11, 4, 2);
+  put('townhouse', 13, 21, [0, 0, 3, 3, 2]); put('kura', 18, 21, [0, 0, 2, 3, 2]);
+  mill(12, 31, 2, 3); mill(18, 32, 3, 2, 0, true); mill(30, 30, 3, 2, 0, true);
 }
 /**
  * Houses reading their surroundings (`?street[=<n>]`): a street of houses wall to wall along a stone path; houses

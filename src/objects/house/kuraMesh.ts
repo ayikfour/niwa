@@ -53,7 +53,7 @@ function mats(p: KuraPlan): KMats {
 }
 
 /** A side's frame: origin at the middle of its wall line on the ground, x along it (left to right from outside), z outward. */
-function frame(k: THREE.Object3D, p: KuraPlan, d: Dir) {
+export function frame(k: THREE.Object3D, p: Pick<KuraPlan, 'cx' | 'cz' | 'hw' | 'hd'>, d: Dir) {
   const g = new THREE.Group();
   const [x, z] = d === 0 ? [p.cx, p.cz + p.hd] : d === 1 ? [p.cx + p.hw, p.cz] : d === 2 ? [p.cx, p.cz - p.hd] : [p.cx - p.hw, p.cz];
   g.position.set(x, 0, z); g.rotation.y = d * Math.PI / 2; k.add(g);
@@ -143,7 +143,7 @@ function door(side: THREE.Object3D, p: KuraPlan, m: KMats, leaves: Leaf[]) {
 }
 
 /** The harvest lantern (a red chōchin, lit at night as the paper lamps are: main.ts), hung by its cord at its place in a door side's frame; returns what swings. */
-function hangLantern(g: THREE.Object3D, L: NonNullable<KuraPlan['lantern']>) {
+export function hangLantern(g: THREE.Object3D, L: NonNullable<KuraPlan['lantern']>) {
   const swing = new THREE.Group(), { r, h, cap } = L;
   swing.position.set(L.x, L.y + h / 2 + cap + L.cord, L.z); g.add(swing);
   box(swing, 0.025, L.cord, 0.025, 0, -L.cord / 2, 0, LACQUER);

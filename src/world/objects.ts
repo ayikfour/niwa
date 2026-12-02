@@ -8,7 +8,9 @@ import type { Fx } from './fx';
 import { DIRS, HALF, N, Surface, World } from './world';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/grown';
-import { houseSiteKey, sideAxes, type Edge, type HouseSite, type SideSite } from '../objects/house/site';
+import { houseSiteKey, sideAxes, STILL, type Edge, type HouseSite, type SideSite, type WheelSpot } from '../objects/house/site';
+import { HEAD_FAR, HEAD_MIN, WATER_RANGE, WHEEL } from '../objects/house/mill';
+import type { MillWheelSpot } from '../objects/house/millMesh';
 import { bounds, grid, partition, sideCells } from '../objects/house/blocks';
 import { houseMassing } from '../objects/house/massing';
 import { STOREY_UP } from '../objects/house/town';
@@ -69,7 +71,7 @@ function blobsFor(r: Pick<Rec, 'item' | 's' | 'h' | 'b'>): [number, number, numb
   const item = r.item;
   if (item.startsWith('shrine')) return [[2.35, 2.15, 0.32]];
   if (item.startsWith('house')) return [[2.0, 1.8, 0.32]];
-  if (item.startsWith('home') || item === 'minka' || item === 'townhouse' || item === 'kura') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
+  if (item.startsWith('home') || item === 'minka' || item === 'townhouse' || item === 'kura' || item === 'mill') { const [w, d] = Objects.dims(item, 0, r); return [[w / 2 + 0.1, d / 2 + 0.1, 0.32]]; }
   switch (item) {
     case 'oak': return [[0.75, 0.75, 0.55], [2.0, 2.0, 0.3]];
     case 'pine': return [[0.68, 0.68, 0.5], [1.55, 1.55, 0.28]];
@@ -204,10 +206,19 @@ export class Objects {
     const [vx, vz] = this.world.flowAt(rec.x, rec.z), a = root.rotation.y;
     fit(vx * Math.cos(a) - vz * Math.sin(a), vx * Math.sin(a) + vz * Math.cos(a));
   }
+  /** Tell a mill's wheels how their water runs now; whether it stands where they were built for. */
+  private turn(rec: Pick<Rec, 'x' | 'z'>, model: { root: THREE.Object3D }) {
+    for (const p of this.millWheels(rec, model)) { const [vx, vz] = this.world.flowAt(p.x, p.z); p.spot.set(vx * p.ax + vz * p.az); }
+  }
+  private millLook = 0;
   /** Run the moving parts of the objects that have them (t: seconds), after `dt` seconds of this much rain. */
   update(t: number, dt = 0, rain = 0) {
     this.rain = rain;
+    // (a mill's water may change from far upstream: each looks again about once a second)
+    const look = Math.abs(t - this.millLook) > 1;
+    if (look) this.millLook = t;
     for (const l of this.live.values()) {
+      if (l.rec.item === 'mill') { this.turn(l.rec, l.model); if (look) this.regrow.add(l.rec.id); }
       if (ITEMS[l.rec.item].light?.flame) this.tend(l, Math.max(0, dt)); // (never backward: burn stays within 0..1)
       // (the water's course may change anywhere upstream: asked every frame, there are few)
       this.ride(l.model.root, l.rec);
@@ -383,8 +394,74 @@ export class Objects {
       };
     });
     // a kura knows the rice fields round it: what it stores in autumn
-    if (rec.item === 'kura') sites[0].paddy = this.paddyNear(rec.x, rec.z);
+    // (and a mill the ones it mills, and where its wheel can stand)
+    if (rec.item === 'kura' || rec.item === 'mill') sites[0].paddy = this.paddyNear(rec.x, rec.z);
+    if (rec.item === 'mill') for (const d of [0, 1, 2, 3] as Dir[]) sites[0].sides[d].wheels = this.wheelSpots(rec, d, houseBase);
     return sites;
+  }
+
+  /**
+   * Where a mill's wheel can stand along side `d` of its lot: a wheel's reach of open, level water just off the bank
+   * (its surface within WATER_RANGE of the floor base), clear of bridges and of other wheels. With each, the higher
+   * water just upstream of it, if there is any (a fall it can be fed from).
+   */
+  private wheelSpots(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'>, d: Dir, base: number): WheelSpot[] {
+    const W = this.world, [w, dd] = Objects.dims(rec.item, 0, rec), n = d % 2 ? dd : w, half = (d % 2 ? w : dd) / 2;
+    const { along, out } = sideAxes(rec.rot, d), others = this.wheelsNear(rec.x, rec.z, 8, rec.id), spots: WheelSpot[] = [];
+    const at = (t: number): [number, number] => [rec.x + out[0] * (half + WHEEL.out) + along[0] * t, rec.z + out[1] * (half + WHEEL.out) + along[1] * t];
+    const wet = (t: number) => {
+      const [px, pz] = at(t), [tx, tz] = W.tileAt(px, pz);
+      return W.inBounds(tx, tz) && W.isWater(tx, tz) && !W.bridge[W.idx(tx, tz)] ? W.waterAt(px, pz) : NaN;
+    };
+    for (let t = -n / 2 + 1; t <= n / 2 - 1 + 1e-6; t += 0.5) {
+      const ys = [-WHEEL.reach, -WHEEL.reach / 2, 0, WHEEL.reach / 2, WHEEL.reach].map((k) => wet(t + k));
+      if (ys.some((y) => !Number.isFinite(y)) || Math.max(...ys) - Math.min(...ys) > 0.14) continue;
+      const [px, pz] = at(t), y = ys.reduce((a, b) => a + b, 0) / ys.length, dy = y - base;
+      if (dy < WATER_RANGE[0] || dy > WATER_RANGE[1] || others.some((o) => Math.hypot(o.x - px, o.z - pz) < 1.5)) continue;
+      const [vx, vz] = W.flowAt(px, pz), flow = vx * along[0] + vz * along[1];
+      const spot: WheelSpot = { x: t, dy, flow };
+      // (upstream is where the water comes from: against its run)
+      const up = -Math.sign(flow);
+      if (Math.abs(flow) > 0.05) for (let s = WHEEL.tip + 0.1; s <= HEAD_FAR; s += 0.1) {
+        const h = wet(t + up * s);
+        if (!Number.isFinite(h)) continue;
+        if (h - y < HEAD_MIN) continue;
+        // (over the fall's lip, to where the water lies level)
+        const level = wet(t + up * (s + 0.4));
+        if (Number.isFinite(level)) spot.head = { x: t + up * (s + 0.2), y: Math.max(h, level) - base };
+        break;
+      }
+      spots.push(spot);
+    }
+    return spots;
+  }
+  /** The wheels standing in the water near (x, z), but for `except`'s own: mills' and irrigation wheels. */
+  private wheelsNear(x: number, z: number, reach: number, except: number) {
+    const out: { x: number; z: number }[] = [];
+    for (const { rec, model } of this.live.values()) {
+      if (rec.id === except || Math.abs(rec.x - x) > reach || Math.abs(rec.z - z) > reach) continue;
+      if (rec.item === 'irrigationWheel') { const a = rec.rot * Math.PI / 2; out.push({ x: rec.x + Math.sin(a) * WHEEL_OFF, z: rec.z + Math.cos(a) * WHEEL_OFF }); }
+      else if (rec.item === 'mill') for (const p of this.millWheels(rec, model)) out.push(p);
+    }
+    return out;
+  }
+  /** A mill's wheels in the world: where each stands, which way along its bank, and how to tell it its water. */
+  private millWheels(rec: Pick<Rec, 'x' | 'z'>, model: { root: THREE.Object3D }) {
+    const a = model.root.rotation.y, c = Math.cos(a), s = Math.sin(a);
+    return (model.root.userData.millWheels as MillWheelSpot[] | undefined ?? []).map((p) => ({
+      spot: p, x: rec.x + p.x * c + p.z * s, z: rec.z - p.x * s + p.z * c, ax: p.ax * c + p.az * s, az: -p.ax * s + p.az * c,
+    }));
+  }
+  /** Wakes form round these: the feet of the wheels standing in running water. */
+  wheelFeet() {
+    return [...this.live.values()].flatMap(({ rec, model }) => rec.item !== 'mill' ? [] : this.millWheels(rec, model).filter((p) => !p.spot.dry)
+      .flatMap((p) => [-0.5, 0, 0.5].map((k) => ({ x: p.x + p.ax * k, z: p.z + p.az * k }))));
+  }
+  /** Whether a mill at this spot has water for its wheel; `still`: only water that hardly runs; `fed`: by a flume from a fall. */
+  millWater(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b'>) {
+    const base = Objects.houseGround(this.world, Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec)).base;
+    const spots = ([0, 1, 2, 3] as Dir[]).flatMap((d) => this.wheelSpots(rec, d, base));
+    return { any: spots.length > 0, still: spots.every((s) => Math.abs(s.flow) < STILL) };
   }
 
   /** The island's rice fields as last laid out (worked out again after the land or its surface changes). */
@@ -413,7 +490,7 @@ export class Objects {
    */
   private isParty(r: Pick<Rec, 'item' | 'rot'>, d: Dir, ids: number[]) {
     const n = ids[0] ? this.live.get(ids[0])?.rec : undefined;
-    return (d % 2 === 1 || r.item === 'kura') && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
+    return r.item !== 'mill' && (d % 2 === 1 || r.item === 'kura') && !!n && n.item === r.item && ids.every((id) => id === n.id) && n.rot % 2 === r.rot % 2;
   }
   get count() { return this.live.size; }
   /** The model standing for a placed object. */
@@ -522,6 +599,7 @@ export class Objects {
           // all of it, its surface not far below the bank (or the wheel can't lift it up to the trough)
           const a = rot * Math.PI / 2, ox = Math.sin(a) * WHEEL_OFF, oz = Math.cos(a) * WHEEL_OFF, wy = W.waterAt(x + ox, z + oz);
           if (!Number.isFinite(wy) || Math.abs(wy - W.topY(t0x, t0z)) > 0.45) return no;
+          if (this.wheelsNear(x, z, 8, ignore).some((o) => Math.hypot(o.x - x - ox, o.z - z - oz) < 1.5)) return no;
           for (const k of [-WHEEL_REACH, 0, WHEEL_REACH]) {
             const px = x + ox + Math.cos(a) * k, pz = z + oz - Math.sin(a) * k, [qx, qz] = W.tileAt(px, pz);
             if (!W.isWater(qx, qz) || !Number.isFinite(W.waterAt(px, pz))) return no;
@@ -533,6 +611,8 @@ export class Objects {
       if (spans) { const g = Objects.houseGround(W, tiles); if (g.top - g.low > HOUSE_SPAN) return no; }
       else { const [lo, hi] = Objects.hills(W, tiles); if (hi - lo > FLAT_ENOUGH) return no; }
       // Buildings sweep away the foliage in their way (it comes back on undo).
+      // (a mill's wheel needs water along one of its sides)
+      if (def.shore === 'mill' && !this.millWater({ id: ignore, item, x, z, rot, ...size }).any) return no;
       const [w, d] = Objects.dims(item, rot, size), clears: Rec[] = [];
       for (const { rec } of this.live.values()) {
         const r = ITEMS[rec.item];
@@ -612,6 +692,7 @@ export class Objects {
     root.position.set(rec.x, y, rec.z);
     root.rotation.y = def.rotates ? rec.rot * Math.PI / 2 : 0;
     this.ride(root, rec);
+    if (rec.item === 'mill') this.turn(rec, { root });
     // a waterwheel fits its frame to the water ahead of it, and turns the way the current runs there
     const fit = root.userData.fitWater as ((dy: number, dir: number, speed: number) => void) | undefined;
     if (fit) {

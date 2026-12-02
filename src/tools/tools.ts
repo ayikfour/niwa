@@ -76,6 +76,8 @@ interface BridgePreview {
   problem?: string | null;
 }
 
+/** The tiles round a cursor a mill looks for its bank from, nearest first (up to two away). */
+const BANK_STEPS = Array.from({ length: 25 }, (_, k) => [(k % 5) - 2, Math.floor(k / 5) - 2]).filter(([x, z]) => x || z).sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
 /**
  * Hand (select / move), placement, brush and delete tools. The ghost under the cursor is the exact
  * variant you'll get and turns red where it can't go. Every action is one undo step.
@@ -275,11 +277,14 @@ export class Tools {
 
     const def = ITEMS[t];
     if (def.grid) {
-      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot), spot: Spot = { item: t, x, z, rot: this.facing(t, x, z) };
+      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = this.snapSpot(t, tx, tz), spot: Spot = { item: t, x, z, rot: this.facing(t, x, z) };
       const c = this.preview(spot, this.seed);
       // a kura says when it will build wall to wall with the kura beside it (a side wholly against it, lined up)
       const joins = c.ok && t === 'kura' && this.objects.houseSitesFor({ id: Number.MAX_SAFE_INTEGER, item: t, x, z, rot: spot.rot, seed: this.seed })[0].sides.some((d) => d.party);
-      this.showTip(joins ? 'Joins the kura beside it, wall to wall' : '');
+      // a mill says what its wheel is missing
+      const water = t === 'mill' ? this.objects.millWater({ id: Number.MAX_SAFE_INTEGER, item: t, x, z, rot: spot.rot }) : null;
+      this.showTip(joins ? 'Joins the kura beside it, wall to wall' : water && !water.any ? 'A watermill needs water along one side'
+        : water && c.ok && water.still ? 'Still water: the wheel will hardly turn' : '');
       return;
     }
 
@@ -290,6 +295,13 @@ export class Tools {
     else { this.showGhost(null); this.drawTiles([], VALID); this.drawRing(hit, r, VALID); }
   }
 
+  /** Where a grid item goes with the cursor on a tile: a mill moves up to the bank, if there's one within two tiles. */
+  private snapSpot(t: ItemId, tx: number, tz: number): [number, number] {
+    const at = Objects.snap(t, tx, tz, this.rot);
+    if (ITEMS[t].shore !== 'mill' || this.objects.check(t, at[0], at[1], this.rot).ok) return at;
+    for (const [dx, dz] of BANK_STEPS) if (this.objects.check(t, at[0] + dx, at[1] + dz, this.rot).ok) return [at[0] + dx, at[1] + dz];
+    return at;
+  }
   /** The turn to place a grid item at: a waterwheel turns to face the water beside its tile (keeping the chosen turn when that works). */
   private facing(t: ItemId, x: number, z: number) {
     if (ITEMS[t].shore !== 'wheel') return this.rot;
@@ -903,7 +915,7 @@ export class Tools {
     if (isWorldTool(t)) { this.beginWorld(t, hit); return; }
     const def = ITEMS[t];
     if (def.grid) {
-      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = Objects.snap(t, tx, tz, this.rot), rot = this.facing(t, x, z);
+      const [tx, tz] = this.world.tileAt(hit.x, hit.z), [x, z] = this.snapSpot(t, tx, tz), rot = this.facing(t, x, z);
       const c = this.objects.check(t, x, z, rot);
       if (!c.ok) return;
       this.history.do({ add: [this.objects.rec(t, x, z, rot, this.seed)], remove: c.clears });
