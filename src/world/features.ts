@@ -653,16 +653,25 @@ export class Features {
     const order = [...this.queue].sort((a, b) => Math.hypot(a % N - fx, ((a / N) | 0) - fz) - Math.hypot(b % N - fx, ((b / N) | 0) - fz));
     const eco = this.ecology, c: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 }, cond = eco ? (x: number, z: number) => eco.sample(x, z, c) : undefined;
     this.bodies ??= { gravel: bodyAxes(this.world, Surface.Gravel), paddy: paddyPlan(this.world) };
-    let x0 = N, z0 = N, x1 = -1, z1 = -1;
+    const painted: number[] = [];
     // one tile at a time (from a few hundredths of a millisecond beside a path to a couple for stone), until the budget is spent
     for (const t of order) {
       this.queue.delete(t); this.settled.add(t);
       const x = t % N, z = (t / N) | 0;
       paintPaths(this.world, this.paths, this.net, [x, z, x, z], this.gravelIslands?.() ?? [], this.paddyPhase, cond, undefined, this.bodies, this.around, this.canals);
-      x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+      painted.push(t);
       if (performance.now() - start > budget) break;
     }
-    this.upload([x0, z0, x1, z1]);
+    // Only the tiles painted go up, a run of them along a row at a time: they're often scattered over the island,
+    // and the block around them all could be the whole image, sent again every frame until the queue runs dry.
+    painted.sort((a, b) => a - b);
+    for (let i = 0; i < painted.length;) {
+      let j = i + 1;
+      while (j < painted.length && painted[j] === painted[j - 1] + 1 && painted[j] % N !== 0) j++;
+      const z = (painted[i] / N) | 0;
+      this.upload([painted[i] % N, z, painted[j - 1] % N, z]);
+      i = j;
+    }
     if (!this.queue.size && !this.holdSettle) this.settle();
   }
   /**
@@ -830,13 +839,22 @@ export class Features {
     if (!area || !r || !props?.__webglTexture || props.__version !== tex.version) { tex.needsUpdate = true; return; }
     const tx0 = Math.max(0, area[0]), tz0 = Math.max(0, area[1]), tx1 = Math.min(N - 1, area[2]), tz1 = Math.min(N - 1, area[3]);
     if (tx0 > tx1 || tz0 > tz1) return;
-    const x0 = tx0 * P, z0 = tz0 * P, w = (tx1 - tx0 + 1) * P, h = (tz1 - tz0 + 1) * P, src = this.paths.img.data, block = new Uint8Array(w * h * 4);
-    for (let j = 0; j < h; j++) block.set(src.subarray(((z0 + j) * PX + x0) * 4, ((z0 + j) * PX + x0 + w) * 4), j * w * 4);
-    const part = new THREE.DataTexture(block, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
-    // the image is flipped on upload (rows run bottom up on the GPU): the block lands that many rows from the bottom
-    r.copyTextureToTexture(new THREE.Vector2(x0, PX - z0 - h), part, tex);
-    part.dispose();
+    // A row of tiles at a time, through one buffer kept for it (a row's worth): nothing new is made per upload.
+    const src = this.paths.img.data, x0 = tx0 * P, w = (tx1 - tx0 + 1) * P, h = P, n = w * h * 4;
+    const block = (this.strip ??= new Uint8ClampedArray(PX * P * 4)).subarray(0, n);
+    const part = (this.part ??= new THREE.DataTexture(null, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType));
+    part.image = { data: block, width: w, height: h };
+    for (let tz = tz0; tz <= tz1; tz++) {
+      const z0 = tz * P;
+      for (let j = 0; j < h; j++) block.set(src.subarray(((z0 + j) * PX + x0) * 4, ((z0 + j) * PX + x0 + w) * 4), j * w * 4);
+      // the image is flipped on upload (rows run bottom up on the GPU): the block lands that many rows from the bottom
+      r.copyTextureToTexture(this.at.set(x0, PX - z0 - h), part, tex);
+    }
   }
+  /** The buffer a row of tiles goes up through, the stand-in texture that carries it, and where it lands. */
+  private strip?: Uint8ClampedArray;
+  private part?: THREE.DataTexture;
+  private readonly at = new THREE.Vector2();
   /**
    * Repaint the paths over these tiles (all of them when omitted) without rebuilding anything (the conditions
    * changed). `queued`: over the next frames rather than now.

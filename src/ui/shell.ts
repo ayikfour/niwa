@@ -601,6 +601,8 @@ export function createShell(d: ShellDeps) {
     keyup(e: KeyboardEvent) { if (panel.view === 'keys') keys.keyup(e); },
     togglePlay() { feel('tick'); clock.playing = !clock.playing; sceneView.sync(); fill(); d.scene.changed(); },
     /** The build thumbnails need redrawing (the season or the look changed). */
+    /** Draw the Build menu's thumbnails ahead, while it's closed. */
+    warmThumbs() { build.warm(); },
     invalidateThumbs() { build.invalidate(); dock.el.querySelectorAll<HTMLCanvasElement>('canvas[data-thumb]').forEach((c) => { c.dataset.ready = ''; c.dataset.asked = ''; }); fill(); },
     /** The panel or menu is open (Escape closes it before anything else). */
     get busy() { return !!panel.view || more.open || volume.open; },

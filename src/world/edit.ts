@@ -182,20 +182,47 @@ export class Editor {
   /** Validate a terrain stroke against its settled candidate before retaining any swept plants. */
   supportProblem() {
     if (!needsBridgeSupportValidation(this.world)) return null;
+    // (the scratch world follows the island: after the first check, only what changed since is worked out again)
     const draft = this.bridgeDraft ??= new World();
-    draft.copyBridgeTerrain(this.world); draft.updatePlateau(); draft.resettle(); draft.updatePlateau();
+    draft.follow(this.world);
     return bridgeSupportProblem(draft);
   }
+
+  /** Work out the bridge check's scratch copy of the island ahead (idle time), so a stroke's first check is quick too. */
+  prepareChecks() { if (needsBridgeSupportValidation(this.world)) (this.bridgeDraft ??= new World()).follow(this.world); }
 
   erasePath(x: number, z: number) {
     this.pathProblem = null;
     return this.world.isPath(x, z) && this.eraseSurface(x, z);
   }
 
+  /** Surface erasures waiting for one bridge check together (an eraser brush takes many tiles in one move). */
+  private held: { index: number; surf: number; hint: number }[] | null = null;
+  /** Hold the bridge checks of the surface erasures that follow, until checkHeld. */
+  holdChecks() { this.held = []; }
+  /**
+   * Check the held erasures together. If the bridges would not stand, each is put back and tried again on its own, in
+   * order, as if nothing had been held. Returns the tiles that were refused (pathProblem says why).
+   */
+  checkHeld(): Set<number> {
+    const held = this.held ?? [], refused = new Set<number>();
+    this.held = null;
+    if (!held.length) return refused;
+    this.pathProblem = this.supportProblem();
+    if (!this.pathProblem) return refused;
+    const W = this.world;
+    for (let k = held.length - 1; k >= 0; k--) { W.surf[held[k].index] = held[k].surf; W.hint[held[k].index] = held[k].hint; }
+    let problem: string | null = null;
+    for (const { index } of held) if (!this.eraseSurface(index % N, Math.floor(index / N))) { refused.add(index); problem = this.pathProblem; }
+    this.pathProblem = problem;
+    return refused;
+  }
+
   /** Ground surfaces remain editable below decks, including water around a bearing. */
   private eraseSurface(x: number, z: number) {
     const W = this.world, index = W.idx(x, z), before = W.surf[index], hint = W.hint[index];
     W.surf[index] = Surface.Grass; W.hint[index] = -1;
+    if (this.held) { this.held.push({ index, surf: before, hint }); return true; }
     this.pathProblem = this.supportProblem();
     if (this.pathProblem) { W.surf[index] = before; W.hint[index] = hint; return false; }
     return true;

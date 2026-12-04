@@ -112,6 +112,20 @@ function dissolving<M extends THREE.Material>(src: M, cut: { value: number }, ba
 
 const depthBase = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
 
+/** The renderer whose shader programs the dissolve keeps (see letGo); Fx.warm sets it. */
+let gl: THREE.WebGLRenderer | null = null;
+/**
+ * One dissolving copy kept for each shader program, never disposed. three frees a program with the last material that
+ * uses it, so every erase built its dissolve's programs anew: the frame it started froze for a third to half a second.
+ */
+const keptPrograms = new Map<string, THREE.Material>();
+/** A dissolving copy is done with: dispose of it, unless it's the first to hold its program (then it keeps it). */
+function letGo(c: THREE.Material) {
+  const key = gl ? (gl.properties.get(c) as { currentProgram?: { cacheKey?: string } }).currentProgram?.cacheKey : undefined;
+  if (key && !keptPrograms.has(key)) { keptPrograms.set(key, c); return; }
+  c.dispose();
+}
+
 /**
  * Give a body's meshes dissolving copies of their materials (and of their shadow casters), one copy per
  * material. `restore` puts the originals back and frees the copies.
@@ -136,7 +150,7 @@ function dissolve(body: THREE.Group) {
     cut, band,
     restore: () => {
       for (const { mesh, material, depth } of swapped) { mesh.material = material; mesh.customDepthMaterial = depth; }
-      for (const c of copies.values()) c.dispose();
+      for (const c of copies.values()) letGo(c);
     },
   };
 }
@@ -219,8 +233,43 @@ export class Fx {
 
   setSeason(s: SeasonName) { this.season = s; }
 
+  /** Materials whose dissolving programs were built ahead (see warm). */
+  private warmed = new WeakSet<THREE.Material>();
+  private warming = false;
+  /**
+   * Build the dissolve's shader programs for these objects' materials ahead of their first erase, off the frame (with
+   * WebGL's parallel shader compile, where there is one). `scene` gives the lights, `target` is what the island is
+   * drawn into (the programs depend on both). Programs are kept from then on (see letGo).
+   */
+  warm(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget, roots: Iterable<THREE.Object3D>) {
+    gl = renderer;
+    if (this.warming) return;
+    const holder = new THREE.Scene(), copies: THREE.Material[] = [], cut = { value: 1e9 }, band = { value: 0.1 };
+    const add = (geometry: THREE.BufferGeometry, m: THREE.Material) => {
+      if (this.warmed.has(m)) return;
+      this.warmed.add(m);
+      const c = dissolving(m, cut, band);
+      copies.push(c); holder.add(new THREE.Mesh(geometry, c));
+    };
+    for (const root of roots) root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || (mesh as THREE.InstancedMesh).isInstancedMesh) return;
+      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) add(mesh.geometry, m);
+      if (mesh.castShadow) add(mesh.geometry, mesh.customDepthMaterial ?? depthBase);
+    });
+    if (!copies.length) return;
+    this.warming = true;
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(target);
+    let ready: Promise<unknown>;
+    try { ready = renderer.compileAsync(holder, camera, scene); } finally { renderer.setRenderTarget(prev); }
+    ready.catch(() => {}).finally(() => { for (const c of copies) letGo(c); this.warming = false; });
+  }
+
   /** Effects running now (arrivals and departures). */
   get active() { return this.runs.size + this.leaving.length; }
+  /** Whether an effect is playing on this object (it's moving, or dissolving in). */
+  busy(id: number) { return this.runs.has(id); }
 
   private time(s: number) { return Math.max(0.02, (this.quiet ? s * F.undoTime : s) / Math.max(0.1, F.speed)); }
 

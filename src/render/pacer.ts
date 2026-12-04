@@ -1,6 +1,7 @@
 /**
  * Frame pacing: the island draws at 60 fps while something is happening and 30 fps once it's been left
- * alone, instead of at whatever rate the display refreshes (120 Hz on a ProMotion screen). Pixel art at art
+ * alone, instead of at whatever rate the display refreshes (120 Hz on a ProMotion screen), except while a close
+ * view slides (see fullRate). Pixel art at art
  * resolution looks the same at 120 and 60, and most play is watching, so this is most of the battery a frame
  * loop can give back.
  *
@@ -16,6 +17,11 @@ export class Pacer {
   idleAfter = 2500;
   /** Every frame draws its shadows (a moment's film: each frame of the clip gets its own). */
   everyShadow = false;
+  /**
+   * Draw at every display refresh, not `activeFps`: set while the view slides close in. With big art pixels a step every
+   * other refresh of a 120 Hz screen shows as judder (and a close view draws few art pixels, so its frames are cheap).
+   */
+  fullRate = false;
   private drawnAt = -Infinity;
   private shadowAt = -Infinity;
   private touchedAt = -Infinity;
@@ -38,6 +44,7 @@ export class Pacer {
    * otherwise a 120 Hz display at 60 fps would drop to every third refresh now and then.
    */
   due(now: number) {
+    if (this.fullRate) { this.drawnAt = now; return true; }
     const fps = now - this.touchedAt > this.idleAfter ? this.idleFps : this.activeFps;
     if (now - this.drawnAt < 1000 / fps - 4) return false;
     this.drawnAt = now;

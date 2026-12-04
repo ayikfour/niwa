@@ -318,7 +318,9 @@ const TOON_BODY = `
 export interface Sway { bend?: number; from?: number; curve?: number; flutter?: number }
 
 const WIND_HEAD ='uniform float uGale;\nuniform vec2 uWindDir;\nuniform float uWindRun;\n' + GUST_GLSL + '\n';
-const SWAY_HEAD = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\nuniform float uBend;\nuniform float uSwayFrom;\nuniform float uCurve;\nuniform float uFlutter;\n' + WIND_HEAD;
+// (a crown merged with others (world/batch.ts) carries its tree's base and scale in aSwayO: xyz where it stands in
+// the merged mesh's frame, w its scale)
+const SWAY_HEAD = 'uniform float uTime;\nuniform float uSway;\nuniform float uTreeSway;\nuniform float uBend;\nuniform float uSwayFrom;\nuniform float uCurve;\nuniform float uFlutter;\n#ifdef SWAY_BATCHED\nattribute vec4 aSwayO;\n#endif\n' + WIND_HEAD;
 
 /**
  * Tree crowns lean with the wind: more the higher up, each tree on its own phase (a pixel or so at the top).
@@ -329,22 +331,32 @@ const SWAY_HEAD = 'uniform float uTime;\nuniform float uSway;\nuniform float uTr
  */
 const CROWN_SWAY = `#include <begin_vertex>
   {
-    float h = max(0.0, position.y - uSwayFrom), hs = h * (1.0 + uCurve * h);
-    vec3 o = vec3(modelMatrix[3][0], 0.0, modelMatrix[3][2]);
+    // sp: the vertex in the tree's own space; sk: the tree's scale (a merged crown is drawn in its area's frame,
+    // only moved: aSwayO is where the tree stands in it)
+#ifdef SWAY_BATCHED
+    vec3 sp = (position - aSwayO.xyz) / aSwayO.w, o = vec3(aSwayO.x + modelMatrix[3][0], 0.0, aSwayO.z + modelMatrix[3][2]);
+    float sk = aSwayO.w;
+#else
+    vec3 sp = position, o = vec3(modelMatrix[3][0], 0.0, modelMatrix[3][2]);
+    float sk = 1.0;
+#endif
+    vec3 sw = vec3(0.0);
+    float h = max(0.0, sp.y - uSwayFrom), hs = h * (1.0 + uCurve * h);
     float t = uTime * 1.1 + o.x * 0.61 + o.z * 0.37, calm = min(uSway, 1.4) * (1.0 - 0.5 * uGale);
-    transformed.x += (sin(t) * 0.7 + sin(t * 2.3) * 0.3 + 0.4) * 0.022 * hs * calm * uTreeSway;
-    transformed.z += (cos(t * 0.8) * 0.6 + 0.2) * 0.014 * hs * calm * uTreeSway;
+    sw.x += (sin(t) * 0.7 + sin(t * 2.3) * 0.3 + 0.4) * 0.022 * hs * calm * uTreeSway;
+    sw.z += (cos(t * 0.8) * 0.6 + 0.2) * 0.014 * hs * calm * uTreeSway;
     if (uGale > 0.0) {
       // the wind in the model's own frame (it may be turned and scaled)
       vec3 wl = normalize((vec4(uWindDir.x, 0.0, uWindDir.y, 0.0) * modelMatrix).xyz);
       float g = gustAt(o.xz);
       float rock = sin(uTime * 2.1 + o.x * 1.3 + o.z * 0.7) * (0.3 + 0.7 * g);
       float push = uGale * (0.03 + 0.08 * g + 0.016 * rock) * hs * uBend * uTreeSway;
-      transformed.xz += wl.xz * push;
-      transformed.y -= push * push * 0.5 / max(0.6, h); // a limb keeps about its length as it bends over
-      float f = sin(uTime * 9.0 + position.x * 11.0 + position.y * 7.0 + position.z * 13.0 + o.x);
-      transformed += vec3(f, 0.5 * f, -f) * 0.012 * uFlutter * uGale * (0.4 + g) * min(h, 1.5);
+      sw.xz += wl.xz * push;
+      sw.y -= push * push * 0.5 / max(0.6, h); // a limb keeps about its length as it bends over
+      float f = sin(uTime * 9.0 + sp.x * 11.0 + sp.y * 7.0 + sp.z * 13.0 + o.x);
+      sw += vec3(f, 0.5 * f, -f) * 0.012 * uFlutter * uGale * (0.4 + g) * min(h, 1.5);
     }
+    transformed += sw * sk;
   }`;
 
 const BB_HEAD = 'attribute vec2 aCorner;\nattribute float aSway;\nuniform float uTime;\nuniform float uSway;\nuniform float uGrassSway;\n' + WIND_HEAD;
@@ -859,5 +871,27 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.fragmentShader = fs;
   };
   m.customProgramCacheKey = () => `toon-${billboard}-${ditherScale}-${water}-${clumps}-${sway}-${wave}-${!!rock}-${!!gridTiles}-${strata}-${pathCodes}-${!!pathFallback}-${settle}`;
+  // what merging objects (world/batch.ts) needs to know: a crown that bends reads its tree's place from its
+  // vertices; a camera-facing card can't be merged at all
+  m.userData.sway = !!(clumps || sway);
+  if (billboard) m.userData.batch = false;
   return m;
+}
+
+const swayBatched = new WeakMap<THREE.Material, THREE.Material>();
+/**
+ * The same material for crowns merged with others (world/batch.ts): it bends each by the place and scale its
+ * vertices carry (aSwayO), and shares the original's colour, so a season's recolouring reaches both.
+ */
+export function batchedSway(m: THREE.MeshLambertMaterial): THREE.Material {
+  let v = swayBatched.get(m) as THREE.MeshLambertMaterial | undefined;
+  if (!v) {
+    v = m.clone();
+    v.color = m.color; v.emissive = m.emissive;
+    v.defines = { ...m.defines, SWAY_BATCHED: '' };
+    v.onBeforeCompile = (s, r) => m.onBeforeCompile(s, r);
+    v.customProgramCacheKey = () => m.customProgramCacheKey() + '-batched';
+    swayBatched.set(m, v);
+  }
+  return v;
 }
