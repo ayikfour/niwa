@@ -1,132 +1,12 @@
+@import './ui/ui.css';
 /*
  * Smoke glass, all at the bottom. The dock is a row of floating pills grouped by job (what · how · do); a pill that
  * does one thing is itself the button, and each slider is its own pill. One panel rises above the dock for Build,
  * the scene and the shortcuts; More sits in the bottom-right corner; a one-line hint follows the cursor. The
  * vermilion seal marks Build and every placement.
  */
-:root {
-  --g-bg: rgba(26, 29, 28, .5);
-  --g-blur: 26px;
-  --g-sat: 1.35;
-  --g-fg: #f5f3ee;
-  --g-muted: rgba(245, 243, 238, .6);
-  --g-line: rgba(255, 255, 255, .1);
-  --g-edge1: rgba(255, 255, 255, .26);
-  --g-edge2: rgba(255, 255, 255, .04);
-  --g-hover: rgba(255, 255, 255, .08);
-  --g-pill: rgba(255, 255, 255, .16);
-  --g-track: rgba(0, 0, 0, .2);
-  --g-on: rgba(70, 75, 72, .66);
-  --g-shadow: 0 1px 2px rgba(0, 0, 0, .18), 0 16px 36px -14px rgba(0, 0, 0, .55);
-  --seal: #c43f28;
-  --warn: #f08a72;
-  --ease: cubic-bezier(.22, .9, .24, 1);
-  --spring: cubic-bezier(.3, 1.45, .5, 1);
-  --sky: linear-gradient(90deg, #1f2b4a 0%, #26345c 17%, #d99474 25%, #9cc6e4 33%, #cfe5f3 50%, #a6cbe6 66%, #e2865c 76%, #3a3c68 84%, #1f2b4a 100%);
-  --f-ui: "Zen Kaku Gothic New", "Hiragino Sans", system-ui, sans-serif;
-  --f-num: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-}
-html, body { margin: 0; height: 100%; background: #15191a; overflow: hidden; font-family: var(--f-ui); color: var(--g-fg); -webkit-font-smoothing: antialiased; }
 canvas { display: block; cursor: grab; touch-action: none; }
 canvas:active { cursor: grabbing; }
-button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-button:focus-visible, [tabindex]:focus-visible { outline: 2px solid rgba(255, 255, 255, .7); outline-offset: 2px; }
-kbd { font: 500 11px/1 var(--f-ui); padding: 2px 5px; border-radius: 4px; background: var(--g-track); color: var(--g-fg); }
-
-/* ---------- glass ---------- */
-.glass { position: fixed; background: var(--g-bg); color: var(--g-fg); -webkit-backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)); backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)); box-shadow: var(--g-shadow); }
-.glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; z-index: 2; background: linear-gradient(180deg, var(--g-edge1), var(--g-edge2) 60%);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
-@keyframes face { from { opacity: 0; filter: blur(3px); } to { opacity: 1; filter: none; } }
-.in { animation: face .28s var(--ease) both; }
-
-/* ---------- the dock: floating pills ---------- */
-.dock-bar { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; align-items: center; z-index: 6; }
-.pill { position: relative; box-sizing: border-box; height: 56px; border-radius: 28px; padding: 6px; margin: 0 5px; display: flex; align-items: center; overflow: hidden; white-space: nowrap; flex: none;
-  background: var(--g-bg); color: var(--g-fg); -webkit-backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)); backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)); box-shadow: var(--g-shadow);
-  transition: width .44s var(--ease), margin .44s var(--ease), padding .44s var(--ease), opacity .26s, transform .4s var(--spring), background-color .2s; }
-.pill::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; z-index: 2; background: linear-gradient(180deg, var(--g-edge1), var(--g-edge2) 60%);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
-.pill.btn, .pill.slider { padding: 0; }
-.pill.info { padding: 6px 22px 6px 6px; }
-.pill.leaving { padding: 0; margin: 0; opacity: 0; transform: scale(.9); pointer-events: none; }
-.pill.leaving .face { position: absolute; left: 0; top: 0; }
-.pill.enter { animation: pillIn .44s var(--ease) both; }
-@keyframes pillIn { from { opacity: 0; transform: scale(.9); } }
-.pill.btn:has(.fill:active) { transform: scale(.96); }
-.pill.on { background: var(--g-on); }
-.pill .face { position: relative; display: flex; align-items: center; gap: 2px; height: 100%; animation: face .3s var(--ease) both; }
-.fill { height: 56px; border-radius: 28px; display: flex; align-items: center; text-align: left; transition: background-color .15s; }
-.ib, .done, .corner { transition: background-color .15s, opacity .2s, transform .16s var(--ease); }
-.ib:active:not(:disabled), .done:active, .corner:active { transform: scale(.94); }
-@media (hover: hover) {
-  .ib:hover:not(:disabled), .fill:hover { background: var(--g-hover); }
-  .pill.on .fill:hover { background: transparent; }
-  .done:hover { background: rgba(255, 255, 255, .22); }
-}
-.ib { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--g-fg); flex: none; }
-.ib[aria-pressed="true"] { background: var(--g-pill); }
-.ib:disabled { opacity: .32; cursor: default; }
-.ib svg { width: 21px; height: 21px; }
-.vr { width: 1px; height: 24px; background: var(--g-line); margin: 0 6px; flex: none; }
-.fill.build { padding: 0 26px 0 14px; gap: 11px; font-size: 16px; font-weight: 700; }
-.chip { width: 32px; height: 32px; border-radius: 16px; background: var(--seal); color: #fff; display: grid; place-items: center; box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .18), 0 1px 2px rgba(120, 30, 15, .35); transition: transform .4s var(--ease); }
-.chip svg { width: 18px; height: 18px; }
-.build[aria-expanded="true"] .chip { transform: rotate(45deg); }
-.fill.sc { padding: 0 26px 0 24px; gap: 9px; font-size: 15px; }
-.sc b { font-weight: 700; }
-.sc .t { color: var(--g-muted); font-weight: 500; font-variant-numeric: tabular-nums; transition: opacity .3s; }
-.sc.paused .t { opacity: .45; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--sd); flex: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--sd) 22%, transparent); transition: background-color .5s, box-shadow .5s; }
-.fill.tool { padding: 0 22px 0 6px; gap: 12px; }
-.tool { display: flex; align-items: center; gap: 12px; }
-.tool .th { width: 44px; height: 44px; border-radius: 22px; background: var(--g-track); display: grid; place-items: center; flex: none; }
-.tool .th canvas { width: 40px; height: 40px; image-rendering: pixelated; cursor: inherit; }
-.tool .th.er svg { width: 21px; height: 21px; }
-.tool .nm { display: flex; flex-direction: column; line-height: 1.22; }
-.tool .nm b { font-size: 15px; font-weight: 700; }
-.tool .nm > span { font-size: 12.5px; color: var(--g-muted); }
-.done { height: 44px; border-radius: 22px; padding: 0 18px 0 16px; font-size: 15px; font-weight: 700; background: var(--g-pill); display: flex; align-items: center; gap: 8px; }
-.done svg { width: 18px; height: 18px; }
-.done kbd { background: none; color: var(--g-muted); padding: 0; }
-.done.make { background: #f1ece0; color: #23211c; margin-right: 4px; }
-.done.make i { font-style: normal; font-weight: 600; opacity: .6; font-variant-numeric: tabular-nums; }
-@media (hover: hover) { .done.make:hover { background: #fffaf0; } }
-
-/* ---------- the stepped slider (after DialKit's); in the dock the glass pill is its track ---------- */
-.dk { position: relative; width: var(--w, 150px); height: 56px; flex: none; cursor: ew-resize; touch-action: none; border-radius: 28px; }
-.dk-band { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border-radius: inherit; overflow: hidden; transition: left .45s var(--spring), width .45s var(--spring); }
-.dk.drag .dk-band { transition: none; }
-.dk-fill { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(255, 255, 255, .1); transition: width .4s var(--spring), background-color .15s; }
-.dk.drag .dk-fill { transition: background-color .15s; }
-.dk:hover .dk-fill, .dk.drag .dk-fill, .dk:focus-visible .dk-fill { background: rgba(255, 255, 255, .16); }
-.dk-mark { position: absolute; top: 50%; width: 1px; height: 10px; border-radius: 1px; transform: translate(-50%, -50%); background: transparent; transition: background-color .2s; }
-.dk:hover .dk-mark, .dk.drag .dk-mark { background: rgba(255, 255, 255, .22); }
-.dk-handle { position: absolute; top: 50%; width: 3px; height: 26px; border-radius: 2px; background: #fff; opacity: 0; transform: translateY(-50%) scaleX(.25);
-  transition: opacity .15s, transform .25s var(--spring), left .4s var(--spring); }
-.dk.drag .dk-handle { transition: opacity .15s, transform .25s var(--spring); opacity: .9; transform: translateY(-50%) scaleX(1); }
-.dk:hover .dk-handle { opacity: .5; transform: translateY(-50%) scaleX(1); }
-.dk.dodge .dk-handle { opacity: .1; }
-.dk:not(:hover):not(.drag).dodge .dk-handle { opacity: 0; }
-.dk-l, .dk-v { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; transition: color .15s; }
-.dk-l { left: 24px; font-size: 14.5px; font-weight: 700; color: var(--g-fg); }
-.dk-v { right: 24px; font-family: var(--f-num); font-size: 13px; font-variant-numeric: tabular-nums; color: rgba(245, 243, 238, .72); }
-.dk:hover .dk-v, .dk.drag .dk-v { color: #fff; }
-
-/* ---------- the panel above the dock ---------- */
-.panel { left: 50%; bottom: 98px; border-radius: 24px; overflow: hidden; z-index: 5; transform-origin: 50% 100%;
-  opacity: 0; visibility: hidden; transform: translateX(-50%) translateY(8px) scale(.97);
-  transition: opacity .16s ease, transform .2s var(--ease), visibility 0s .2s, width .4s var(--ease), height .4s var(--ease); }
-.panel.open { opacity: 1; visibility: visible; transform: translateX(-50%);
-  transition: opacity .2s ease, transform .34s var(--ease), visibility 0s, width .4s var(--ease), height .4s var(--ease); }
-.pc { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: max-content; z-index: 1; }
-/* segmented controls and tabs share one sliding pill */
-.sgm { position: relative; display: flex; padding: 3px; border-radius: 12px; background: var(--g-track); }
-.sgm button { position: relative; z-index: 1; height: 32px; padding: 0 14px; border-radius: 9px; font-size: 14px; font-weight: 500; color: var(--g-muted); display: flex; align-items: center; justify-content: center; gap: 7px; transition: color .2s; white-space: nowrap; }
-@media (hover: hover) { .sgm button:hover { color: var(--g-fg); } }
-.sgm button[aria-checked="true"], .sgm button[aria-selected="true"] { color: var(--g-fg); }
-.sgm .hl { position: absolute; top: 0; left: 0; border-radius: 9px; background: var(--g-pill); box-shadow: 0 1px 2px rgba(0, 0, 0, .18); opacity: 0; pointer-events: none; z-index: 0;
-  transition: transform .34s var(--ease), width .34s var(--ease), height .34s var(--ease), opacity .2s; }
 /* Build: tabs, a two-row grid that keeps its height, and a line about the hovered item */
 .v-build { width: 548px; padding: 12px 12px 0; }
 .tabs { width: 100%; }
@@ -143,31 +23,6 @@ kbd { font: 500 11px/1 var(--f-ui); padding: 2px 5px; border-radius: 4px; backgr
 .bfoot { height: 44px; margin: 4px -12px 0; padding: 0 22px; border-top: 1px solid var(--g-line); display: flex; align-items: center; font-size: 13.5px; color: var(--g-muted); white-space: nowrap; overflow: hidden; }
 .bfoot b { color: var(--g-fg); font-weight: 700; }
 .bfoot .txt { animation: face .2s var(--ease) both; }
-/* the scene: time on a sky-coloured rail, then weather and season */
-.v-rows { width: 560px; padding: 16px 20px 12px; display: flex; flex-direction: column; }
-.v-rows .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; }
-.v-rows .row.sub { min-height: 38px; font-size: 13.5px; color: var(--g-muted); }
-.v-rows .lb { font-size: 15px; font-weight: 700; }
-.v-rows .rd { margin-left: auto; display: flex; align-items: baseline; gap: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.v-rows .rd b { font-size: 15px; font-weight: 700; }
-.v-rows .rd span { font-size: 13.5px; color: var(--g-muted); }
-.v-rows hr { border: 0; height: 1px; background: var(--g-line); margin: 8px 0; }
-.round { min-width: 32px; height: 32px; padding: 0 6px; border-radius: 16px; display: grid; place-items: center; background: var(--g-track); flex: none; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--g-muted); transition: background-color .15s, color .15s, transform .16s var(--ease); }
-.round.on { color: var(--g-fg); background: var(--g-pill); }
-.round:active { transform: scale(.92); }
-@media (hover: hover) { .round:hover { background: var(--g-pill); color: var(--g-fg); } }
-.round svg { width: 14px; height: 14px; color: var(--g-fg); }
-.rail { position: relative; height: 30px; cursor: pointer; touch-action: none; border-radius: 6px; }
-.rail .bar { position: absolute; left: 0; right: 0; top: 11px; height: 8px; border-radius: 4px; background: var(--sky); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
-.rail .knob { position: absolute; top: 15px; left: 0; width: 18px; height: 18px; border-radius: 50%; background: #fff; transform: translate(-50%, -50%);
-  box-shadow: 0 0 0 4px rgba(255, 255, 255, .16), 0 2px 6px rgba(0, 0, 0, .35); transition: left .3s var(--ease), box-shadow .2s; }
-.rail.drag .knob { transition: box-shadow .2s; box-shadow: 0 0 0 7px rgba(255, 255, 255, .2), 0 2px 6px rgba(0, 0, 0, .35); }
-.marks { position: relative; height: 16px; font-size: 11.5px; color: var(--g-muted); }
-.marks span { position: absolute; transform: translateX(-50%); }
-.toggle { position: relative; width: 38px; height: 22px; border-radius: 11px; background: var(--g-track); transition: background-color .2s; flex: none; box-shadow: inset 0 0 0 1px var(--g-line); }
-.toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .28s var(--spring); }
-.toggle[aria-checked="true"] { background: #6f9a5c; }
-.toggle[aria-checked="true"]::after { transform: translateX(16px); }
 /* the shortcuts: three groups of keycaps; pressing a key lights its row */
 .v-keys { width: 820px; padding: 20px 24px 18px; }
 .kh { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
@@ -194,6 +49,21 @@ kbd { font: 500 11px/1 var(--f-ui); padding: 2px 5px; border-radius: 4px; backgr
 body.tuning-open .corner, body.tuning-open .menu { right: 316px; }
 .corner.cam { right: 92px; }
 body.tuning-open .corner.cam { right: 382px; }
+.corner.snd { right: 158px; }
+body.tuning-open .corner.snd { right: 448px; }
+/* (no room for it beside the dock: it goes above More, under its menu) */
+@media (max-width: 1600px) { .corner.snd { right: 26px; bottom: 92px; z-index: 5; } body.tuning-open .corner.snd { right: 316px; } }
+/* the volumes: pills stacked above their button, rising from it one after another */
+.vols { position: fixed; right: 158px; bottom: 94px; z-index: 6; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+body.tuning-open .vols { right: 448px; }
+@media (max-width: 1600px) { .vols { right: 26px; bottom: 160px; } body.tuning-open .vols { right: 316px; } }
+.vols .pill { margin: 0; opacity: 0; visibility: hidden; transform: translateY(8px) scale(.97); transform-origin: 50% 100%; transition: opacity .14s, transform .2s var(--ease), visibility 0s .2s; }
+.vols.open { pointer-events: auto; }
+.vols.open .pill { opacity: 1; visibility: visible; transform: none; transition: opacity .2s, transform .4s var(--spring), visibility 0s; animation: volIn .36s var(--ease) backwards; animation-delay: calc(var(--i) * 28ms); }
+@keyframes volIn { from { opacity: 0; transform: translateY(14px) scale(.96); } }
+.vols .dk { transition: opacity .2s; }
+.vols.off .pill:not(:first-child) .dk { opacity: .45; }
+@media (prefers-reduced-motion: reduce) { .vols.open .pill { animation: none; } }
 .menu { right: 26px; bottom: 94px; width: 272px; padding: 6px; border-radius: 20px; z-index: 6; transform-origin: 100% 100%;
   opacity: 0; visibility: hidden; transform: translateY(8px) scale(.96); transition: opacity .16s, transform .2s var(--ease), visibility 0s .2s; }
 .menu.open { opacity: 1; visibility: visible; transform: none; transition: opacity .2s, transform .32s var(--ease), visibility 0s; }
@@ -225,6 +95,16 @@ body.tuning-open .corner.cam { right: 382px; }
 .ground-seal { position: fixed; width: 58px; height: 58px; margin: -29px 0 0 -29px; pointer-events: none; z-index: 8; animation: ground-seal 1.9s ease forwards; }
 .ground-seal svg { display: block; width: 100%; height: 100%; }
 @keyframes ground-seal { 0% { transform: scale(1.35) rotate(var(--r)); opacity: 0; } 12% { transform: scale(.94) rotate(var(--r)); opacity: .95; } 20% { transform: scale(1) rotate(var(--r)); } 72% { opacity: .92; } 100% { transform: scale(1) rotate(var(--r)); opacity: 0; } }
+/* ---------- the entrance (how it looks itself is in index.html, to be there from the first moment) ---------- */
+/* what's on the glass comes up once you're in */
+body.outside .dock-bar, body.outside .corner, body.outside .perf { opacity: 0; visibility: hidden; translate: 0 26px; }
+body.arriving .dock-bar, body.arriving .corner { animation: arrive .9s .75s var(--ease) backwards; }
+body.arriving .corner.cam { animation-delay: .82s; } body.arriving .corner.snd { animation-delay: .89s; }
+@keyframes arrive { from { opacity: 0; translate: 0 26px; } }
+body.arriving #app canvas { animation: near 1.9s var(--ease) backwards; }
+@keyframes near { from { transform: scale(1.06); } }
+@media (prefers-reduced-motion: reduce) { body.arriving .dock-bar, body.arriving .corner, body.arriving #app canvas { animation: none !important; } }
+
 canvas.tool { cursor: crosshair; }
 canvas.over-object { cursor: pointer; }
 canvas.grabbing, canvas.grabbing:active { cursor: grabbing; }
@@ -255,7 +135,7 @@ canvas.grabbing, canvas.grabbing:active { cursor: grabbing; }
 
 .cover { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
 /* ---------- the postcard camera: the viewfinder, the shutter's flash and the print ---------- */
-body.capturing .corner, body.capturing .menu, body.capturing .tag, body.capturing .cursor-tip, body.capturing .ground-seal { display: none; }
+body.capturing .corner, body.capturing .menu, body.capturing .vols, body.capturing .tag, body.capturing .cursor-tip, body.capturing .ground-seal { display: none; }
 .vf { position: fixed; z-index: 4; pointer-events: none; display: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, .1); }
 body.capturing .vf { display: block; }
 .vf .c { position: absolute; width: 18px; height: 18px; border: 0 solid rgba(255, 255, 255, .85); }
@@ -268,29 +148,6 @@ body.capturing .vf { display: block; }
 .vl b { font-size: 14px; font-weight: 700; }
 .vl span { color: var(--g-muted); font-variant-numeric: tabular-nums; }
 .vl span + span::before { content: "·"; margin-right: 10px; }
-.seg { display: flex; gap: 2px; }
-.seg button { height: 44px; padding: 0 15px; border-radius: 22px; display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 500; color: var(--g-muted); transition: background-color .2s, color .2s; }
-.seg button[aria-checked="true"], .seg button[aria-pressed="true"] { background: var(--g-pill); color: var(--g-fg); }
-@media (hover: hover) { .seg button:hover { color: var(--g-fg); } .seg button:hover:not([aria-checked="true"], [aria-pressed="true"]) { background: var(--g-hover); } }
-/* a drop-down's button, and the menu it opens */
-.sel { height: 44px; padding: 0 10px 0 15px; border-radius: 22px; display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 500; font-variant-numeric: tabular-nums; transition: background-color .2s, color .2s, opacity .2s; }
-.sel > svg { width: 16px; height: 16px; margin-left: -3px; opacity: .6; transition: transform .24s var(--ease); }
-.sel[aria-expanded="true"] > svg { transform: rotate(180deg); }
-.sel:disabled { opacity: .4; cursor: default; }
-@media (hover: hover) { .sel:hover:not(:disabled):not([aria-pressed]) { background: var(--g-hover); } }
-.seg button.sel { padding: 0 10px 0 15px; gap: 8px; }
-.pick { z-index: 7; min-width: 216px; padding: 6px; border-radius: 20px; opacity: 0; visibility: hidden; transform: translateY(6px) scale(.97); transition: opacity .14s, transform .18s var(--ease), visibility 0s .18s; }
-.pick.open { opacity: 1; visibility: visible; transform: none; transition: opacity .18s, transform .32s var(--ease), visibility 0s; }
-.pick .r { width: 100%; min-height: 48px; padding: 5px 10px 5px 12px; border-radius: 14px; display: flex; align-items: center; gap: 12px; text-align: left; transition: background-color .15s; }
-.pick .r:disabled { opacity: .45; cursor: default; }
-@media (hover: hover) { .pick .r:hover:not(:disabled) { background: var(--g-hover); } }
-.pick .mk { width: 18px; display: grid; place-items: center; flex: none; }
-.pick .tx { display: flex; flex-direction: column; line-height: 1.25; margin-right: auto; padding-right: 14px; white-space: nowrap; }
-.pick .tx b { font-size: 14.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.pick .tx span { font-size: 12.5px; color: var(--g-muted); }
-.pick .ck { width: 18px; height: 18px; flex: none; }
-.pick .ck svg { width: 18px; height: 18px; display: block; }
-.ar { display: inline-block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2.5px; flex: none; }
 .shoot { width: 44px; height: 44px; border-radius: 50%; background: var(--seal); flex: none; margin: 0 2px;
   box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .18), 0 1px 2px rgba(120, 30, 15, .35); transition: transform .16s var(--ease), filter .15s; }
 @media (hover: hover) { .shoot:hover { filter: brightness(1.08); } }
@@ -369,6 +226,15 @@ body.filming .tray { opacity: .5; pointer-events: none; }
 .pb.go { background: var(--seal); color: #fff; box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .18); }
 .print.side .pb.go { order: 1; } .print.side .pb[data-a="copy"] { order: 2; } .print.side .pb.ghost { order: 3; }
 @media (hover: hover) { .pb:hover { background: rgba(255, 255, 255, .22); } .pb.ghost:hover { background: var(--g-hover); color: var(--g-fg); } .pb.go:hover { background: var(--seal); filter: brightness(1.08); } }
+.pb.snd > svg:last-child { width: 16px; height: 16px; margin: 0 -4px 0 -2px; opacity: .7; transition: transform .2s var(--ease); }
+.pb.snd[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.pb.snd.busy > svg:first-child { animation: sounding 1s ease-in-out infinite alternate; }
+@keyframes sounding { to { opacity: .25; } }
+.pn .mb { font-style: normal; white-space: nowrap; }
+.print.side .pb.snd { order: 2; }
+body.printing .pick { z-index: 9; max-height: calc(100vh - 24px); overflow-y: auto; }
+body.making .done.make { opacity: .55; pointer-events: none; }
+body.making .tray { opacity: .6; pointer-events: none; }
 body.printing .dock-bar { opacity: 0; transform: translateX(-50%) translateY(24px); pointer-events: none; }
 body.printing .vf { opacity: 0; }
 .dock-bar { transition: opacity .24s, transform .4s var(--ease); }

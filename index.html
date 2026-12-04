@@ -9,9 +9,44 @@
   <!-- interface text; the mincho face only carves the 置 on the placement seal -->
   <link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@500;700&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@800&text=%E7%BD%AE%E5%BA%AD&display=swap" rel="stylesheet">
+  <style>
+    html, body { margin: 0; background: #15191a; }
+    /* the entrance: a brushed ring over the island, drawn as it loads, until it's entered. All of it's here: nothing of it waits for the game's styles */
+    #entrance { --ease: cubic-bezier(.22, .9, .24, 1); position: fixed; inset: 0; z-index: 50; display: grid; place-content: center; justify-items: center; gap: 34px; color: #f3ecdc; background: #15191a; font-family: "Zen Kaku Gothic New", "Hiragino Sans", system-ui, sans-serif; -webkit-font-smoothing: antialiased;
+      -webkit-backdrop-filter: blur(12px) saturate(.85); backdrop-filter: blur(12px) saturate(.85); transition: background-color 1.3s var(--ease), -webkit-backdrop-filter 1.3s var(--ease), backdrop-filter 1.3s var(--ease); }
+    #entrance svg { width: 208px; height: 208px; overflow: visible; transition: opacity .8s, transform 1.5s var(--ease), filter .9s; }
+    #entrance .under { opacity: .09; }
+    #entrance .ink { stroke-dasharray: 1 1; stroke-dashoffset: calc(1 - var(--k, .2)); transition: stroke-dashoffset .7s cubic-bezier(.3, 0, .3, 1); }
+    #entrance:not(.told) .ink { animation: begin 2.4s cubic-bezier(.1, .6, .4, 1) backwards; }
+    @keyframes begin { from { stroke-dashoffset: 1; } }
+    #entrance text { font: 800 58px "Shippori Mincho", serif; fill: currentColor; opacity: 0; transition: opacity .9s .1s; }
+    #entrance .way { display: grid; place-items: center; height: 56px; }
+    #entrance .way > * { grid-area: 1 / 1; }
+    #entrance p { margin: 0; display: flex; gap: 10px; font-size: 14.5px; font-weight: 500; color: rgba(243, 236, 220, .62); white-space: nowrap; transition: opacity .3s; }
+    #entrance p b { min-width: 3.2ch; font-weight: 500; font-variant-numeric: tabular-nums; color: #f3ecdc; }
+    #entrance p b:empty { display: none; }
+    #entrance button { height: 56px; padding: 0 32px; border: 0; border-radius: 28px; font: 700 16px/1 "Zen Kaku Gothic New", "Hiragino Sans", system-ui, sans-serif; cursor: pointer; color: #f5f3ee; background: #c43f28; box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .18), 0 14px 34px -12px rgba(0, 0, 0, .6);
+      opacity: 0; visibility: hidden; transform: translateY(10px); transition: opacity .5s .15s, transform .6s .15s var(--ease), filter .15s, visibility 0s .15s; }
+    #entrance.open { background-color: rgba(18, 22, 22, .46); }
+    #entrance.open text { opacity: 1; }
+    #entrance.open .under { opacity: 0; }
+    #entrance.open p { opacity: 0; }
+    #entrance.open button { opacity: 1; visibility: visible; transform: none; }
+    #entrance button:focus-visible { outline: 2px solid rgba(255, 255, 255, .7); outline-offset: 2px; }
+    @media (hover: hover) { #entrance.open button:hover { filter: brightness(1.1); } }
+    #entrance.open button:active { transform: scale(.97); transition-duration: .12s; transition-delay: 0s; }
+    #entrance.lift { pointer-events: none; background-color: rgba(21, 25, 26, 0); -webkit-backdrop-filter: blur(0) saturate(1); backdrop-filter: blur(0) saturate(1); transition-duration: 1.7s; }
+    #entrance.lift svg { opacity: 0; transform: scale(1.7); filter: blur(6px); }
+    #entrance.lift button { opacity: 0; transform: translateY(6px); transition: opacity .25s, transform .4s var(--ease); }
+    @media (prefers-reduced-motion: reduce) { #entrance svg, #entrance button { transform: none !important; } #entrance .ink { animation: none !important; } }
+  </style>
 </head>
 <body>
   <div id="app"></div>
+  <div id="entrance" aria-busy="true">
+    <svg viewBox="0 0 200 200" aria-hidden="true"><mask id="inkmask"><path class="ink" d="M70.0 174.2A80 80 0 1 1 83.4 178.3" pathLength="1" fill="none" stroke="#fff" stroke-width="26"/></mask><path class="under" fill="currentColor" d="M60.5 174.3L54.9 172.8L49.8 170.4L45.4 166.8L41.0 163.2L36.8 159.4L33.1 155.1L29.6 150.6L26.1 146.1L23.0 141.3L20.8 136.0L19.1 130.6L17.4 125.2L15.8 119.7L14.9 114.1L14.2 108.5L13.3 102.9L12.7 97.2L13.1 91.5L14.1 85.9L15.2 80.2L16.6 74.7L18.7 69.4L21.0 64.2L23.3 59.0L25.9 53.9L29.4 49.4L33.3 45.3L37.3 41.2L41.5 37.5L46.1 34.3L50.8 31.3L55.4 28.1L60.0 25.0L65.1 22.7L70.3 20.9L75.6 19.2L81.0 17.8L86.5 17.2L91.9 16.9L97.4 16.4L102.9 16.1L108.4 16.8L113.7 18.0L119.0 19.4L124.1 21.2L128.9 23.7L133.5 26.5L138.2 29.0L142.8 31.6L147.0 34.8L150.9 38.3L154.8 41.8L158.5 45.5L161.7 49.7L164.5 54.1L167.5 58.3L170.5 62.6L172.9 67.3L174.7 72.2L176.5 77.1L177.8 82.2L178.2 87.4L178.2 92.6L178.3 97.8L178.4 102.9L177.9 108.0L177.0 113.0L176.1 118.1L174.9 123.1L172.9 127.8L170.5 132.4L168.3 137.0L166.1 141.6L163.4 145.9L160.3 150.0L157.2 154.1L153.8 158.0L149.7 161.2L145.2 163.8L140.8 166.5L136.4 169.0L131.7 171.1L126.9 172.8L122.1 174.6L117.2 176.1L112.2 176.6L107.1 176.7L102.0 176.8L97.0 176.8L92.0 176.4L92.0 175.8L97.0 176.0L102.0 175.9L107.0 175.4L111.8 174.3L116.5 172.9L121.3 171.7L126.0 170.2L130.4 168.1L134.7 165.8L138.9 163.4L142.8 160.5L146.4 157.1L149.8 153.8L153.4 150.6L156.9 147.2L159.9 143.4L162.7 139.4L165.4 135.4L167.7 131.1L169.2 126.4L170.6 121.8L172.1 117.1L173.2 112.4L173.8 107.6L174.0 102.7L174.2 97.9L173.9 93.0L172.8 88.3L171.5 83.6L170.4 78.9L169.0 74.3L167.2 69.8L165.3 65.4L163.3 60.9L160.9 56.6L157.8 52.8L154.5 49.2L151.2 45.7L147.6 42.3L143.7 39.4L139.6 36.7L135.5 34.0L131.1 31.7L126.4 30.2L121.7 29.1L117.0 27.9L112.2 27.0L107.4 26.5L102.5 26.2L97.7 25.7L92.8 25.7L88.0 26.4L83.2 27.5L78.4 28.5L73.7 29.9L69.2 31.8L64.7 33.9L60.2 35.9L55.9 38.4L52.1 41.5L48.6 45.0L45.1 48.5L41.9 52.3L39.1 56.4L36.5 60.5L33.7 64.5L31.1 68.8L29.2 73.4L27.7 78.1L26.2 82.8L25.0 87.6L24.4 92.6L24.0 97.6L23.5 102.6L23.2 107.6L23.8 112.6L24.8 117.6L26.0 122.5L27.7 127.3L30.0 131.8L32.4 136.2L34.7 140.7L37.2 145.1L40.3 149.2L43.7 152.9L47.1 156.7L50.8 160.1L55.0 163.1L58.9 166.5L62.7 170.1Z"/><path mask="url(#inkmask)" fill="currentColor" d="M60.5 174.3L54.9 172.8L49.8 170.4L45.4 166.8L41.0 163.2L36.8 159.4L33.1 155.1L29.6 150.6L26.1 146.1L23.0 141.3L20.8 136.0L19.1 130.6L17.4 125.2L15.8 119.7L14.9 114.1L14.2 108.5L13.3 102.9L12.7 97.2L13.1 91.5L14.1 85.9L15.2 80.2L16.6 74.7L18.7 69.4L21.0 64.2L23.3 59.0L25.9 53.9L29.4 49.4L33.3 45.3L37.3 41.2L41.5 37.5L46.1 34.3L50.8 31.3L55.4 28.1L60.0 25.0L65.1 22.7L70.3 20.9L75.6 19.2L81.0 17.8L86.5 17.2L91.9 16.9L97.4 16.4L102.9 16.1L108.4 16.8L113.7 18.0L119.0 19.4L124.1 21.2L128.9 23.7L133.5 26.5L138.2 29.0L142.8 31.6L147.0 34.8L150.9 38.3L154.8 41.8L158.5 45.5L161.7 49.7L164.5 54.1L167.5 58.3L170.5 62.6L172.9 67.3L174.7 72.2L176.5 77.1L177.8 82.2L178.2 87.4L178.2 92.6L178.3 97.8L178.4 102.9L177.9 108.0L177.0 113.0L176.1 118.1L174.9 123.1L172.9 127.8L170.5 132.4L168.3 137.0L166.1 141.6L163.4 145.9L160.3 150.0L157.2 154.1L153.8 158.0L149.7 161.2L145.2 163.8L140.8 166.5L136.4 169.0L131.7 171.1L126.9 172.8L122.1 174.6L117.2 176.1L112.2 176.6L107.1 176.7L102.0 176.8L97.0 176.8L92.0 176.4L92.0 175.8L97.0 176.0L102.0 175.9L107.0 175.4L111.8 174.3L116.5 172.9L121.3 171.7L126.0 170.2L130.4 168.1L134.7 165.8L138.9 163.4L142.8 160.5L146.4 157.1L149.8 153.8L153.4 150.6L156.9 147.2L159.9 143.4L162.7 139.4L165.4 135.4L167.7 131.1L169.2 126.4L170.6 121.8L172.1 117.1L173.2 112.4L173.8 107.6L174.0 102.7L174.2 97.9L173.9 93.0L172.8 88.3L171.5 83.6L170.4 78.9L169.0 74.3L167.2 69.8L165.3 65.4L163.3 60.9L160.9 56.6L157.8 52.8L154.5 49.2L151.2 45.7L147.6 42.3L143.7 39.4L139.6 36.7L135.5 34.0L131.1 31.7L126.4 30.2L121.7 29.1L117.0 27.9L112.2 27.0L107.4 26.5L102.5 26.2L97.7 25.7L92.8 25.7L88.0 26.4L83.2 27.5L78.4 28.5L73.7 29.9L69.2 31.8L64.7 33.9L60.2 35.9L55.9 38.4L52.1 41.5L48.6 45.0L45.1 48.5L41.9 52.3L39.1 56.4L36.5 60.5L33.7 64.5L31.1 68.8L29.2 73.4L27.7 78.1L26.2 82.8L25.0 87.6L24.4 92.6L24.0 97.6L23.5 102.6L23.2 107.6L23.8 112.6L24.8 117.6L26.0 122.5L27.7 127.3L30.0 131.8L32.4 136.2L34.7 140.7L37.2 145.1L40.3 149.2L43.7 152.9L47.1 156.7L50.8 160.1L55.0 163.1L58.9 166.5L62.7 170.1Z"/><text x="100" y="101" text-anchor="middle" dominant-baseline="central">庭</text></svg>
+    <div class="way"><p role="status"><span>Opening the gate</span><b></b></p><button type="button" disabled>Enter Niwa</button></div>
+  </div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

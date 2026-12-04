@@ -202,6 +202,8 @@ export class Fx {
   private points: THREE.Points;
   private season: SeasonName = 'spring';
   private settledArrivals = false;
+  /** Told of each of the player's edits as its effect starts, to be heard (not an undo or redo's: those are quiet). `wait`: seconds until it lands. */
+  onEdit?: (how: 'place' | 'move' | 'turn' | 'size' | 'remove', rec: Rec, at: THREE.Vector3, wait: number) => void;
   private chunks: Chunk[] = [];
 
   constructor() {
@@ -278,8 +280,10 @@ export class Fx {
       this.leaving.splice(this.leaving.indexOf(gone), 1);
       this.free(gone);
     }
-    if (!this.enabled || this.active >= MAX_ACTIVE) return;
+    if (!this.enabled) return;
     const p = root.position.clone(), kind = kindOf(rec.item), def = ITEMS[rec.item];
+    this.tell(rec, p, kind, from);
+    if (this.active >= MAX_ACTIVE) return;
     let run: Omit<Run, 'id' | 'body' | 'blobs' | 'p' | 't' | 'arrival' | 'started'> | null = null;
 
     // reduced motion: a new thing dithers in where it stands; a moved or turned one is simply there
@@ -310,14 +314,24 @@ export class Fx {
   retire(rec: Rec, holder: THREE.Group, body: THREE.Group, blobs: THREE.Mesh | null, root: THREE.Object3D, dispose: () => void) {
     const arriving = this.runs.get(rec.id);
     if (arriving) { this.runs.delete(rec.id); arriving.cleanup?.(); this.reset(arriving); }
-    if (!this.enabled || this.active >= MAX_ACTIVE) return false;
+    if (!this.enabled) return false;
     const kind = kindOf(rec.item), p = root.position.clone();
+    if (!this.quiet) this.onEdit?.('remove', rec, p, 0);
+    if (this.active >= MAX_ACTIVE) return false;
     holder.userData.rec = rec;
     this.group.add(holder);
     const how = reduced() ? this.fade(body, p, false) : this.leave(rec, p, kind, body);
     const run: Run = { id: rec.id, body, blobs, p, t: 0, holder, dispose, arrival: false, started: false, ...how };
     this.leaving.push(run);
     return true;
+  }
+
+  /** An arrival, to be heard when it lands: as its dust is kicked up. */
+  private tell(rec: Rec, p: THREE.Vector3, kind: Kind, from?: { x: number; z: number; rot: number }) {
+    if (this.quiet || !this.onEdit) return;
+    const how = !from ? 'place' : Math.hypot(rec.x - from.x, rec.z - from.z) > 1e-3 ? 'move' : rec.rot !== from.rot ? 'turn' : 'size';
+    const drops = kind === 'building' || kind === 'decor';
+    this.onEdit(how, rec, p, reduced() ? 0 : how === 'place' ? this.time(arriveTime(kind)) * (drops ? 0.5 : kind === 'water' ? 0.35 : 0) : how === 'move' ? this.time(F.move) * 0.45 : 0);
   }
 
   /** Seconds a land edit settles over (0: snap, while loading or with reduced motion). */

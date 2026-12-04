@@ -6,6 +6,9 @@ import { WORLD_TOOLS, type Tools, type ToolId } from '../tools/tools';
 import type { SeasonName } from '../world/seasons';
 import type { Clock } from '../world/sky';
 import type { WeatherKind } from '../world/weather';
+import type { GameSound } from '../sound/game';
+import type { Score } from '../sound/score';
+import { SONG_LIST } from '../sound/list';
 import { develop, FORMATS, postcardName, shotOf, type Format, type Shot } from '../render/postcard';
 import { SHOT_ZOOM } from '../render/camera';
 import { createBuildView } from './buildView';
@@ -17,10 +20,13 @@ import { createLensView } from './lensView';
 import { keepLens, type Lens } from '../render/lens';
 import { createCursorHint } from './cursorHint';
 import { act, createDock, DIVIDER, done, type PillSpec } from './dock';
+import { feel } from './feel';
 import { ICON } from './icons';
 import { createKeysView } from './keysView';
 import { createMore } from './more';
+import { BARS, createMusicView, songName } from './musicView';
 import { createPanel } from './panel';
+import { createVolume } from './soundView';
 import { createSceneView, SEASON_DOT, type SceneHandlers } from './sceneView';
 import { hasSize, placesOne, sizeWord, toolLabel, useText } from './usage';
 import { SEASONS } from '../world/seasons';
@@ -58,7 +64,7 @@ export interface ShellDeps {
      * Filming a moment: `begin` stops the live loop, each `step` renders the next frame exactly 1/60 s on and
      * returns its shot, `end` carries the live loop on from there. `ready`: the view isn't mid-turn.
      */
-    film: { begin(): void; step(): Uint8Array; end(): void; readonly ready: boolean };
+    film: { begin(): void; step(): Uint8Array; /** What was heard in it. */ end(): Score | null; readonly ready: boolean };
     /**
      * Then & now: the points the island can be shown at (null: nothing to compare yet), show it at one (the real
      * island held aside) or put the real one back, and a script growing "then" into now over a clip's frames.
@@ -75,6 +81,7 @@ export interface ShellDeps {
   };
   /** How the postcard is finished (the viewfinder applies it while it's up). */
   lens: Lens;
+  sound: GameSound;
 }
 
 /** The room the clips take between the shot and the dock (client pixels). */
@@ -84,15 +91,16 @@ const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeri
 /** The viewfinder's format and zoom are kept for next time. */
 const CAP_KEY = 'niwa:postcard';
 const clampZoom = (z: unknown) => (typeof z === 'number' && Number.isFinite(z) ? Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], z)) : 1);
-function readCap() {
+function readCap(): { ratio: number; tall: boolean; zoom: number; moment: boolean; len: number; free: boolean; then: boolean; at: number; sound: 'music' | 'island' } {
   try {
     const v = JSON.parse(localStorage.getItem(CAP_KEY) ?? '{}');
     return {
-      ratio: v.ratio >= 0 && v.ratio < FORMATS.length ? v.ratio as number : 0, tall: v.tall === true, zoom: clampZoom(v.zoom),
+      ratio: v.ratio >= 0 && v.ratio < FORMATS.length ? v.ratio : 0, tall: v.tall === true, zoom: clampZoom(v.zoom),
       moment: v.moment === true, len: v.len >= 0 && v.len < LENGTHS.length ? v.len as number : 1, free: v.free === true,
       then: v.then === true, at: Number.isInteger(v.at) && v.at >= 0 ? v.at as number : 0,
+      sound: v.sound === 'island' || v.sound === 'none' ? 'island' : 'music',
     };
-  } catch { return { ratio: 0, tall: false, zoom: 1, moment: false, len: 1, free: false, then: false, at: 0 }; }
+  } catch { return { ratio: 0, tall: false, zoom: 1, moment: false, len: 1, free: false, then: false, at: 0, sound: 'music' }; }
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
@@ -118,6 +126,7 @@ export function createShell(d: ShellDeps) {
   let lensTimer = 0;
   const lensView = createLensView(d.lens, () => { clearTimeout(lensTimer); lensTimer = window.setTimeout(() => keepLens(d.lens), 300); });
   const keys = createKeysView();
+  const musicView = createMusicView(d.sound);
   let season: SeasonName = 'spring';
   /** The item in hand when Erase was switched on from it (Erase off goes back to it). */
   let before: ToolId = null;
@@ -125,6 +134,7 @@ export function createShell(d: ShellDeps) {
   const views = {
     build: { label: 'Build', el: build.el, shown: (on: boolean) => build.shown(on) },
     scene: { label: 'Time, weather and season', el: sceneView.el, shown: (on: boolean) => { if (on) sceneView.shown(); } },
+    music: { label: 'Music', el: musicView.el, shown: (on: boolean) => { if (on) musicView.shown(); } },
     lens: { label: 'Lens', el: lensView.el, shown: (on: boolean) => { if (on) lensView.shown(); } },
     keys: { label: 'Keyboard shortcuts', el: keys.el, shown: (on: boolean) => { if (!on) keys.clear(); } },
   };
@@ -132,7 +142,7 @@ export function createShell(d: ShellDeps) {
   const openView = (v: View) => {
     const was = panel.view as View | null;
     if (was === v) return;
-    more.close();
+    more.close(); volume.close();
     if (was) views[was].shown(false);
     panel.open(v, views[v].label, views[v].el);
     views[v].shown(true);
@@ -160,13 +170,39 @@ export function createShell(d: ShellDeps) {
     play: (id) => void showFilm(reel!.clips.filter((c) => c.id === id)),
     remove: (id) => { reel?.remove(id); if (reel && !reel.clips.length) { reel.close(); reel = null; } showClips(); dock.render(specs(), fill); },
     move: (id, to) => { reel?.move(id, to); capView.tray(reel); },
+    sound: (b, keyed) => chooseSound(b, keyed),
+    showing: (on) => d.sound.aside(on),
   });
   /** Show clips (one, or the whole reel) as a video on the print. */
   const showFilm = async (clips: Reel['clips']) => {
     if (!reel || !clips.length) return;
     const f = reel.format, frames = clips.reduce((n, c) => n + c.frames, 0);
     const kind = clips.every((c) => c.lapse) ? 'Lapse' : clips.some((c) => c.lapse) ? 'Video' : 'Moment';
-    capView.print(await reel.compile(clips), postcardName(f, 'mp4'), f.out, { kind, label: `${FPS} fps · ${secs(frames)}` });
+    if (making) return;
+    making = true; document.body.classList.add('making'); // (the first time, some of its sounds are still to be made)
+    try {
+      const heard = clips.map((c) => ({ seconds: c.frames / FPS, score: c.score })), suits = d.sound.songOf(heard);
+      shown = { clips: [...clips], heard, sound: cap?.sound === 'island' || !suits ? 'island' : suits };
+      const file = await reel.compile(clips, await soundOf(shown));
+      if (cap) capView.print(file, postcardName(f, 'mp4'), f.out, { kind, label: `${FPS} fps · ${secs(frames)}`, sound: soundName(shown.sound) });
+    } catch (e) { console.error('Video:', e); } finally { making = false; document.body.classList.remove('making'); }
+  };
+  /** The video on the print: its clips, what's heard in them, and its music (a song's id), or the island alone. */
+  let shown: { clips: Reel['clips']; heard: { seconds: number; score: Score | null }[]; sound: string } | null = null, making = false;
+  const soundName = (s: string) => (s === 'island' ? 'No music' : songName(s));
+  const soundOf = async (s: NonNullable<typeof shown>) => {
+    if (!s.heard.some((h) => h.score)) return null;
+    try { return await d.sound.film(s.heard, s.sound === 'island' ? null : s.sound); } catch (e) { console.warn('No sound for the video:', e); return null; }
+  };
+  const chooseSound = (b: HTMLElement, keyed: boolean) => {
+    const s = shown; if (!s || making || !reel) return;
+    const ids = [...SONG_LIST.map((x) => x.id), 'island'];
+    pick.open(b, 'Music', ids.map((id) => ({ label: soundName(id), note: SONG_LIST.find((x) => x.id === id)?.about ?? 'Just the island’s own sounds' })), ids.indexOf(s.sound), async (i) => {
+      if (ids[i] === s.sound || !reel || !cap) return;
+      s.sound = ids[i]; cap.sound = i < SONG_LIST.length ? 'music' : 'island'; keepCap();
+      making = true; capView.sounded(null, soundName(s.sound));
+      try { const file = await reel.compile(s.clips, await soundOf(s)); if (shown === s) capView.sounded(file, soundName(s.sound)); } catch (e) { console.error('Video:', e); } finally { making = false; }
+    }, keyed);
   };
   /** The clips, when there are any (and videos are being taken), above the dock, with room for them below the shot. */
   const showClips = () => {
@@ -226,9 +262,10 @@ export function createShell(d: ShellDeps) {
   const formatLocked = () => !!(cap?.moment && reel);
   function openCapture() {
     if (cap) return;
-    closePanel(); more.close();
+    closePanel(); more.close(); volume.close();
     cap = readCap(); cap.then = false; // (always on the island as it is: a lapse is chosen each time)
     if (cap.moment) matchReel();
+    feel('open');
     d.capture.open(shotNow(), cap.zoom);
     capView.show(true); showClips(); sync();
     void d.capture.then.any().then((any) => { if (cap && points === undefined && !any) points = null; });
@@ -246,6 +283,7 @@ export function createShell(d: ShellDeps) {
     const f = formatNow();
     reel ??= new Reel(f, shotNow());
     const free = cap.free && !thenShown();
+    feel('shutter');
     filming = { cancel: false, stop: false, free }; closePanel(); pick.close();
     document.body.classList.add('filming'); dock.render(specs(), fill);
     const job = filming, frames = (free ? FREE_MAX : LENGTHS[cap.len]) * FPS;
@@ -254,10 +292,11 @@ export function createShell(d: ShellDeps) {
     let n = 0;
     const step = () => { grow?.(n++); return d.capture.film.step(); };
     d.capture.film.begin(); layout();
+    let clip: Reel['clips'][number] | null = null;
     try {
-      await reel.record(frames, step, (done) => capView.progress(done / frames, done / FPS), () => job.cancel, { lapse: !!grow, free: free ? () => job.stop : undefined });
+      clip = await reel.record(frames, step, (done) => capView.progress(done / frames, done / FPS), () => job.cancel, { lapse: !!grow, free: free ? () => job.stop : undefined });
     } catch (e) { console.error(e); } finally {
-      d.capture.film.end();
+      const heard = d.capture.film.end(); if (clip) clip.score = heard;
       if (grow) showIsland(); // back to "then", ready for another take
       filming = null; document.body.classList.remove('filming');
       if (reel && !reel.clips.length) { reel.close(); reel = null; }
@@ -268,6 +307,7 @@ export function createShell(d: ShellDeps) {
     if (!cap) return false;
     cap = null; closePanel(); pick.close(); points = undefined;
     cancelAnimationFrame(showQueued); showQueued = 0;
+    feel('close');
     showClips(); d.capture.close(); capView.show(false); sync();
     return true;
   };
@@ -275,7 +315,7 @@ export function createShell(d: ShellDeps) {
     if (!cap || shooting) return;
     shooting = true; closePanel();
     const f = formatNow(), shot = shotNow();
-    capView.flash();
+    capView.flash(); feel('shutter');
     try {
       const png = await develop(await d.capture.shoot(), shot, f);
       if (cap) capView.print(png, postcardName(f), f.out);
@@ -297,8 +337,10 @@ export function createShell(d: ShellDeps) {
     shortcuts: () => openView('keys'),
     hints: (on) => hint.setEnabled(on),
     reset: () => d.reset(),
-    opened: () => closePanel(),
+    opened: () => { closePanel(); volume.close(); },
   }, hint.enabled);
+
+  const volume = createVolume(d.sound, () => { closePanel(); more.close(); });
 
   // ---------- the dock ----------
   const thumbHtml = (id: string | null) => `<span class="th">${id ? `<canvas width="40" height="40" data-thumb="${id}"></canvas>` : ''}</span>`;
@@ -336,6 +378,7 @@ export function createShell(d: ShellDeps) {
     else if (a === 'capture-done') closeCapture();
     else if (a === 'build') toggleView('build');
     else if (a === 'scene') toggleView('scene');
+    else if (a === 'music') toggleView('music');
     else if (a === 'lens') toggleView('lens');
     else if (a === 'undo') { history.undo(); tools.validateSelection(); }
     else if (a === 'redo') { history.redo(); tools.validateSelection(); }
@@ -355,6 +398,8 @@ export function createShell(d: ShellDeps) {
   const lapsing = () => !!(cap?.moment && cap.then && points !== null);
   const sceneBtn = `<button class="fill sc" data-act="scene" aria-label="Time, weather and season"><i class="dot"></i><b></b><span class="t"></span></button>`;
 
+  /** The song on the dock's music pill (it reshapes when another comes in). */
+  let song = songName(d.sound.playing.id), still = '';
   const specs = (): PillSpec[] => {
     if (cap) {
       const f = formatNow(), locked = formatLocked(), square = f.out[0] === f.out[1], lapse = lapsing();
@@ -435,6 +480,7 @@ export function createShell(d: ShellDeps) {
     return [
       { key: 'what', kind: 'btn', html: `<button class="fill build" data-act="build"><span class="chip">${ICON.plus}</span>Build</button>` },
       { key: 'how-0', kind: 'btn', html: sceneBtn },
+      { key: 'how-1', kind: 'btn', html: `<button class="fill mu" data-act="music" aria-label="Music">${BARS}<b>${song}</b></button>` },
       { key: 'do', kind: 'acts', html: act('erase', 'Erase · X', ICON.erase) + DIVIDER + act('undo', 'Undo · ⌘Z', ICON.undo) + act('redo', 'Redo · ⇧⌘Z', ICON.redo) },
     ];
   };
@@ -450,6 +496,8 @@ export function createShell(d: ShellDeps) {
       sc.classList.toggle('paused', !clock.playing);
       sc.title = `Day ${clock.day}${clock.playing ? '' : ' · paused'}`;
     }
+    const mu = dock.el.querySelector<HTMLElement>('.pill:not(.leaving) .mu');
+    if (mu) { const p = d.sound.playing; mu.classList.toggle('still', p.off || p.paused || p.coming); mu.classList.toggle('off', p.off); mu.title = p.off ? 'Music, volume off' : p.paused ? 'Music, paused' : d.sound.picked ? 'Music, your pick' : 'Music, following the island'; }
     const use = dock.pill('what')?.querySelector('.use');
     if (use) { const html = useText(tools.tool, tools.brush); if (use.innerHTML !== html) use.innerHTML = html; }
     // the item's thumbnail: copied from Build's when it has one, else rendered for the dock alone
@@ -480,7 +528,7 @@ export function createShell(d: ShellDeps) {
     if (tools.tool !== 'delete') before = null;
     build.setTool(tools.tool);
     dock.render(specs(), fill);
-    dock.setOpen(panel.view === 'build' || panel.view === 'scene' || panel.view === 'lens' ? panel.view : null);
+    dock.setOpen(panel.view === 'build' || panel.view === 'scene' || panel.view === 'music' || panel.view === 'lens' ? panel.view : null);
   };
 
   // ---------- the hint by the cursor ----------
@@ -499,10 +547,11 @@ export function createShell(d: ShellDeps) {
     return `<b>${name}</b><span>${isSel ? 'drag to move' : 'click to select'}</span>`;
   };
 
-  // a press anywhere else puts the panel away (a press on the island only closes it; it doesn't also act there)
+  // a press anywhere else puts the panel or the volumes away (a press on the island only closes it; it doesn't also act there)
   addEventListener('pointerdown', (e) => {
-    if (!panel.view) return;
     const n = e.target as Node;
+    if (volume.open && !volume.contains(n)) { volume.close(); if (n === tools.el) { e.stopPropagation(); e.preventDefault(); } return; }
+    if (!panel.view) return;
     if (panel.contains(n) || dock.el.contains(n) || capView.button.contains(n)) return;
     closePanel();
     if (n === tools.el) { e.stopPropagation(); e.preventDefault(); }
@@ -518,6 +567,10 @@ export function createShell(d: ShellDeps) {
     update() {
       hint.set(hintHtml()); hint.track();
       if (cap && (d.capture.moving || moved)) layout(); // the viewfinder's edge keeps with its picture
+      const p = d.sound.playing, name = songName(p.id), s = `${p.off} ${p.paused} ${p.coming} ${d.sound.picked}`;
+      if (name !== song) { song = name; sync(); } else if (s !== still) fill();
+      still = s;
+      if (panel.view === 'music') musicView.sync();
       if (clock.label !== lastLabel) { lastLabel = clock.label; fill(); if (panel.view === 'scene') sceneView.sync(); }
     },
     /** Keys for the interface; returns true when the key was used. */
@@ -529,9 +582,11 @@ export function createShell(d: ShellDeps) {
         e.preventDefault(); return true; // nothing else while filming
       }
       if (pick.isOpen && k !== 'escape') return true; // its own keys (Enter and Space pick, Tab moves)
-      if (k === 'escape') return pick.close() || more.close() || closePanel() || capView.closePrint() || closeCapture();
+      if (k === 'escape') return pick.close() || more.close() || volume.close() || closePanel() || capView.closePrint() || closeCapture();
       if (e.metaKey || e.ctrlKey || e.altKey) return false;
       if (e.key === '?') { toggleView('keys'); return true; }
+      if (k === 'm' && !e.repeat && capView.toggleHeard()) return true;
+      if (k === 'm' && !e.repeat) { d.sound.toggle(); feel('tick'); return true; }
       if (k === 'c') { if (cap) closeCapture(); else openCapture(); return true; }
       if (cap) {
         // the viewfinder: Space takes the postcard; the camera's keys (pan, turn, + −) and P still work
@@ -544,11 +599,11 @@ export function createShell(d: ShellDeps) {
       return false;
     },
     keyup(e: KeyboardEvent) { if (panel.view === 'keys') keys.keyup(e); },
-    togglePlay() { clock.playing = !clock.playing; sceneView.sync(); fill(); d.scene.changed(); },
+    togglePlay() { feel('tick'); clock.playing = !clock.playing; sceneView.sync(); fill(); d.scene.changed(); },
     /** The build thumbnails need redrawing (the season or the look changed). */
     invalidateThumbs() { build.invalidate(); dock.el.querySelectorAll<HTMLCanvasElement>('canvas[data-thumb]').forEach((c) => { c.dataset.ready = ''; c.dataset.asked = ''; }); fill(); },
     /** The panel or menu is open (Escape closes it before anything else). */
-    get busy() { return !!panel.view || more.open; },
+    get busy() { return !!panel.view || more.open || volume.open; },
     /** The viewfinder is framing a shot. */
     get capturing() { return cap !== null; },
     /** The shot's zoom was set (the wheel, a pinch, + −, or the slider): the slider follows, and it's kept. */

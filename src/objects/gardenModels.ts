@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { colMat, texMat } from '../render/textures';
 import { toonMat } from '../render/shared';
-import type { Model, Rng } from './build';
+import type { Model, Rng, ThingVoice } from './build';
 
 /**
  * Garden water features, after Japanese tea and stroll gardens: a tsukubai (the low stone basin you crouch at,
@@ -108,6 +108,8 @@ export function shishiOdoshi(rng: Rng): Model {
   const fill = drips(root, 2), pour = drips(root, 3);
   const REST = 0.42, PERIOD = 7, ph = rng() * PERIOD, mouth = new THREE.Vector3();
   const ease = (k: number) => k * k * (3 - 2 * k);
+  // (it's heard as it moves: how long until it tips next)
+  root.userData.voice = { tips: (t) => PERIOD - (t + ph - 5.6 + PERIOD) % PERIOD } satisfies ThingVoice;
   return finish(root, (t) => {
     const p = (t + ph) % PERIOD;
     let a: number;

@@ -34,18 +34,24 @@ import { RAINBOW, Water } from './world/water';
 import { Grass } from './world/grass';
 import { Ecology, canopiesOf, type Canopy } from './world/ecology';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
-import { Clock, PERIOD_HOURS, skyAt, createSky } from './world/sky';
+import { Clock, HOUR_SECONDS, PERIOD_HOURS, skyAt, createSky } from './world/sky';
 import { Ambient } from './world/ambient';
 import { Fx } from './world/fx';
 import { BridgeFx } from './world/bridgeFx';
 import { SnowMap } from './world/snowMap';
-import { Weather, WIND_DIR, type WeatherKind } from './world/weather';
+import { Weather, WIND_DIR, gustAt, type WeatherKind } from './world/weather';
 import { shedders, WindLeaves, type Blocker } from './world/windLeaves';
 import { Precip } from './world/precip';
 import { MIRROR, ReflectMap, mirroredTrees, type MirroredSolid } from './world/reflectMap';
 import { WaterLife } from './world/waterLife';
 import { glassMat, lanternPaper } from './objects/build';
+import { createEntrance, removeEntrance } from './ui/entrance';
 import { createShell } from './ui/shell';
+import { createGameSound } from './sound/game';
+import { readLand, voiceOf, type Land } from './sound/land';
+import type { View } from './sound/nature';
+import { sizeOf } from './sound/hands';
+import type { FilmEar } from './sound/score';
 import { DEFAULT_LOOK } from './render/post';
 import { Terrain } from './world/terrain';
 import { DIRS, dirIndex, HALF, HN, K, N, Surface, World } from './world/world';
@@ -624,6 +630,54 @@ const thenNow = editLog ? new ThenNow({ world, objects, fx, log: editLog, refres
 tools.onWorld = () => { worldDirty = true; };
 rig.attach(renderer.domElement, () => tools.panning);
 const hud = createHud();
+
+// ---------- sound ----------
+/** Niwa is entered through its entrance (not the studies, nor with ?enter=0). */
+const ENTRANCE = !HOUSE_STUDY && !BRIDGE_STUDY && studyArgs.get('enter') !== '0';
+let onSoundMade: (k: number) => void = () => {};
+const voices = new Map(Object.entries(ITEMS).map(([id, spec]) => [id, voiceOf(id, spec)]));
+const landHeard: Land = {
+  n: N, half: HALF, isWater: (x, z) => world.isWater(x, z), isPaddy: (x, z) => world.isPaddy(x, z), isCanal: (x, z) => world.isCanal(x, z), flowOf: (x, z) => world.flowOf(x, z),
+  level: (x, z) => world.level(x, z), spills: (x, z, d) => world.spills(x, z, d), dropsInto: (x, z, d) => world.dropsInto(x, z, d),
+};
+/** What's around the view, for the sounds of nature: the ear is where the camera looks, its right the screen's. */
+const hearView = (): View => ({
+  ear: { x: rig.target.x, z: rig.target.z, rightX: Math.cos(rig.az), rightZ: -Math.sin(rig.az), zoom: rig.hearZoom },
+  hour: clock.hour, season, rain: weather.rain, snow: weather.snow, gale: weather.gale, gust: (x, z) => gustAt(x, z, weather.run),
+  held: filming, land: () => readLand(landHeard, objects.heard(), (item) => voices.get(item) ?? null),
+});
+const sound = createGameSound(() => ({ hour: clock.hour, season, sky: weather.kind, pace: clock.playing ? clock.speed / HOUR_SECONDS : 0 }), { wait: ENTRANCE, progress: (k) => onSoundMade(k), view: hearView });
+const heardAt = new THREE.Vector3(), heardOn = new THREE.Vector2();
+/** Which side of the screen something is heard from: -1 left … 1 right (never all the way). */
+const panAt = (p: THREE.Vector3) => THREE.MathUtils.clamp((rig.toScreen(p, heardOn).x / innerWidth) * 2 - 1, -1, 1) * 0.6;
+/** Whether it's in the shot (a film hears only what's built there). */
+const inShot = (p: THREE.Vector3) => {
+  const s = rig.shot; if (!s) return true;
+  rig.toScreen(p, heardOn);
+  return Math.max(Math.abs(heardOn.x - rig.center.x) / (s.w * rig.show / 2), Math.abs(heardOn.y - rig.center.y) / (s.h * rig.show / 2)) <= 1.1;
+};
+let handX = innerWidth / 2;
+for (const ev of ['pointermove', 'pointerdown'] as const) renderer.domElement.addEventListener(ev, (e) => { handX = e.clientX; }, { capture: true, passive: true });
+const panHand = () => THREE.MathUtils.clamp((handX / innerWidth) * 2 - 1, -1, 1) * 0.6;
+/** What's heard in the moment being filmed, as it's written down, and the frame it's at. */
+let filmEar: FilmEar | null = null, filmAt = 0;
+/** Only the player's own edits are heard (not the past being shown, nor what a film steps through). */
+const hushed = () => filming || !!thenNow?.holding;
+fx.onEdit = (how, rec, p, wait) => {
+  if (filmEar) { if (how !== 'remove' && inShot(p)) filmEar.built(sizeOf(rec.item), panAt(p), wait); }
+  else if (!hushed()) sound.hands.edit({ how, id: rec.id, item: rec.item, wait, pan: panAt(p) });
+};
+bridgeFx.onEdit = (how, x, y, z, wet, stone, wait) => {
+  heardAt.set(x, y, z);
+  if (filmEar) { if (how === 'bridge' && inShot(heardAt)) filmEar.built(1, panAt(heardAt), wait); }
+  else if (!hushed()) sound.hands.edit({ how, id: -1, wait, pan: panAt(heardAt), wet, stone });
+};
+tools.onHand = (w) => {
+  if (w.kind === 'land') sound.hands.land(w.tool, panHand(), w.big); else if (w.kind === 'erase') sound.hands.erase(w.of, panHand());
+  else if (w.kind === 'pick') sound.hands.pick(); else sound.hands.deny();
+};
+objects.onDouse = (rec) => { if (filmEar) filmEar.douse(rec.x, rec.z); else if (!hushed()) sound.douse(rec.x, rec.z); };
+history.onReplay = (redo) => sound.hands.undo(redo);
 let thumbs: ThumbClient | null = null;
 /** Performance stats: development builds only (production leaves the timing queries out too). */
 const stats = import.meta.env.DEV ? new Stats(renderer) : null;
@@ -749,6 +803,7 @@ function setSeason(s: SeasonName) {
   if (s === season) return;
   season = s;
   fx.setSeason(s);
+  sound.hands.season();
   shell?.setSeason(s);
   scheduleSave();
 }
@@ -767,7 +822,7 @@ shell = createShell({
   thumbs: (canvases) => (thumbs ??= new ThumbClient(renderer)).render(base, SEASONS[season], rig.elev, canvases),
   cancelThumbs: () => thumbs?.cancel(),
   toScreen: (p) => rig.toScreen(p),
-  lens,
+  lens, sound,
   capture: {
     open: (shot, zoom) => { putAway(); tools.paused = true; rig.setFrame(shot, zoom); },
     zoom: (z) => rig.zoomShot(1, z),
@@ -800,10 +855,10 @@ shell = createShell({
       },
     },
     film: {
-      begin: () => { rig.endMorph(); rig.update(0); renderer.setAnimationLoop(null); filmNow = last; pacer.everyShadow = true; filming = true; finishRefresh(); },
+      begin: () => { rig.endMorph(); rig.update(0); renderer.setAnimationLoop(null); filmNow = last; pacer.everyShadow = true; filming = true; finishRefresh(); filmAt = 0; filmEar = sound.ear(); },
       step: () => {
         // exactly one frame later, rendered and read back at once
-        filmNow += 1000 / FPS; frame(filmNow);
+        filmNow += 1000 / FPS; frame(filmNow); filmEar?.frame(filmAt++ / FPS);
         const s = rig.shot!, px = new Uint8Array(s.w * s.h * 4);
         renderer.readRenderTargetPixels(lastArt!, 2, 2, s.w, s.h, px);
         return px;
@@ -812,6 +867,8 @@ shell = createShell({
         // carry on from the film's last moment, so time doesn't jump back (or ahead) when the live loop resumes
         clockShift = filmNow - performance.now(); last = filmNow; pacer.everyShadow = false; filming = false;
         renderer.setAnimationLoop(loop);
+        const heard = filmEar?.done() ?? null; filmEar = null;
+        return heard;
       },
       get ready() { return rig.k === 1 && !rig.rotating && !covering; },
     },
@@ -819,6 +876,7 @@ shell = createShell({
   reset: () => {
     // a total reset: empty, flat meadow. One undo step brings everything back.
     putAway();
+    sound.hands.reset();
     tools.setTool(null); tools.selected = null; tools.selectedBridge = null;
     history.do({ add: [], remove: objects.records, world: { before: world.snapshot(), after: new World().snapshot() } });
     editLog?.reset();
@@ -1053,6 +1111,7 @@ function frame(now: number) {
   const fxSettled = fx.version;
   fx.update(dt, rig.k);
   bridgeFx.update(dt);
+  sound.hands.frame(performance.now() / 1000);
   if (fx.version !== fxSettled) waterLifeDirty = true; // placed things came to rest: the reflections trace them where they stand
   if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); refreshDoors(); } // a tree or house rebuilt to suit its place
   // keep the full frame rate while anything moves on its own: held keys, a turn, a stroke, settling land,
@@ -1079,11 +1138,13 @@ function frame(now: number) {
   const t2 = performance.now();
   if (waterTiles < 0) waterTiles = world.surf.reduce((n, s) => n + (s === Surface.Water ? 1 : 0), 0);
   const res = post.mat.uniforms.uRes.value;
-  const sum = stats?.frame(now, frameMs, t1 - t0 - thumbMs, thumbMs, tScene - t1, t2 - tScene, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y });
+  const sum = stats?.frame(now, frameMs, t1 - t0 - thumbMs, thumbMs, tScene - t1, t2 - tScene, { objects: objects.count, grass: grass.count, water: waterTiles, artW: res.x, artH: res.y }, sound.info, sound.natureInfo);
   if (sum) hud.setStats(sum.fps, sum.lines);
 }
 /** Every display refresh: draw a frame only when the pacer says one is due (60 fps active, 30 idle). */
-function loop(t: number) { if (pacer.due(t)) frame(t + clockShift); }
+function loop(t: number) { if (pacer.due(t)) { frame(t + clockShift); onDrawn(); } }
+let onDrawn: () => void = () => {};
+if (ENTRANCE) createEntrance({ drawn: new Promise<void>((r) => { onDrawn = r; }), ready: sound.loaded, progress: (f) => { onSoundMade = f; }, enter: () => sound.enter() }); else removeEntrance();
 renderer.setAnimationLoop(loop);
 
 // handy for debugging in the console (development only): window.niwa
@@ -1367,4 +1428,4 @@ fx.enabled = true;
 terrain.onSettle = (tx, tz, dy, appeared) => fx.land(tx - HALF + 0.5, world.topY(tx, tz), tz - HALF + 0.5, dy, appeared);
 terrain.onDrop = (_tx, _tz, patch, material) => fx.drop(patch, material);
 
-Object.assign(window, { niwa: { editLog, thenNow, lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + clockShift + t); } } });
+Object.assign(window, { niwa: { sound, editLog, thenNow, lens, frame, fx, bridgeFx, renderer, post, rt, world, rig, scene, grass, terrain, objects, tools, history, water, features, ambient, life, windLeaves, reflectMap, clock, setSeason, refreshWorld, refreshEdits, snowMap, U, weather, TUNE, setWeather, shell, saveNow, step: (ms = 1000) => { for (let t = 0; t < ms; t += 16) frame(performance.now() + clockShift + t); } } });

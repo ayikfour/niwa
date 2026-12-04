@@ -1,3 +1,5 @@
+import { feel } from './feel';
+
 /**
  * The one glass panel that rises centred above the dock. Build, the scene and the shortcuts are views of it:
  * opening a view while another shows reshapes the same panel (growing or shrinking from its bottom edge) and fades
@@ -31,10 +33,11 @@ export function createPanel() {
       fit(!was);
       el.setAttribute('aria-label', label);
       el.classList.add('open');
+      feel('open');
     },
     /** The content changed size (it remeasures and reshapes). */
     refit() { if (view) fit(false); },
-    close() { if (view === null) return false; view = null; el.classList.remove('open'); return true; },
+    close() { if (view === null) return false; view = null; el.classList.remove('open'); feel('close'); return true; },
     contains: (n: Node) => el.contains(n),
   };
 }

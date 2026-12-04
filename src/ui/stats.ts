@@ -57,7 +57,7 @@ export class Stats {
   endRender() { this.gpu.end(); }
 
   /** Record one frame; returns summary lines every 500 ms, otherwise null. */
-  frame(now: number, frameMs: number, updateMs: number, thumbMs: number, sceneMs: number, postMs: number, counts: SceneCounts): { fps: number; lines: string[] } | null {
+  frame(now: number, frameMs: number, updateMs: number, thumbMs: number, sceneMs: number, postMs: number, counts: SceneCounts, music: string, nature: string): { fps: number; lines: string[] } | null {
     const a = this.acc;
     a.n++; a.frame += frameMs; a.worst = Math.max(a.worst, frameMs);
     a.update += updateMs; a.thumb += thumbMs; a.scene += sceneMs; a.post += postMs;
@@ -80,6 +80,8 @@ export class Stats {
       `geometries ${info.memory.geometries} · textures ${info.memory.textures} · shaders ${info.programs?.length ?? 0}`,
       `objects ${counts.objects} · grass ${k(counts.grass)} · water ${counts.water} tiles`,
       `art ${counts.artW}×${counts.artH} px → screen ${innerWidth}×${innerHeight} @${dpr}x`,
+      `music ${music}`,
+      `nature ${nature}`,
     ];
     this.acc = { n: 0, frame: 0, worst: 0, update: 0, thumb: 0, scene: 0, post: 0, gpu: 0, gpuN: 0 };
     this.t0 = now;

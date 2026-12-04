@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { colMat, texMat } from '../../render/textures';
 import { U } from '../../render/shared';
 import type { Season } from '../../world/seasons';
-import { lanternPaper, type Model, type Rng } from '../build';
+import { lanternPaper, type Model, type Rng, type ThingVoice } from '../build';
 import { mergeInPlace, mergeStatic } from '../mergeStatic';
 import { box } from './houseMesh';
 import type { Dir } from './plan';
@@ -378,6 +378,11 @@ export function buildShrineFromPlan(p: ShrinePlan): Model {
     live.newRope.visible = name === 'winter';
     model.lights = name === 'autumn' ? festive : name === 'summer' ? cool : lit;
   };
+  root.userData.voice = {
+    open: () => v > 0.5, chimes: year.chimes, feast: p.feast.tier,
+    // (as the winter fire itself: from dusk, not in the rain)
+    fire: year.fire ? { at: out(year.fire), burn: () => (name === 'winter' ? THREE.MathUtils.smoothstep(U.uNight.value, 0.2, 0.75) * (1 - Math.min(1, U.uRain.value * 2)) : 0) } : undefined,
+  } satisfies ThingVoice;
   model.animate = (t) => {
     const dt = Number.isFinite(last) ? Math.min(0.1, Math.max(0, t - last)) : 0; last = t;
     const night = U.uNight.value, gale = U.uGale.value, wind = Math.min(U.uSway.value, 1.6);

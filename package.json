@@ -15,7 +15,9 @@
     "audit:kura": "esbuild scripts/audit-kura.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-kura.mjs && node node_modules/.cache/audit-kura.mjs",
     "audit:mill": "esbuild scripts/audit-mill.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-mill.mjs && node node_modules/.cache/audit-mill.mjs",
     "audit:shrine": "esbuild scripts/audit-shrine.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-shrine.mjs && node node_modules/.cache/audit-shrine.mjs",
-    "audit:bridges": "esbuild scripts/audit-bridges.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-bridges.mjs && node node_modules/.cache/audit-bridges.mjs"
+    "audit:bridges": "esbuild scripts/audit-bridges.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-bridges.mjs && node node_modules/.cache/audit-bridges.mjs",
+    "audit:sound": "esbuild scripts/audit-sound.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/audit-sound.mjs && node node_modules/.cache/audit-sound.mjs",
+    "bake": "esbuild scripts/bake-songs.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/bake-songs.mjs && node node_modules/.cache/bake-songs.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.160.0",

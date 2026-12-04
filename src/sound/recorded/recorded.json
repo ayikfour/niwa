@@ -1,0 +1,17 @@
+{
+  "pad": 0.25,
+  "loops": {
+    "minmin": 7.5,
+    "koorogi": 18.95,
+    "fireLoop": 5.55,
+    "brook": 9.7,
+    "fall": 11.5,
+    "rainRoof": 12.5,
+    "frogs": 15
+  },
+  "takes": {
+    "crow": 3,
+    "owl": 3,
+    "sparrow": 8
+  }
+}

@@ -1,3 +1,4 @@
+import type { Score } from '../sound/score';
 import { createPrinter, type Format, type Shot } from './postcard';
 
 /**
@@ -16,6 +17,8 @@ export const FREE_MAX = 60;
 const CODEC = 'avc1.64002a';
 /** Bits a second: high, so the pixels come through the platforms' own recompression. */
 const BITRATE = 20_000_000;
+/** …and for its sound. */
+const AUDIO = 192_000;
 
 interface Packet { data: Uint8Array; key: boolean; /** Seconds from the clip's start. */ t: number }
 export interface Clip {
@@ -24,6 +27,8 @@ export interface Clip {
   packets: Packet[];
   /** It grows the island from how it was. */
   lapse: boolean;
+  /** What's heard in it (null: nothing was). */
+  score: Score | null;
   /** A small picture of its first frame (a data URL). */
   poster: string;
 }
@@ -88,7 +93,7 @@ export class Reel {
     await enc.flush();
     if (cancelled()) { this.out = []; return null; }
     progress(done);
-    const clip: Clip = { id: this.nextId++, frames: done, lapse: !!o.lapse, packets: this.out, poster };
+    const clip: Clip = { id: this.nextId++, frames: done, lapse: !!o.lapse, packets: this.out, score: null, poster };
     this.out = [];
     this.clips.push(clip);
     return clip;
@@ -101,15 +106,20 @@ export class Reel {
   }
   remove(id: number) { const i = this.clips.findIndex((c) => c.id === id); if (i >= 0) this.clips.splice(i, 1); }
 
-  /** The clips (all of them, or those given) joined into one MP4. */
-  async compile(clips: Clip[] = this.clips): Promise<Blob> {
+  /** The clips (all of them, or those given) joined into one MP4, with this sound. */
+  async compile(clips: Clip[] = this.clips, sound: AudioBuffer | null = null): Promise<Blob> {
     if (!clips.length || !this.config) throw new Error('Nothing recorded yet');
-    const { Output, Mp4OutputFormat, BufferTarget, EncodedVideoPacketSource, EncodedPacket } = await import('mediabunny');
+    const { Output, Mp4OutputFormat, BufferTarget, EncodedVideoPacketSource, EncodedPacket, AudioBufferSource, canEncodeAudio } = await import('mediabunny');
     const target = new BufferTarget();
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target });
     const source = new EncodedVideoPacketSource('avc');
     output.addVideoTrack(source, { frameRate: FPS });
+    // (AAC plays everywhere; Opus only where there's none to make it with)
+    const at44 = { numberOfChannels: 2, sampleRate: sound?.sampleRate ?? 44100, bitrate: AUDIO }, codec = !sound ? null : await canEncodeAudio('aac', at44) ? 'aac' as const : await canEncodeAudio('opus', { ...at44, sampleRate: 48000 }) ? 'opus' as const : null;
+    const audio = codec && new AudioBufferSource({ codec, bitrate: AUDIO });
+    if (audio) output.addAudioTrack(audio);
     await output.start();
+    const heard = audio && audio.add(sound!).then(() => audio.close());
     let at = 0, first = true;
     for (const c of clips) {
       for (const p of c.packets) {
@@ -118,6 +128,7 @@ export class Reel {
       }
       at += c.frames / FPS;
     }
+    source.close(); await heard;
     await output.finalize();
     return new Blob([target.buffer!], { type: 'video/mp4' });
   }

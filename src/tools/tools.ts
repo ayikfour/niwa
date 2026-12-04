@@ -13,6 +13,7 @@ import { TreeGizmo } from './treeGizmo';
 import { HouseGizmo } from './houseGizmo';
 import { blockAt } from './houseShape';
 import { dedicationOf } from '../objects/house/shrine';
+import { feel } from '../ui/feel';
 import type { Season } from '../world/seasons';
 import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
@@ -117,6 +118,9 @@ export class Tools {
   private readonly editor: Editor;
   /** Called whenever the land changes (terrain, water, paths, fences need rebuilding). */
   onWorld?: () => void;
+  /** What the hand just did, to be heard (objects and bridges coming and going are told by their effects). */
+  onHand?: (what: { kind: 'land'; tool: WorldTool; big: number } | { kind: 'erase'; of: string } | { kind: 'pick' } | { kind: 'deny' }) => void;
+  private deny() { this.onHand?.({ kind: 'deny' }); }
   private ghost: Ghost | null = null;
   private season: Season;
 
@@ -219,7 +223,9 @@ export class Tools {
     if (this.grab) this.release(true);
     if (this.bridgeGrab) this.releaseBridge(true);
     this.bridgeWaypoints = [];
+    const had = this.tool;
     this.tool = this.tool === t ? null : t;
+    if (this.tool !== had) feel(this.tool ? 'tool' : 'tick');
     this.showTip('');
     if (this.tool) { this.selected = null; this.selectedBridge = null; }
     this.seed = newSeed();
@@ -234,10 +240,10 @@ export class Tools {
     if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) this.history.redo(); else this.history.undo(); this.validateSelection(); return true; }
     if (mod && k === 'y') { e.preventDefault(); this.history.redo(); this.validateSelection(); return true; }
     if (mod) return false;
-    if (k === 'r') { if (!this.tool && this.selected) this.rotateSelected(); else { this.rot = (this.rot + 1) % 4; this.onChange?.(); } return true; }
+    if (k === 'r') { if (!this.tool && this.selected) this.rotateSelected(); else { this.rot = (this.rot + 1) % 4; feel('tick'); this.onChange?.(); } return true; }
     if (k === 'x') { this.setTool('delete'); return true; }
     // another roll of the dice for a procedural house about to be placed
-    if (k === 'v' && this.tool && this.tool in ITEMS && ITEMS[this.tool as keyof typeof ITEMS].varies) { this.seed = newSeed(); return true; }
+    if (k === 'v' && this.tool && this.tool in ITEMS && ITEMS[this.tool as keyof typeof ITEMS].varies) { this.seed = newSeed(); feel('tool'); return true; }
     if ((k === 'delete' || k === 'backspace') && (this.selected || this.selectedBridge)) { this.deleteSelected(); return true; }
     if (k === 'escape') {
       if (this.gizmo.active) this.gizmo.cancel();
@@ -250,7 +256,7 @@ export class Tools {
       else if (this.selectedBridge) { this.selectedBridge = null; this.onChange?.(); }
       return true;
     }
-    if (k === '[' || k === ']') { this.brush = Math.max(0, Math.min(BRUSH.length - 1, this.brush + (k === ']' ? 1 : -1))); this.onChange?.(); return true; }
+    if (k === '[' || k === ']') { const had = this.brush; this.brush = Math.max(0, Math.min(BRUSH.length - 1, this.brush + (k === ']' ? 1 : -1))); if (this.brush !== had) feel('step', this.brush / (BRUSH.length - 1)); this.onChange?.(); return true; }
     return false;
   }
 
@@ -425,6 +431,8 @@ export class Tools {
       emptyLevel: isBridgeTool(t) ? this.world.level(tx, tz) : undefined };
     if (t === 'raise' || t === 'lower') this.wstroke.target = this.world.level(tx, tz) + (t === 'raise' ? 1 : -1);
     this.strokeWorld(t, hit);
+    // (a press that can't change anything, because a building stands there)
+    if (!isBridgeTool(t) && this.world.inBounds(tx, tz) && this.objects.blocksLand(tx, tz)) this.deny();
   }
 
   /** Apply the current land tool to every tile the cursor's trail entered since last frame. */
@@ -494,7 +502,8 @@ export class Tools {
         w.removed.length = 0;
         this.objects.reposition(); this.onWorld?.();
         this.showTip(`Can't change here: ${problem}`);
-      }
+        this.deny();
+      } else this.onHand?.({ kind: 'land', tool: t, big: this.brush });
     }
   }
 
@@ -549,8 +558,9 @@ export class Tools {
             this.onWorld?.();
           } else if (route.length === 1 || waypoint) {
             this.bridgeWaypoints = route.length === 1 ? [first] : [...points, end];
-          }
-        }
+            feel('tick');
+          } else this.deny();
+        } else this.deny();
       }
     }
     this.wstroke = null;
@@ -601,6 +611,7 @@ export class Tools {
   private press(e: PointerEvent) {
     const bridge = this.pickBridge();
     if (bridge) {
+      if (!this.selectedBridge) this.onHand?.({ kind: 'pick' });
       this.selected = null;
       this.selectedBridge = bridge.tile;
       this.selectedBridgeSide = bridge.side;
@@ -612,6 +623,7 @@ export class Tools {
     }
     const hit = this.groundHit(), target = this.objects.pick(this.ray, hit);
     if (!target) { if (this.selected || this.selectedBridge) { this.selected = null; this.selectedBridge = null; this.onChange?.(); } return; } // the camera pans
+    if (this.selected?.id !== target.id) this.onHand?.({ kind: 'pick' });
     this.selectedBridge = null;
     this.selected = target;
     // a house's handles go on the block of it that was clicked (where the cursor meets the house, not the ground behind it)
@@ -719,7 +731,7 @@ export class Tools {
         this.selectedBridge = [g.tile[0] + g.dx, g.tile[1] + g.dz];
         this.history.record({ add: [], remove: removed, world: { before, after: this.world.snapshot() } });
         this.onWorld?.();
-      }
+      } else this.deny();
     }
     this.el.classList.remove('grabbing');
     this.onChange?.();
@@ -737,7 +749,7 @@ export class Tools {
         const moved: Rec = { ...g.rec, x: s.x, z: s.z, rot: s.rot };
         this.history.do({ add: [moved], remove: [g.rec, ...c.clears] });
         this.selected = moved;
-      }
+      } else if (!c.ok) this.deny();
     }
     this.objects.setHidden([]);
     this.showGhost(null);
@@ -762,13 +774,14 @@ export class Tools {
       this.onChange?.();
       return;
     }
+    this.deny();
   }
 
   /** Erase the selected object or bridge (one undo step). */
   deleteSelected() {
     if (this.selectedBridge) {
       const [x, z] = this.selectedBridge, before = this.world.snapshot();
-      if (!this.editor.eraseBridge(x, z, this.selectedBridgeSide)) { this.showTip(`Can't remove here: ${this.editor.bridgeProblem}`); return; }
+      if (!this.editor.eraseBridge(x, z, this.selectedBridgeSide)) { this.showTip(`Can't remove here: ${this.editor.bridgeProblem}`); this.deny(); return; }
       this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } });
       this.selectedBridge = null; this.onWorld?.(); this.onChange?.();
       return;
@@ -878,7 +891,8 @@ export class Tools {
         }
         continue;
       }
-      if (E.erase(x - HALF + 0.5, z - HALF + 0.5, false, preferGround)) changed = true;
+      const of = E.erase(x - HALF + 0.5, z - HALF + 0.5, false, preferGround);
+      if (of) { changed = true; this.onHand?.({ kind: 'erase', of }); }
       else if (E.pathProblem) this.showTip(`Can't remove here: ${E.pathProblem}`);
     }
     if (changed) this.onWorld?.();
@@ -913,7 +927,8 @@ export class Tools {
     // no object: a land feature (fence, bridge, path, water)
     const kind = this.editor.erase(hit.x, hit.z, true, true);
     if (kind && this.canEraseTile(...this.world.tileAt(hit.x, hit.z))) {
-      if (this.editor.erase(hit.x, hit.z, false, true)) this.onWorld?.();
+      const of = this.editor.erase(hit.x, hit.z, false, true);
+      if (of) { this.onWorld?.(); this.onHand?.({ kind: 'erase', of }); }
       else if (this.editor.pathProblem) this.showTip(`Can't remove here: ${this.editor.pathProblem}`);
     }
     this.hideOverlay();
@@ -931,17 +946,18 @@ export class Tools {
     }
     if (isWorldTool(t)) { this.beginWorld(t, hit); return; }
     const def = ITEMS[t];
-    if (t === 'toriiGate') { this.stroke = { add: [], remove: [] }; this.gateTrail = new GridStroke(true); this.gateStep(hit); return; }
+    if (t === 'toriiGate') { this.stroke = { add: [], remove: [] }; this.gateTrail = new GridStroke(true); this.gateStep(hit); if (!this.stroke.add.length) this.deny(); return; }
     if (def.grid) {
       const [tx, tz] = this.world.tileAt(hit.x, hit.z), { x, z, rot } = this.gridSpot(t, tx, tz);
       const c = this.objects.check(t, x, z, rot);
-      if (!c.ok) return;
+      if (!c.ok) { this.deny(); return; }
       this.history.do({ add: [this.objects.rec(t, x, z, rot, this.seed)], remove: c.clears });
       this.seed = newSeed();
       return;
     }
     this.stroke = { add: [], remove: [] };
     this.dab(hit.x, hit.z);
+    if (!this.stroke.add.length) this.deny();
   }
 
   private end() {
@@ -991,7 +1007,7 @@ export class Tools {
     const bridge = this.pickBridge();
     if (bridge) {
       const before = this.world.snapshot();
-      if (!this.editor.eraseBridge(...bridge.tile, bridge.side)) { this.showTip(`Can't remove here: ${this.editor.bridgeProblem}`); return; }
+      if (!this.editor.eraseBridge(...bridge.tile, bridge.side)) { this.showTip(`Can't remove here: ${this.editor.bridgeProblem}`); this.deny(); return; }
       this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } });
       this.selectedBridge = null; this.onWorld?.(); this.onChange?.();
       return;
@@ -1000,7 +1016,8 @@ export class Tools {
     if (!target) {
       if (!hit) return;
       const before = this.world.snapshot();
-      if (this.editor.erase(hit.x, hit.z, false, true)) { this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } }); this.onWorld?.(); }
+      const of = this.editor.erase(hit.x, hit.z, false, true);
+      if (of) { this.history.record({ add: [], remove: [], world: { before, after: this.world.snapshot() } }); this.onWorld?.(); this.onHand?.({ kind: 'erase', of }); }
       else if (this.editor.pathProblem) this.showTip(`Can't remove here: ${this.editor.pathProblem}`);
       return;
     }

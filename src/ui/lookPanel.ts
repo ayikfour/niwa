@@ -57,13 +57,15 @@ export function createLookPanel(
     compareButton?.setAttribute('aria-pressed', 'false'); compareButton = null;
     document.body.classList.remove('look-comparing'); onCompare(null);
   };
+  let root: unknown = null;
   const show = (on: boolean) => {
     if (!on) finishCompare();
+    // (the panels are thousands of elements and hundreds of megabytes: made the first time they're shown)
+    if (on && !root) { root = createDialRoot({ target: host, position: 'top-right', theme: 'dark' }); requestAnimationFrame(addHints); }
     shown = on; host.hidden = !on; document.body.classList.toggle('tuning-open', on);
     try { localStorage.setItem('niwa:tuning', on ? '1' : '0'); } catch { /* ignore */ }
   };
   show(shown);
-  createDialRoot({ target: host, position: 'top-right', theme: 'dark' });
   const kit = createDialKit('Look', LOOK_CONFIG, {
     id: 'niwa-look-2', persist: true,
     onAction: (path: string) => {

@@ -29,6 +29,8 @@ export interface ShrineSeasons {
   festival: THREE.Vector3[];
   summer: THREE.Vector3 | null;
   fire: THREE.Vector3 | null;
+  /** Are chimes hung in summer? */
+  chimes: boolean;
   update(t: number): void;
 }
 const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -222,7 +224,7 @@ export function buildShrineSeasons(p: ShrinePlan): ShrineSeasons {
     fire = v3(F.fire.x, F.fire.y + 0.7, F.fire.z);
   }
   return {
-    groups, festival, fire, summer: summer.glow,
+    groups, festival, fire, summer: summer.glow, chimes: summer.chimes > 0,
     update: (t) => {
       const wind = Math.min(U.uSway.value, 1.6), gale = U.uGale.value;
       if (groups.spring.visible) fly(t);

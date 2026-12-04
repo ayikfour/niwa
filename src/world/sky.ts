@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { freshLook, type Look, type LightPeriod, type PeriodLook, type CelestialLight } from '../render/look';
 
 /** Real seconds per in-game hour at 1× (one day = 24 real minutes). */
-const HOUR_SECONDS = 60;
+export const HOUR_SECONDS = 60;
 
 /** The running 24-hour clock. */
 export class Clock {

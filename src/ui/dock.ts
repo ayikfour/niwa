@@ -23,9 +23,9 @@ const MORPH_MS = 470;
  * Each render reconciles the pills by key: a pill that stays reshapes from its old width to its new one, a new one
  * grows in, and one that isn't needed any more shrinks away while the others close the gap.
  */
-export function createDock(onAct: (act: string, button: HTMLElement) => void) {
+export function createDock(onAct: (act: string, button: HTMLElement) => void, label = 'Garden tools') {
   const bar = document.createElement('div');
-  bar.className = 'dock-bar'; bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', 'Garden tools');
+  bar.className = 'dock-bar'; bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', label);
   document.body.append(bar);
   const pills = new Map<string, HTMLElement>(), sliders = new Map<string, Slider>(), seen = new Map<HTMLElement, string>();
   let ready = false, clearTimer = 0;

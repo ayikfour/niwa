@@ -1,0 +1,35 @@
+{
+  "sounds": {
+    "step": {
+      "level": 10
+    },
+    "bonsho": {
+      "level": 4.5
+    }
+  },
+  "songs": {
+    "terraces": {
+      "tracks": {
+        "koto": {},
+        "piano": {},
+        "strings": {},
+        "second": {}
+      },
+      "key": -2
+    },
+    "veranda": {
+      "tracks": {
+        "piano": {},
+        "koto": {},
+        "strings": {},
+        "second": {}
+      }
+    }
+  },
+  "faders": {
+    "music": 0.6,
+    "nature": 0.6,
+    "village": 0.6,
+    "touch": 0.6
+  }
+}

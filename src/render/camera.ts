@@ -184,6 +184,8 @@ export class CameraRig {
     this.azFrom = this.az; this.azTarget += dir * Math.PI / 2; this.rotT = 0;
     if (this.smoothRotate && this.k === 1) { this.k = Math.max(1, Math.round(this.dispScale)); this.resize(); }
   }
+  /** How close the view is, as it's heard (1 far … 4 close): as it shows now, a shot's own zoom too. */
+  get hearZoom() { return Math.max(1, Math.min(4, this.frame ? this.shotZoom * this.view.show : this.dispScale)); }
   get rotating() { return this.rotT < 1; }
 
   panBy(dxPx: number, dyPx: number) {

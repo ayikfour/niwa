@@ -1,11 +1,12 @@
+import { feel } from './feel';
 import { ICON } from './icons';
 
 /** One choice in a drop-down: its mark (a small icon or shape), its name, a line on what it's for, and why it can't be had. */
 export interface PickItem { mark?: string; label: string; note?: string; disabled?: boolean }
 
 /**
- * The dock's drop-down: a small glass menu that opens above the button it belongs to, with the choice that's on
- * checked. Arrows move through it, Enter picks, Escape or a press anywhere else puts it away.
+ * The dock's drop-down: a small glass menu that opens above the button it belongs to (below, when there's no room above), with
+ * the choice that's on checked. Arrows move through it, Enter picks, Escape or a press anywhere else puts it away.
  */
 export function createPick() {
   const el = document.createElement('div');
@@ -15,7 +16,7 @@ export function createPick() {
 
   const close = (refocus = false) => {
     if (!onPick) return false;
-    onPick = null; el.classList.remove('open');
+    onPick = null; el.classList.remove('open'); feel('close');
     if (anchor?.isConnected) { anchor.setAttribute('aria-expanded', 'false'); if (refocus) anchor.focus({ preventScroll: true }); }
     anchor = null;
     return true;
@@ -50,11 +51,13 @@ export function createPick() {
         + `<span class="tx"><b>${it.label}</b>${it.note ? `<span>${it.note}</span>` : ''}</span><span class="ck">${i === on ? ICON.check : ''}</span></button>`).join('');
       const r = button.getBoundingClientRect(), w = el.offsetWidth;
       el.style.left = `${Math.round(Math.max(12, Math.min(innerWidth - w - 12, r.left + r.width / 2 - w / 2)))}px`;
-      el.style.bottom = `${Math.round(innerHeight - r.top + 16)}px`;
-      el.style.transformOrigin = `${Math.round(r.left + r.width / 2 - parseFloat(el.style.left))}px 100%`;
+      const above = r.top - 16 - el.offsetHeight >= 12;
+      el.style.bottom = above ? `${Math.round(innerHeight - r.top + 16)}px` : '';
+      el.style.top = above ? '' : `${Math.round(r.bottom + 8)}px`;
+      el.style.transformOrigin = `${Math.round(r.left + r.width / 2 - parseFloat(el.style.left))}px ${above ? 100 : 0}%`;
       onPick = pick; from = id; anchor = button;
       button.setAttribute('aria-expanded', 'true');
-      void el.offsetWidth; el.classList.add('open');
+      void el.offsetWidth; el.classList.add('open'); feel('open');
       if (keyboard) (el.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)') ?? el.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
     },
     close: () => close(true),
