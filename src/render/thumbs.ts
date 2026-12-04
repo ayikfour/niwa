@@ -46,7 +46,7 @@ export class Thumbs {
   private generation = 0;
   private planes = [new THREE.Plane(new THREE.Vector3(1, 0, 0), 0), new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Plane(new THREE.Vector3(0, 1, 0), 1)];
 
-  constructor(private renderer: THREE.WebGLRenderer, private onPaint?: (id: ThumbId, bitmap: ImageBitmap) => void) {
+  constructor(private renderer: THREE.WebGLRenderer, private onPaint?: (id: ThumbId, bitmap: ImageBitmap, px: Uint8ClampedArray) => void) {
     const gl = renderer.getContext() as WebGL2RenderingContext;
     if (typeof gl.fenceSync === 'function' && typeof gl.getBufferSubData === 'function') this.gl = gl;
     this.rt.depthTexture = new THREE.DepthTexture(THUMB, THUMB);
@@ -103,7 +103,7 @@ export class Thumbs {
     for (let y = 0; y < THUMB; y++) img.data.set(this.buf.subarray((THUMB - 1 - y) * THUMB * 4, (THUMB - y) * THUMB * 4), y * THUMB * 4);
     ctx.putImageData(img, 0, 0);
     if ('dataset' in canvas) canvas.dataset.ready = '1';
-    else this.onPaint?.(id, canvas.transferToImageBitmap());
+    else this.onPaint?.(id, canvas.transferToImageBitmap(), img.data);
   }
 
   /** WebGL2 pixel-pack buffers let the main frame continue while the thumbnail transfers. */

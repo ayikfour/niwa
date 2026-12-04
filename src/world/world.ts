@@ -1,7 +1,7 @@
 import { TUNE } from '../tune';
 import { hash3 } from '../render/shared';
 import { CARVE, settle } from './hydro';
-import { markTiles } from './regions';
+import { markTiles, tileRegions } from './regions';
 import { BridgeKind, armHeight, bridgeProfiles, DECK_THICKNESS, deckBottom, bridgeKind, LANDING, LANDING_BLEND, bridgeLanding, deckCode, landingCoords, landingApproachReach, landingHeight, landingMouth, offsetTile } from './bridges';
 
 /** Island size in tiles. Tile (x, z) covers world [x - HALF, x - HALF + 1] × [z - HALF, z - HALF + 1]. */
@@ -752,6 +752,46 @@ export class World {
       'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve'] as const) this[field].set(source[field]);
     this.waterBox = source.waterBox ? [...source.waterBox] : null;
     this.settleCache = null; // its water arrays are now another world's: work all of it out next time
+    this.followed = false;
+  }
+
+  /** This scratch world's ground and water have been worked out from another's land (see follow). */
+  private followed = false;
+  /**
+   * Bring a scratch world to another's land and work out its ground and water from it, as a copy followed by
+   * updatePlateau, resettle and updatePlateau again would. After the first time, only around what changed since the
+   * last call: an erase stroke checks the bridges for every tile it takes, and the whole island each time took a
+   * tenth of a second a tile. (The same margins the game's own refresh after an edit uses, a little wider.)
+   */
+  follow(source: World) {
+    if (!this.followed) {
+      this.copyBridgeTerrain(source); this.updatePlateau(); this.resettle(); this.updatePlateau();
+      this.followed = true;
+      return;
+    }
+    const changed = new Uint8Array(N * N);
+    let any = false;
+    for (const field of ['h', 'land', 'surf', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint'] as const) {
+      const mine = this[field], theirs = source[field];
+      for (let t = 0; t < N * N; t++) if (mine[t] !== theirs[t]) { mine[t] = theirs[t]; changed[t] = 1; any = true; }
+    }
+    for (let i = 0; i < HN * HN; i++) if (this.hill[i] !== source.hill[i]) {
+      this.hill[i] = source.hill[i]; any = true;
+      const gx = i % HN, gz = (i / HN) | 0;
+      markTiles(changed, [Math.max(0, Math.ceil(gx / K) - 1), Math.max(0, Math.ceil(gz / K) - 1), Math.min(N - 1, Math.floor(gx / K)), Math.min(N - 1, Math.floor(gz / K))]);
+    }
+    if (!any) return;
+    // a flight of steps is laid out from the tiles about its head and foot: if one moved, its ground reaches further
+    const moved = World.flightKey(this.layFlights()) !== World.flightKey(this.flights);
+    const ground = new Uint8Array(N * N);
+    for (const area of tileRegions(changed)) markTiles(ground, area, moved ? 4 : 2);
+    for (const area of tileRegions(ground)) this.updatePlateau(...area);
+    this.resettle();
+    // then the bridges' landings, which sit on the banks the water carves, are shaped again (as the second pass over
+    // the whole island did)
+    const near = new Uint8Array(N * N);
+    for (let t = 0; t < N * N; t++) if (this.bridge[t]) markTiles(near, [t % N, (t / N) | 0, t % N, (t / N) | 0], 3);
+    for (const area of tileRegions(near)) this.updatePlateau(...area);
   }
 
   /**

@@ -17,7 +17,7 @@ try {
   renderer.setPixelRatio(1);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
-  thumbs = new Thumbs(renderer, (id, bitmap) => send({ type: 'paint', generation, id, bitmap }, [bitmap]));
+  thumbs = new Thumbs(renderer, (id, bitmap, px) => send({ type: 'paint', generation, id, bitmap, px }, [bitmap, px.buffer]));
 } catch (error) {
   send({ type: 'error', message: String(error) });
 }

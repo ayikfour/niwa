@@ -21,6 +21,7 @@ import { BridgeKind, bridgeKind, bridgeLanding } from './bridges';
 import type { Thing } from '../sound/land';
 import { harvested, paddyPlan, type PaddyPlan } from './paddy';
 import type { Dir } from '../objects/house/plan';
+import { Batch, MERGED_LAYER } from './batch';
 
 /** A site's key, whichever kind it is (a tree's or a house's). */
 export const keyOf = (s: Site | HouseSite[] | GateSite | undefined) => (Array.isArray(s) ? s.map(houseSiteKey).join('/') : isGateSite(s) ? gateKey(s) : siteKey(s));
@@ -67,6 +68,7 @@ const BLOB_MAT = new THREE.ShaderMaterial({
       if (a < 0.003) discard;
       gl_FragColor = vec4(mix(vec3(1.0), uColor, a), 1.0); }`,
   transparent: true, depthWrite: false, blending: THREE.MultiplyBlending, premultipliedAlpha: true,
+  userData: { batch: true }, // (world-draped where it lies: blobs merge like any mesh, see world/batch.ts)
   // a constant pull toward the camera, not one scaled by the slope: ground seen at a glancing angle has a steep
   // depth slope, and that offset drew the blob from behind a trunk over the trunk's foot
   polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -4,
@@ -160,6 +162,14 @@ interface Live {
 
 export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 
+/** Whether a model has moving parts of its own (a fire, a wheel, a lantern afloat): it's never merged. */
+const moving = new WeakMap<Model, boolean>();
+function moves(m: Model) {
+  let v = moving.get(m);
+  if (v === undefined) { const u = m.root.userData; moving.set(m, v = !!(m.animate || u.fitFlow || u.fitWater || u.millWheels)); }
+  return v;
+}
+
 /** Everything the player has placed on the island, plus the rules for where things may go. */
 export class Objects {
   readonly group = new THREE.Group();
@@ -181,7 +191,30 @@ export class Objects {
   /** Shared with the island's ecology; thumbnails and standalone model studies may omit it. */
   environmentAt?: (x: number, z: number) => { moisture: number; shade: number };
 
-  constructor(private world: World, private season: Season) {}
+  /** Objects at rest drawn merged, area by area (world/batch.ts). */
+  readonly batch = new Batch();
+
+  constructor(private world: World, private season: Season) { this.group.add(this.batch.group); }
+
+  /** What of an object can be merged. */
+  private batchable(l: Live) { return { id: l.rec.id, x: l.rec.x, z: l.rec.z, parts: [l.model.root, l.blobs] }; }
+  /**
+   * Whether an object is at rest, as drawn: shown, on still ground, with no edit effect playing on it and no moving
+   * parts of its own (a fire, a wheel, a lantern afloat).
+   */
+  private atRest(l: Live) {
+    const { holder: h, body: b } = l;
+    return h.visible && h.position.y === 0 && b.position.x === 0 && b.position.y === 0 && b.position.z === 0 && b.scale.x === 1 && b.scale.y === 1 && b.scale.z === 1 && b.quaternion.w === 1
+      && !moves(l.model) && !this.fx?.busy(l.rec.id);
+  }
+  /** Merge what's at rest and take apart what isn't (`now`: seconds): call just before the island is drawn. */
+  syncBatch(now = performance.now() / 1000) {
+    for (const l of this.live.values()) {
+      if (this.atRest(l)) { if (this.batch.wants(l.rec.id)) this.batch.rest(this.batchable(l), now); }
+      else this.batch.release(l.rec.id);
+    }
+    this.batch.flush(now);
+  }
 
   get records() { return [...this.live.values()].map((l) => l.rec); }
   /** Each placed object's record and model (for the reflections). */
@@ -252,6 +285,7 @@ export class Objects {
     }
   }
   private swapModel(l: Live, model: Model, key?: string) {
+    this.batch.release(l.rec.id);
     l.body.remove(l.model.root);
     l.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
     l.model = model; l.site = key;
@@ -828,6 +862,7 @@ export class Objects {
   remove(id: number, aside = false) {
     const l = this.live.get(id);
     if (!l) return;
+    this.batch.release(id);
     this.group.remove(l.holder);
     // a departing object stays drawn (out of picking and the reflections) until its effect is over
     if (aside) this.shelf.set(id, l);
@@ -851,6 +886,7 @@ export class Objects {
     this.paddies = undefined;
     for (const { rec, model, blobs } of this.live.values()) {
       if (areas && !areas.some((a) => rec.x >= a[0] - BLOB_REACH && rec.x <= a[2] + BLOB_REACH && rec.z >= a[1] - BLOB_REACH && rec.z <= a[3] + BLOB_REACH)) continue;
+      this.batch.release(rec.id);
       this.place(model.root, rec);
       if (blobs) this.placeBlobs(blobs, rec);
       if (ITEMS[rec.item].adapts) this.regrow.add(rec.id);
@@ -913,6 +949,7 @@ export class Objects {
 
   /** What the cursor is over: a solid mesh first, then the nearest small scatter item (flowers, grass) or building tile. */
   pick(ray: THREE.Raycaster, ground: THREE.Vector3 | null): Rec | null {
+    ray.layers.enable(MERGED_LAYER); // (merged objects' own meshes are out of sight, but still picked)
     const hit = ray.intersectObject(this.group, true)[0];
     if (hit && !this.hidden.has(this.idOf(hit.object))) {
       let o: THREE.Object3D | null = hit.object;
@@ -1041,5 +1078,7 @@ export class Objects {
   setSeason(s: Season) {
     this.season = s;
     for (const { model } of [...this.live.values(), ...this.shelf.values()]) model.recolor(s);
+    // (what a season shows or hides of a merged object: let go, merged again once it's done changing)
+    this.batch.recheck();
   }
 }

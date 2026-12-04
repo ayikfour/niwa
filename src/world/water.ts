@@ -404,6 +404,9 @@ export class Water {
   private buildFalls() {
     const W = this.world;
     this.falls = [];
+    // the splashes and mist belong to the falls being replaced (their points go with the old mesh): with no falls
+    // left, the early return below would keep them pointing into the emptied lists, and the next frame would throw
+    this.splashes = []; this.bursts = null; this.mist = null;
     // Every face water pours over, grouped by the line it hangs on. The water level is sampled
     // along the whole lip below; splitting on a tile's centre height opens seams between falls.
     const groups = new Map<string, Fall[]>();

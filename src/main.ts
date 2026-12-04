@@ -105,6 +105,8 @@ U.uSettleMap.value = terrain.offsetMap; U.uSettleSpan.value.set(HALF, N);
 scene.add(terrain.group);
 const objects = new Objects(world, cur), fx = new Fx();
 objects.fx = fx; // off until the island has loaded: only the player's own edits play
+// `?batch=0` draws every object on its own (to compare against merging them)
+objects.batch.enabled = new URLSearchParams(location.search).get('batch') !== '0';
 fx.setSeason(season);
 scene.add(objects.group, fx.group);
 let grassDirty = false, worldDirty = false, waterTiles = -1;
@@ -695,8 +697,23 @@ function refreshShade() {
   if (!areas.length) return;
   ecology.refresh(areas); terrain.retint(areas); features.repaintPaths(areas, true); grass.rebuildAreas(areas);
 }
+/**
+ * Build the shader programs an erase's dissolve needs, for whatever stands on the island, in idle time a moment after
+ * it changes (the first erase of a kind of thing used to freeze while they were built; see Fx.warm), and bring the
+ * bridge check's copy of the island up to date (see Editor.prepareChecks).
+ */
+let warmTimer = 0;
+function warmEffects(delay = 1500) {
+  clearTimeout(warmTimer);
+  warmTimer = window.setTimeout(() => {
+    const run = () => { fx.warm(renderer, scene, rig.renderCam, rt, objects.models().map((m) => m.root)); tools.prepare(); };
+    if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 2000 }); else run();
+  }, delay);
+}
+warmEffects(4000);
 tools.onChange = syncToolbar; history.onChange = () => {
   editLog?.changed();
+  warmEffects();
   shell?.changed();
   tools.validateSelection();
   syncToolbar(); scheduleSave(); snowDirty = true; refreshShade(); refreshAround();
@@ -735,7 +752,17 @@ setInterval(saveNow, 30000); // keeps the time of day roughly where it was
 // ---------- tuning panel ----------
 /** The tuned look changed: redraw thumbnails once the sliders settle. */
 let thumbTimer = 0, thumbLook = '';
-function invalidateThumbs() { clearTimeout(thumbTimer); thumbTimer = window.setTimeout(() => shell?.invalidateThumbs(), 300); }
+function invalidateThumbs() { clearTimeout(thumbTimer); thumbTimer = window.setTimeout(() => { shell?.invalidateThumbs(); warmThumbs(); }, 300); }
+/** Have the Build menu's thumbnails drawn in idle time while it's closed (they're kept between visits too: see ThumbClient). */
+let thumbWarmTimer = 0;
+function warmThumbs(delay = 2000) {
+  clearTimeout(thumbWarmTimer);
+  thumbWarmTimer = window.setTimeout(() => {
+    const run = () => shell?.warmThumbs();
+    if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 3000 }); else run();
+  }, delay);
+}
+warmThumbs(6000);
 let base: Tuning = { ...DEFAULT_LOOK } as Tuning;
 let compareLook: Look | null = null;
 /** Applies the Look panel's values (development builds; production keeps the defaults). */
@@ -1071,7 +1098,7 @@ function frame(now: number) {
     fadeT = Math.min(1, fadeT + dt / 1.0);
     cur = blendSeason(fadeFrom, SEASONS[previewS ?? season], THREE.MathUtils.smoothstep(fadeT, 0, 1));
     applySeason(cur);
-    if (fadeT === 1) shell?.invalidateThumbs();
+    if (fadeT === 1) { shell?.invalidateThumbs(); warmThumbs(); }
   }
   const thumbStart = performance.now();
   stats?.beginRender(); // include fallback previews; worker GPU work has its own context
@@ -1121,6 +1148,7 @@ function frame(now: number) {
   const casting = (sun.castShadow ? 1 : 0) | (moon.castShadow ? 2 : 0);
   renderer.shadowMap.needsUpdate = pacer.shadowDue(now, casting !== castingWas);
   castingWas = casting;
+  objects.syncBatch(); // (what's at rest is drawn merged: see world/batch.ts)
   const t1 = performance.now();
   renderer.setRenderTarget(rt); renderer.render(scene, rig.renderCam);
   const tScene = performance.now();
@@ -1142,7 +1170,9 @@ function frame(now: number) {
   if (sum) hud.setStats(sum.fps, sum.lines);
 }
 /** Every display refresh: draw a frame only when the pacer says one is due (60 fps active, 30 idle). */
-function loop(t: number) { if (pacer.due(t)) { frame(t + clockShift); onDrawn(); } }
+/** Close in (art pixels three or four screen pixels wide), a sliding view is drawn at the display's own rate. */
+const FULL_RATE_ZOOM = 3;
+function loop(t: number) { pacer.fullRate = rig.zoom >= FULL_RATE_ZOOM && rig.moving; if (pacer.due(t)) { frame(t + clockShift); onDrawn(); } }
 let onDrawn: () => void = () => {};
 if (ENTRANCE) createEntrance({ drawn: new Promise<void>((r) => { onDrawn = r; }), ready: sound.loaded, progress: (f) => { onSoundMade = f; }, enter: () => sound.enter() }); else removeEntrance();
 renderer.setAnimationLoop(loop);

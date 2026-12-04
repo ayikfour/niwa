@@ -89,13 +89,17 @@ export function createBuildView(h: BuildViewHandlers) {
     if (hl.style.transition === 'none') { void hl.offsetWidth; hl.style.transition = ''; }
     hl.dataset.on = '1';
   };
-  const drawCurrent = () => {
-    if (!visible) return;
-    const all = canvases.get(cat)!;
-    if (stale.delete(cat)) all.forEach((c) => { c.dataset.ready = ''; });
-    const missing = new Map([...all].filter(([, c]) => c.dataset.ready !== '1'));
+  /** Ask for every tab's missing or stale thumbnails, this tab's first (switching tabs then finds them drawn). */
+  const drawAll = () => {
+    const missing = new Map<ThumbId, HTMLCanvasElement>();
+    for (const c of [cat, ...CATEGORIES.filter((k) => k !== cat)]) {
+      const all = canvases.get(c)!;
+      if (stale.delete(c)) all.forEach((x) => { x.dataset.ready = ''; });
+      for (const [id, x] of all) if (x.dataset.ready !== '1') missing.set(id, x);
+    }
     if (missing.size) h.thumbs(missing);
   };
+  const drawCurrent = () => { if (visible) drawAll(); };
   const show = (c: Cat, instant = false) => {
     if (c !== cat) h.cancelThumbs();
     const changed = c !== cat || !grid.children.length;
@@ -118,11 +122,13 @@ export function createBuildView(h: BuildViewHandlers) {
 
   return {
     el,
-    /** The view went on or off screen (thumbnails render only while it shows). */
+    /** The view went on or off screen (what's still being drawn for it carries on: see warm). */
     shown(on: boolean) {
       visible = on;
-      if (on) { requestAnimationFrame(() => slideTab(true)); footHtml = ''; setFoot(null); drawCurrent(); } else h.cancelThumbs();
+      if (on) { requestAnimationFrame(() => slideTab(true)); footHtml = ''; setFoot(null); drawCurrent(); }
     },
+    /** Have every thumbnail drawn while the view is away (idle time after a load or a new season), so it opens full. */
+    warm() { if (!visible) drawAll(); },
     /** Thumbnails need redrawing (the season or the look changed): now if showing, else when it next shows. */
     invalidate() { CATEGORIES.forEach((c) => stale.add(c)); drawCurrent(); },
     /** The thumbnail canvas for a tool (drawn once its category has been shown). */

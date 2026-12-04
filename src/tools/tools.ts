@@ -17,6 +17,7 @@ import { feel } from '../ui/feel';
 import type { Season } from '../world/seasons';
 import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
 import type { History } from './history';
+import { MERGED_LAYER } from '../world/batch';
 
 export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'paddy' | 'aze' | 'canal' | 'stoneCanal' | 'bridge' | 'stoneBridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
 /** null = the default hand: click to select, drag an object to move it, drag the ground to pan. */
@@ -128,7 +129,8 @@ export class Tools {
   private readonly tip: HTMLDivElement;
   private readonly tiles: THREE.Mesh[] = [];
   private readonly ring: THREE.Mesh;
-  private readonly ray = new THREE.Raycaster();
+  // (merged objects' own meshes are out of sight on their layer, but still picked: see world/batch.ts)
+  private readonly ray = (() => { const r = new THREE.Raycaster(); r.layers.enable(MERGED_LAYER); return r; })();
 
   constructor(
     private scene: THREE.Scene, private world: World,
@@ -216,6 +218,9 @@ export class Tools {
   get stroking() { return this.down && this.wstroke !== null; }
   /** The tile a land stroke is on now (null between strokes). */
   get strokeTile() { return this.wstroke?.grid.tile ?? null; }
+
+  /** Get ready ahead, in idle time, for the next edit's checks (see Editor.prepareChecks). */
+  prepare() { this.editor.prepareChecks(); }
 
   setTool(t: ToolId) {
     if (isBridgeTool(this.tool)) this.cancelBridgeDraft();
@@ -441,10 +446,14 @@ export class Tools {
     if (isBridgeTool(t)) { w.bridgeEnd = this.bridgeTarget(w.bridgeStart!, hit); return; }
     let changed = false;
     const sweep = (r: Rec[] | null) => { if (r) { changed = true; w.removed.push(...r); } };
+    // the tiles this step reached (objects about them are re-seated at once; the game's refresh does the rest)
+    const box = [N, N, -1, -1];
+    const mark = (x: number, z: number) => { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], z); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], z); };
     if (t === 'aze') {
       // the stroke walks the grid's corners (a cell of the shifted grid is the corner nearest the cursor); each step
       // from one corner to the next is a stretch of grid line, between two tiles
       for (const { x, z } of w.grid.feed(hit.x + 0.5, hit.z + 0.5, this.shift)) {
+        mark(x, z); mark(x - 1, z - 1);
         const p = w.prev;
         w.prev = [x, z];
         if (!p) continue;
@@ -456,6 +465,7 @@ export class Tools {
       }
     } else {
       for (const { x, z } of w.grid.feed(hit.x, hit.z, this.shift)) {
+        mark(x, z);
         if (t === 'water') {
           // the drag direction is remembered on both tiles of the step: it settles flat-ground ties
           const hint = w.prev ? dirIndex(x - w.prev[0], z - w.prev[1]) : -1;
@@ -493,7 +503,11 @@ export class Tools {
       }
     }
     if (changed) {
-      this.objects.reposition(); this.onWorld?.();
+      // Only the objects about this step's tiles, not every one on the island (each re-seated object also leaves its
+      // merged batch until it's quiet again); a bank or a settling pool further off is the game's refresh's to follow.
+      const r = this.brush + 3;
+      this.objects.reposition(box[2] < 0 ? undefined : [[box[0] - r - HALF, box[1] - r - HALF, box[2] + r + 1 - HALF, box[3] + r + 1 - HALF]]);
+      this.onWorld?.();
       const problem = E.supportProblem();
       if (problem) {
         // Keep the whole stroke atomic, including swept plants, if it invalidates bridge supports.
@@ -869,8 +883,12 @@ export class Tools {
     }
 
     let changed = false;
+    // the bridges are checked once for every surface this move takes, not tile by tile (see Editor.checkHeld)
+    const taken: [number, string][] = [];
+    E.holdChecks();
+    let refused = new Set<number>();
     // Give a deck junction's raycast direction priority over the other tiles in the brush.
-    for (const [x, z] of [center, ...pending.values()]) {
+    try { for (const [x, z] of [center, ...pending.values()]) {
       const id = W.idx(x, z);
       if (!pending.has(id) || !this.canEraseTile(x, z)) continue;
       if (deckCode(W, x, z) && !preferGround) {
@@ -892,9 +910,11 @@ export class Tools {
         continue;
       }
       const of = E.erase(x - HALF + 0.5, z - HALF + 0.5, false, preferGround);
-      if (of) { changed = true; this.onHand?.({ kind: 'erase', of }); }
+      if (of) taken.push([id, of]);
       else if (E.pathProblem) this.showTip(`Can't remove here: ${E.pathProblem}`);
-    }
+    } } finally { refused = E.checkHeld(); }
+    for (const [id, of] of taken) if (!refused.has(id)) { changed = true; this.onHand?.({ kind: 'erase', of }); }
+    if (refused.size) this.showTip(`Can't remove here: ${E.pathProblem}`);
     if (changed) this.onWorld?.();
   }
 

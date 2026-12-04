@@ -155,7 +155,35 @@ export class WaterLife {
   }
 
   /** Re-read the water after it changed (and the trees petals and leaves fall from). */
+  /** What the last build read (see sameAsBuilt). */
+  private built = '';
+  /**
+   * Has nothing the spots, koi, plants and pebbles are worked out from changed since the last build? They read the
+   * water, which is worked out from the land (its tiles), and the tiles about it, the trees by it and the tuning. Most
+   * edits leave all of that as it was (a lantern, a house away from the water), and the build took tens of milliseconds.
+   */
+  private sameAsBuilt(trees: readonly Mirrored[]) {
+    const W = this.world, box = W.waterBox;
+    let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+    const mix = (a: ArrayLike<number>, from = 0, to = a.length) => {
+      for (let i = from; i < to; i++) { h1 = Math.imul(h1 ^ a[i], 0x01000193); h2 = (Math.imul(h2, 31) + a[i]) | 0; }
+    };
+    for (const a of [W.h, W.land, W.surf, W.flow, W.bridge, W.bridgeKind, W.hint, W.canal, W.bund, new Uint32Array(W.hill.buffer, W.hill.byteOffset, W.hill.length)]) mix(a);
+    // a building pins the ground under it, and pebbles keep off it: only where pebbles may lie (by the water)
+    if (box) {
+      const tx0 = Math.max(0, Math.floor(box[0] / K2) - 2), tx1 = Math.min(N - 1, Math.ceil(box[2] / K2) + 1);
+      for (let tz = Math.max(0, Math.floor(box[1] / K2) - 2); tz <= Math.min(N - 1, Math.ceil(box[3] / K2) + 1); tz++) mix(W.pinned, tz * N + tx0, tz * N + tx1 + 1);
+    }
+    // (a tree counts only if what falls from it could reach the water)
+    const near = box ? trees.filter((t) => t.x + t.r + 1 >= box[0] / K2 - HALF && t.x - t.r - 1 <= box[2] / K2 - HALF && t.z + t.r + 1 >= box[1] / K2 - HALF && t.z - t.r - 1 <= box[3] / K2 - HALF) : [];
+    const key = `${h1 >>> 0}:${h2 >>> 0}|${box?.join(',')}|${near.map((t) => `${t.x},${t.z},${t.r},${t.kind}`).join(';')}|${JSON.stringify(TUNE.water)}`;
+    if (key === this.built) return true;
+    this.built = key;
+    return false;
+  }
+
   build(trees: readonly Mirrored[]) {
+    if (this.sameAsBuilt(trees)) return;
     const W = this.world, S = W.ws, M = W.wmask, G = W.G;
     const spots: number[] = [], flags: number[] = [];
     this.koiSpots = [];

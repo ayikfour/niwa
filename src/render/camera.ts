@@ -188,7 +188,13 @@ export class CameraRig {
   get hearZoom() { return Math.max(1, Math.min(4, this.frame ? this.shotZoom * this.view.show : this.dispScale)); }
   get rotating() { return this.rotT < 1; }
 
+  /** When the view was last panned (ms, performance.now()). */
+  private pannedAt = -Infinity;
+  /** The picture is sliding: panned within the last few frames, turning, zooming or reframing. */
+  get moving() { return performance.now() - this.pannedAt < 120 || this.rotating || this.zoomT < 1 || this.morph !== null; }
+
   panBy(dxPx: number, dyPx: number) {
+    if (dxPx || dyPx) this.pannedAt = performance.now();
     const wpp = 1 / (this.frame ? PPU * this.shotZoom * this.show : PPU * this.dispScale);
     this.R.setFromMatrixColumn(this.camera.matrixWorld, 0).setY(0).normalize();
     this.F.setFromMatrixColumn(this.camera.matrixWorld, 1).setY(0).normalize();
