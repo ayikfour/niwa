@@ -10,6 +10,8 @@ export class History {
   private past: Cmd[] = [];
   private future: Cmd[] = [];
   onChange?: () => void;
+  /** A step was taken back, or (`redo`) done again. */
+  onReplay?: (redo: boolean) => void;
 
   /** `onWorld` is called whenever a step changes the land (to rebuild terrain, water, …). */
   /** `quiet` is set while undo and redo replay a step (the edit effects play faster, with less dust). */
@@ -49,6 +51,7 @@ export class History {
     if (!c) return;
     this.replay(this.inverse(c));
     this.future.push(c);
+    this.onReplay?.(false);
     this.onChange?.();
   }
 
@@ -57,6 +60,7 @@ export class History {
     if (!c) return;
     this.replay(c);
     this.past.push(c);
+    this.onReplay?.(true);
     this.onChange?.();
   }
 

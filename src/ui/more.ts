@@ -1,3 +1,4 @@
+import { feel } from './feel';
 import { ICON } from './icons';
 
 export interface MoreHandlers {
@@ -32,7 +33,7 @@ export function createMore(h: MoreHandlers, hintsOn: boolean) {
     if (on === open) return;
     open = on;
     if (on) { render(false, false); h.opened(); }
-    menu.classList.toggle('open', on); btn.setAttribute('aria-expanded', String(on));
+    menu.classList.toggle('open', on); feel(on ? 'open' : 'close'); btn.setAttribute('aria-expanded', String(on));
   };
   btn.addEventListener('click', (e) => { setOpen(!open); if (e.detail) btn.blur(); });
   menu.addEventListener('click', (e) => {

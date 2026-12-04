@@ -9,7 +9,7 @@ const GROUPS: [string, Row[]][] = [
     ['drag', 'Drag', 'Pan, or move a thing'], ['w a s d', 'W|A|S|D', 'Pan'], ['wheel', 'Wheel|Pinch', 'Zoom'], ['+ - =', '+|−', 'Zoom in and out'], ['q e', 'Q|E', 'Turn the view 90°'], ['c', 'C', 'Postcard camera'],
   ]],
   ['Garden', [
-    ['undo', '⌘|Z', 'Undo'], ['redo', '⇧|⌘|Z', 'Redo'], ['delete backspace', 'Delete', 'Erase the selection'], ['p', 'P', 'Pause or play time'], ['?', '?', 'This sheet'],
+    ['undo', '⌘|Z', 'Undo'], ['redo', '⇧|⌘|Z', 'Redo'], ['delete backspace', 'Delete', 'Erase the selection'], ['p', 'P', 'Pause or play time'], ['m', 'M', 'Mute'], ['?', '?', 'This sheet'],
     // developer tools: only in development builds
     ...(import.meta.env.DEV ? [['`', '`', 'Performance stats'], ['t', 'T', 'Tuning panels']] as Row[] : []),
   ]],

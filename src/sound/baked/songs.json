@@ -1,0 +1,314 @@
+{
+  "veranda": {
+    "made": "2c80325503ee9ca8",
+    "tempo": 72,
+    "key": 0,
+    "bars": 56,
+    "meter": 4,
+    "sections": [
+      {
+        "name": "In",
+        "bar": 0
+      },
+      {
+        "name": "A",
+        "bar": 4
+      },
+      {
+        "name": "A",
+        "bar": 12
+      },
+      {
+        "name": "B",
+        "bar": 20
+      },
+      {
+        "name": "B",
+        "bar": 28
+      },
+      {
+        "name": "A",
+        "bar": 36
+      },
+      {
+        "name": "A",
+        "bar": 44
+      },
+      {
+        "name": "Out",
+        "bar": 52
+      }
+    ]
+  },
+  "terraces": {
+    "made": "1be6959c59ec627e",
+    "tempo": 92,
+    "key": -2,
+    "bars": 88,
+    "meter": 3,
+    "sections": [
+      {
+        "name": "In",
+        "bar": 0
+      },
+      {
+        "name": "A",
+        "bar": 4
+      },
+      {
+        "name": "B",
+        "bar": 20
+      },
+      {
+        "name": "A",
+        "bar": 36
+      },
+      {
+        "name": "B",
+        "bar": 52
+      },
+      {
+        "name": "A",
+        "bar": 68
+      },
+      {
+        "name": "Out",
+        "bar": 84
+      }
+    ]
+  },
+  "lanterns": {
+    "made": "867bb9f6815f169e",
+    "tempo": 76,
+    "key": 0,
+    "bars": 56,
+    "meter": 4,
+    "sections": [
+      {
+        "name": "In",
+        "bar": 0
+      },
+      {
+        "name": "A",
+        "bar": 4
+      },
+      {
+        "name": "A",
+        "bar": 12
+      },
+      {
+        "name": "B",
+        "bar": 20
+      },
+      {
+        "name": "A",
+        "bar": 28
+      },
+      {
+        "name": "B",
+        "bar": 36
+      },
+      {
+        "name": "A",
+        "bar": 44
+      },
+      {
+        "name": "Out",
+        "bar": 52
+      }
+    ]
+  },
+  "drifting": {
+    "made": "5b5a77858b16e0f3",
+    "tempo": 64,
+    "key": 0,
+    "bars": 40,
+    "meter": 4,
+    "sections": [
+      {
+        "name": "In",
+        "bar": 0
+      },
+      {
+        "name": "A",
+        "bar": 4
+      },
+      {
+        "name": "B",
+        "bar": 12
+      },
+      {
+        "name": "A",
+        "bar": 20
+      },
+      {
+        "name": "B",
+        "bar": 28
+      },
+      {
+        "name": "Out",
+        "bar": 36
+      }
+    ]
+  },
+  "firstLight": {
+    "made": "1b0400c67ca6129b",
+    "tempo": 72,
+    "key": 0,
+    "bars": 56,
+    "meter": 3,
+    "sections": [
+      {
+        "name": "In",
+        "bar": 0
+      },
+      {
+        "name": "A",
+        "bar": 4
+      },
+      {
+        "name": "A",
+        "bar": 12
+      },
+      {
+        "name": "B",
+        "bar": 20
+      },
+      {
+        "name": "B",
+        "bar": 28
+      },
+      {
+        "name": "A",
+        "bar": 36
+      },
+      {
+        "name": "A",
+        "bar": 44
+      },
+      {
+        "name": "Out",
+        "bar": 52
+      }
+    ]
+  },
+  "plantingSong": {
+    "made": "9364a24aadc3785a",
+    "tempo": 86,
+    "key": 0,
+    "bars": 60,
+    "meter": 4,
+    "sections": [
+      {
+        "name": "In",
+        "bar": 0
+      },
+      {
+        "name": "A",
+        "bar": 4
+      },
+      {
+        "name": "A",
+        "bar": 12
+      },
+      {
+        "name": "B",
+        "bar": 20
+      },
+      {
+        "name": "Riff",
+        "bar": 28
+      },
+      {
+        "name": "A",
+        "bar": 32
+      },
+      {
+        "name": "B",
+        "bar": 40
+      },
+      {
+        "name": "A",
+        "bar": 48
+      },
+      {
+        "name": "Out",
+        "bar": 56
+      }
+    ]
+  },
+  "homeward": {
+    "made": "60397d7ab8a330de",
+    "tempo": 63,
+    "key": 0,
+    "bars": 48,
+    "meter": 4,
+    "sections": [
+      {
+        "name": "In",
+        "bar": 0
+      },
+      {
+        "name": "A",
+        "bar": 4
+      },
+      {
+        "name": "A",
+        "bar": 12
+      },
+      {
+        "name": "B",
+        "bar": 20
+      },
+      {
+        "name": "B",
+        "bar": 28
+      },
+      {
+        "name": "A",
+        "bar": 36
+      },
+      {
+        "name": "Out",
+        "bar": 44
+      }
+    ]
+  },
+  "moonWell": {
+    "made": "6f7196af55cf48e0",
+    "tempo": 58,
+    "key": 0,
+    "bars": 48,
+    "meter": 4,
+    "sections": [
+      {
+        "name": "In",
+        "bar": 0
+      },
+      {
+        "name": "A",
+        "bar": 4
+      },
+      {
+        "name": "A",
+        "bar": 12
+      },
+      {
+        "name": "B",
+        "bar": 20
+      },
+      {
+        "name": "A",
+        "bar": 28
+      },
+      {
+        "name": "B",
+        "bar": 36
+      },
+      {
+        "name": "Out",
+        "bar": 44
+      }
+    ]
+  }
+}

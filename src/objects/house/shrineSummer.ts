@@ -25,7 +25,7 @@ const GAP = 0.38;
 
 interface Chime { x: number; y: number; z: number; k: number }
 
-export interface ShrineSummer { glow: THREE.Vector3 | null; update(t: number): void }
+export interface ShrineSummer { glow: THREE.Vector3 | null; /** How many chimes hang. */ chimes: number; update(t: number): void }
 
 export function buildSummer(p: ShrinePlan, into: THREE.Group): ShrineSummer {
   const rnd = makeRng(Math.round(p.lag * 1e6) + 311), F = p.feast, chimes: Chime[] = [], still = new THREE.Group(); into.add(still);
@@ -112,7 +112,7 @@ export function buildSummer(p: ShrinePlan, into: THREE.Group): ShrineSummer {
     q(0.075 * k, -drop - 0.34 * k, -drop - 0.64 * k, 1, i % 3 ? paper : light[(t + 1) % light.length]);
   });
   bell.dispose();
-  if (!chimes.length) return { glow, update: () => {} };
+  if (!chimes.length) return { glow, chimes: 0, update: () => {} };
   const geo = new THREE.BufferGeometry(), N = part.length, pos = new THREE.BufferAttribute(new Float32Array(N * 3), 3); pos.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('position', pos); geo.setAttribute('color', new THREE.Float32BufferAttribute(color, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3)); geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(N * 2), 2));
   const mesh = new THREE.Mesh(geo, glassMat); mesh.castShadow = mesh.receiveShadow = true; into.add(mesh);
@@ -138,5 +138,5 @@ export function buildSummer(p: ShrinePlan, into: THREE.Group): ShrineSummer {
   };
   update(0);
   geo.computeBoundingBox(); geo.computeBoundingSphere(); geo.boundingSphere!.radius += 0.6;
-  return { glow, update };
+  return { glow, chimes: chimes.length, update };
 }

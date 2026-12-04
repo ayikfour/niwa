@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { colMat, texMat } from '../../render/textures';
 import { makeRng, U } from '../../render/shared';
 import type { Season } from '../../world/seasons';
-import { lanternPaper, type Model, type Rng } from '../build';
+import { lanternPaper, type Model, type Rng, type ThingVoice } from '../build';
 import { mergeStatic } from '../mergeStatic';
 import { box, frameAround } from './houseMesh';
 import type { Dir } from './plan';
@@ -210,6 +210,7 @@ export function buildMillFromPlan(p: MillPlan): Model {
     harvest = name === 'autumn';
     for (const [key, grp] of Object.entries(year.groups)) grp.visible = key === name;
   };
+  root.userData.voice = { brisk: () => Math.min(1, Math.max(0, ...rigs.map((r) => r.brisk))) } satisfies ThingVoice;
   // where the wheels stand (in the model's own frame), and the way along their bank: the world tells them how their water runs
   root.userData.millWheels = p.wheelSide === null ? [] : rigs.map((r, i) => {
     const a = p.wheelSide! * Math.PI / 2, w = p.wheels[i], o = lotHalf + WHEEL.out, at = { x: Math.sin(a) * o + Math.cos(a) * w.x, z: Math.cos(a) * o - Math.sin(a) * w.x };

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { colMat } from '../render/textures';
-import type { Model, Rng } from './build';
+import type { Model, Rng, ThingVoice } from './build';
 import { pourMesh } from '../world/paddySpill';
 
 /**
@@ -269,6 +269,7 @@ export function irrigationWheel(rng: Rng): Model {
       m.position.z = len / 2 - p * len;
     });
   };
+  root.userData.voice = { brisk: () => Math.min(1, pace) * run, at: new THREE.Vector3(0, 0, WZ) } satisfies ThingVoice;
   return {
     root, lights: [], animate,
     recolor: (s) => { frozen = s.ice > 0.5; },

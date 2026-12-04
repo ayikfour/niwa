@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Model } from '../objects/build';
+import type { Model, ThingVoice } from '../objects/build';
 import { itemBlocks, ITEMS, type ItemId } from '../objects/catalog';
 import { WHEEL_OFF, WHEEL_REACH } from '../objects/fieldModels';
 import { makeRng, U } from '../render/shared';
@@ -18,6 +18,7 @@ import { houseMassing } from '../objects/house/massing';
 import { STOREY_UP } from '../objects/house/town';
 import { TUNE } from '../tune';
 import { BridgeKind, bridgeKind, bridgeLanding } from './bridges';
+import type { Thing } from '../sound/land';
 import { harvested, paddyPlan, type PaddyPlan } from './paddy';
 import type { Dir } from '../objects/house/plan';
 
@@ -191,9 +192,15 @@ export class Objects {
   private rain = 0;
   /** How a fire put down now would burn: out, in the rain. */
   get kindled() { return this.rain > DOUSE_RAIN ? 0 : 1; }
+  /** A lit fire's put out by the rain. */
+  onDouse?: (rec: Rec) => void;
+  /** How far open fires have caught with the dusk (0 by day; see lampModels.ts). */
+  private get lit() { return THREE.MathUtils.smoothstep(U.uNight.value, 0.2, 0.75); }
   /** An open fire goes out in heavy rain, steaming, and catches again a little after it stops. */
   private tend(l: Live, dt: number) {
     const wet = this.rain > DOUSE_RAIN;
+    // (by day it isn't lit: nothing to hear go out)
+    if (wet && l.burn > 0.9 && !l.wait && this.lit > 0.3 && l.holder.visible) this.onDouse?.(l.rec);
     l.steam = wet && l.burn > 0 ? 1 : Math.max(0, l.steam - dt / STEAM_S);
     if (wet) {
       l.burn = Math.max(0, l.burn - dt / DOUSE_S);
@@ -994,6 +1001,28 @@ export class Objects {
     for (const { model, holder, burn, smoke } of this.live.values()) {
       if (!holder.visible || !model.plume || smoke <= 0) continue;
       out.push(model.root.localToWorld(model.plume.clone())); feed.push(burn);
+    }
+    return out;
+  }
+
+  /** What's placed as the ear takes it: where things are, and what those that do something are doing now. */
+  heard(): Thing[] {
+    const out: Thing[] = [], lit = this.lit;
+    for (const { rec, model, holder, burn } of this.live.values()) {
+      if (!holder.visible) continue;
+      const v = model.root.userData.voice as ThingVoice | undefined, t: Thing = { item: rec.item, x: rec.x, z: rec.z };
+      out.push(t);
+      if (ITEMS[rec.item].light?.flame) t.on = burn * lit;
+      if (!v) continue;
+      if (v.brisk) {
+        t.on = v.brisk();
+        const w = rec.item === 'mill' ? this.millWheels(rec, model)[0] : v.at && model.root.localToWorld(tmpV.copy(v.at));
+        if (w) { t.x = w.x; t.z = w.z; }
+      }
+      if (v.tips) { const { tips } = v; t.tips = () => tips(U.uTime.value); }
+      t.open = v.open?.(); t.chimes = v.chimes; t.feast = v.feast;
+      const blaze = v.fire?.burn() ?? 0;
+      if (blaze > 0.02) { const p = model.root.localToWorld(tmpV.copy(v.fire!.at)); out.push({ item: 'takibi', x: p.x, z: p.z, on: blaze }); }
     }
     return out;
   }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { bridgeDepthMaterial, U } from '../render/shared';
 import { TUNE } from '../tune';
-import { linkBit, type DeckProfile } from './bridges';
+import { BridgeKind, linkBit, type DeckProfile } from './bridges';
 import type { Fx } from './fx';
 import { HALF, N, type World } from './world';
 
@@ -62,6 +62,7 @@ export class BridgeFx {
     old: { bridge: Uint8Array; profiles: ReadonlyMap<number, DeckProfile>; meshes: THREE.Mesh[] }) {
     if (!this.fx.playing || (!added.size && !removed.size)) return false;
     const { in: tin, out: tout } = this.fx.timing, t0 = this.clock;
+    if (!this.fx.quiet) this.tell(added.size ? added : removed, !added.size, added.size ? profiles : old.profiles, this.fx.calm ? 0 : tin * 0.5);
     U.uBuildIn.value = tin; U.uBuildOut.value = tout; U.uBuildDrop.value = F.buildingDrop; U.uBuildSquash.value = F.buildingSquash;
     U.uBuildBand.value = Math.max(0.05, F.dissolveBand); U.uBuildCalm.value = this.fx.calm ? 1 : 0; U.uBuildDamp.value = F.damping;
     if (added.size) this.mark(added, this.world.bridge, profiles, t0, false, tin);
@@ -70,6 +71,14 @@ export class BridgeFx {
     this.texA.needsUpdate = this.texB.needsUpdate = true;
     U.uBuildOn.value = 1;
     return kept;
+  }
+
+  /** Told of each of the player's bridges as it comes or goes, to be heard (see Fx.onEdit). */
+  onEdit?: (how: 'bridge' | 'unbridge', x: number, y: number, z: number, wet: boolean, stone: boolean, wait: number) => void;
+  private tell(decks: Set<number>, gone: boolean, profiles: ReadonlyMap<number, DeckProfile>, wait: number) {
+    const all = [...decks], t = all[all.length >> 1], x = t % N - HALF + 0.5, z = Math.floor(t / N) - HALF + 0.5;
+    const wet = all.some((k) => Number.isFinite(this.world.waterAt(k % N - HALF + 0.5, Math.floor(k / N) - HALF + 0.5)));
+    this.onEdit?.(gone ? 'unbridge' : 'bridge', x, profiles.get(t)?.center ?? 0, z, wet, !gone && this.world.bridgeKind[t] === BridgeKind.Stone, wait);
   }
 
   /**

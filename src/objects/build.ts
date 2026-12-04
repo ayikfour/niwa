@@ -13,6 +13,15 @@ import type { Shape } from './grown';
  * Local space: object stands on y = 0, centred on x = z = 0, front faces +Z.
  */
 export type Rng = () => number;
+/**
+ * What a model tells the ear (its root's userData.voice; see sound/land.ts): how briskly its wheel turns (0..1) and
+ * where; seconds until its tube tips next (at time `t`); whether its doors are open; its chimes (hung only in summer)
+ * and how big its festival is (0–3); a fire of its own, and how well it burns now (its place in local space).
+ */
+export interface ThingVoice {
+  brisk?(): number; at?: THREE.Vector3; tips?(t: number): number;
+  open?(): boolean; chimes?: boolean; feast?: number; fire?: { at: THREE.Vector3; burn(): number };
+}
 export interface Model {
   root: THREE.Group;
   recolor(s: Season): void;

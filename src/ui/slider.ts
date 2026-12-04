@@ -1,3 +1,5 @@
+import { feel } from './feel';
+
 /**
  * A stepped slider after DialKit's: the label and the value sit inside the track, which fills from the left. Ticks
  * for each step and a thin handle show on hover. Pulled past either end it stretches a little (the whole floating
@@ -40,6 +42,10 @@ export function createSlider(o: SliderOptions): Slider {
   const lab = band.querySelector<HTMLElement>('.dk-l')!, val = band.querySelector<HTMLElement>('.dk-v')!;
   let v = o.value;
   const clamp = (x: number) => Math.max(min, Math.min(max, Math.round((x - min) / step) * step + min));
+  // (a slider with many steps ticks at each twentieth of its way)
+  const tickOf = (x: number) => Math.round((x - min) / (max - min) * Math.min(n, 20));
+  let felt = tickOf(v);
+  const moved = () => { const t = tickOf(v); if (t !== felt) { felt = t; feel('step', (v - min) / (max - min)); } o.onInput?.(v); };
   const pctOf = (x: number) => ((x - min) / (max - min)) * 100;
 
   const show = (pct: number) => {
@@ -52,7 +58,7 @@ export function createSlider(o: SliderOptions): Slider {
     el.classList.toggle('dodge', pct < lt || pct > rt);
   };
   const set = (nv: number, instant = false) => {
-    v = clamp(nv);
+    v = clamp(nv); felt = tickOf(v);
     if (instant) { fill.style.transition = handle.style.transition = 'none'; }
     show(pctOf(v));
     if (instant) { void fill.offsetWidth; fill.style.transition = handle.style.transition = ''; }
@@ -80,7 +86,7 @@ export function createSlider(o: SliderOptions): Slider {
     if (!drag.moved && Math.abs(e.clientX - drag.x0) > 3) { drag.moved = true; el.classList.add('drag'); }
     if (!drag.moved) return;
     const r = drag.r, raw = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), nv = clamp(min + raw * (max - min));
-    if (nv !== v) { v = nv; o.onInput?.(v); }
+    if (nv !== v) { v = nv; moved(); }
     show(raw * 100); // the fill follows the pointer; it springs to the step on release
     const past = e.clientX < r.left ? r.left - e.clientX : e.clientX > r.right ? e.clientX - r.right : 0;
     stretch(MAX_STRETCH * Math.sqrt(Math.min(Math.max(0, past - DEAD_ZONE) / RANGE, 1)), e.clientX < r.left);
@@ -89,7 +95,7 @@ export function createSlider(o: SliderOptions): Slider {
     const d = drag;
     if (!d) return;
     drag = null;
-    if (!d.moved) { const nv = valueAt(e.clientX, d.r); if (nv !== v) { v = nv; o.onInput?.(v); } }
+    if (!d.moved) { const nv = valueAt(e.clientX, d.r); if (nv !== v) { v = nv; moved(); } }
     el.classList.remove('drag'); stretch(0, false);
     show(pctOf(v));
     if (v !== d.v0) o.onCommit?.(v, d.v0);
@@ -100,8 +106,8 @@ export function createSlider(o: SliderOptions): Slider {
     const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? step : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -step : 0;
     if (!d) return;
     e.preventDefault(); e.stopPropagation();
-    const v0 = v; set(v + d);
-    if (v !== v0) { o.onInput?.(v); o.onCommit?.(v, v0); }
+    const v0 = v, f0 = felt; set(v + d); felt = f0;
+    if (v !== v0) { moved(); o.onCommit?.(v, v0); }
   });
   setLabel(o.label);
   requestAnimationFrame(() => set(v, true));
