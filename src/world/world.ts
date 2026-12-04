@@ -42,7 +42,7 @@ export function vnoise(x: number, y: number, salt: number) {
 }
 
 /** Gravel: raked white gravel (karesansui); Paddy: a rice field (tanada on a slope). Both painted by area, neither a path. */
-export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3, Gravel = 4, Paddy = 5 }
+export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3, Gravel = 4, Paddy = 5, Rock = 6 }
 /** Neighbour directions; a tile's `flow` is an index into this list (-1 = still water / none). */
 /** World.canal bits: a canal runs here, it's stone-lined, it runs on toward +x, toward +z. */
 export const CANAL = 1, CANAL_STONE = 2, CANAL_X = 4, CANAL_Z = 8;
@@ -67,7 +67,7 @@ export interface StairFlight {
   /** From the top: where each tread starts (from the edge), its depth, and its height. */
   treads: { f: number; len: number; y: number }[];
 }
-export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array; bund?: Uint8Array; canal?: Uint8Array }
+export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array; bund?: Uint8Array; canal?: Uint8Array; ground?: Uint8Array }
 
 /** A change of current smaller than this (in either component) isn't worth redrawing the water for. */
 const FLOW_SAME = 0.03;
@@ -98,6 +98,12 @@ export class World {
    * through, so two can run side by side.
    */
   readonly canal = new Uint8Array(N * N);
+  /**
+   * The ground under a path, gravel or a rice field (Surface.Grass or Surface.Rock): what's left when it's erased,
+   * and (under a path or gravel) what the land around shows, a rock face at a ledge. On a tile of bare ground
+   * (meadow, rock, water) the surface itself is the ground and this is unused.
+   */
+  readonly ground = new Uint8Array(N * N);
   /** 1 under buildings (kept by Objects): the plateau stays an exact, flat pad there. Not part of the land's undo. */
   readonly pinned = new Uint8Array(N * N);
   /** Hill height offsets on the HN × HN sample grid (see K). */
@@ -126,12 +132,8 @@ export class World {
   /** How deep the bed is carved at each sample. */
   readonly carve = new Float32Array(GN * GN);
   /**
-   * Rock ground (study, `?rock`): 1 on a tile of bare rock. Not saved, not in undo yet: only the rock study sets it.
-   * A rock tile's step up is a sheer stone face (a mesa), its top bare stone.
-   */
-  readonly rock = new Uint8Array(N * N);
-  /**
-   * How much each ground sample is rock (0..1, derived by updatePlateau, never saved): on level ground the tiles'
+   * How much each ground sample is rock (a Surface.Rock tile: its step up is a sheer stone face, a mesa, its top
+   * bare stone) (0..1, derived by updatePlateau, never saved): on level ground the tiles'
    * share with a ragged edge; on a face, the higher tile's (a rock plateau's face is rock to its foot). The rock
    * follows the same wandering outline as the plateau, so the stone meets the lip.
    */
@@ -246,8 +248,15 @@ export class World {
   isWater(x: number, z: number) { return this.hasLand(x, z) && this.wet[this.idx(x, z)] > 0; }
   /** Water the player painted on the tile (what erase and the water brush work on). */
   /** Raked gravel (karesansui) on the tile. */
-  /** Bare rock on the tile (the rock study). */
-  isRock(x: number, z: number) { return this.hasLand(x, z) && this.rock[this.idx(x, z)] === 1; }
+  /** Bare rock on the tile. */
+  isRock(x: number, z: number) { return this.hasLand(x, z) && this.rockTile(this.idx(x, z)); }
+  /** Tile `t` shows rock: bare rock, or a path or gravel laid on it (a rice field is dug soil, whatever is under it). */
+  rockTile(t: number) {
+    const s = this.surf[t];
+    return s === Surface.Rock || ((s === Surface.Dirt || s === Surface.Stone || s === Surface.Gravel) && this.ground[t] === Surface.Rock);
+  }
+  /** The ground a tile goes back to when what's laid on it is taken away (meadow or rock). */
+  baseOf(x: number, z: number): Surface.Grass | Surface.Rock { return this.ground[this.idx(x, z)] === Surface.Rock ? Surface.Rock : Surface.Grass; }
   /** How much a world point is rock (0..1): see rockS. */
   rockAt(wx: number, wz: number) { return this.field(this.rockS, wx, wz); }
   isGravel(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Gravel; }
@@ -425,12 +434,12 @@ export class World {
       if (!found) levels[this.idx(tx, tz)] = 0;
     }
     const lv = (px: number, pz: number) => levels[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
-    const rk = (px: number, pz: number) => this.rock[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
+    const rk = (px: number, pz: number) => { const t = Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF))); return this.land[t] && this.rockTile(t) ? 1 : 0; };
     /**
      * The rock over the disc of points just read (`pts`, with their levels): its share among the points on the low
      * level and on the high one. A rock tile's edge with other ground wanders and breaks up (`ragged`).
      */
-    const anyRock = this.rock.some((r) => r === 1);
+    const anyRock = this.surf.some((v, t) => this.land[t] > 0 && this.rockTile(t));
     const ragged = (v: number, x: number, z: number) => {
       if (v <= 0 || v >= 1) return v;
       const n = 0.6 * vnoise(x * 2.1, z * 2.1, 91) + 0.4 * vnoise(x * 5.3, z * 5.3, 92) - 0.5;
@@ -776,7 +785,7 @@ export class World {
   }
 
   snapshot(): Snap {
-    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice(), bund: this.bund.slice(), canal: this.canal.slice() };
+    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice(), bund: this.bund.slice(), canal: this.canal.slice(), ground: this.ground.slice() };
   }
   restore(s: Snap) {
     this.h.set(s.h); this.land.set(s.land); this.surf.set(s.surf); this.flow.set(s.flow);
@@ -784,12 +793,13 @@ export class World {
     if (s.hill) this.hill.set(s.hill); else this.hill.fill(0);
     if (s.bund) this.bund.set(s.bund); else this.bund.fill(0);
     if (s.canal) this.canal.set(s.canal); else this.canal.fill(0);
+    if (s.ground) this.ground.set(s.ground); else this.ground.fill(0);
   }
 
   /** Copy the current terrain and water for a bridge draft. Its banks can then
    * be reshaped locally while the editor and its picking surfaces stay live. */
   copyBridgeTerrain(source: World) {
-    for (const field of ['h', 'land', 'surf', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
+    for (const field of ['h', 'land', 'surf', 'ground', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
       'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve'] as const) this[field].set(source[field]);
     this.waterBox = source.waterBox ? [...source.waterBox] : null;
     this.settleCache = null; // its water arrays are now another world's: work all of it out next time
@@ -812,7 +822,7 @@ export class World {
     }
     const changed = new Uint8Array(N * N);
     let any = false;
-    for (const field of ['h', 'land', 'surf', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint'] as const) {
+    for (const field of ['h', 'land', 'surf', 'ground', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint'] as const) {
       const mine = this[field], theirs = source[field];
       for (let t = 0; t < N * N; t++) if (mine[t] !== theirs[t]) { mine[t] = theirs[t]; changed[t] = 1; any = true; }
     }

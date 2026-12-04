@@ -19,7 +19,7 @@ export const THUMB = 40;
 const SKIRT = 0.28;
 const PATCH: readonly [number, number, number, number] = [N - 9, N - 9, N - 1, N - 1];
 /** Tools whose previews stand on the larger, raised land patch. */
-const LAND_TOOLS = new Set<ThumbId>(['lower', 'flatten', 'removeLand', 'restoreLand']);
+const LAND_TOOLS = new Set<ThumbId>(['lower', 'flatten', 'removeLand', 'restoreLand', 'bareRock']);
 type ThumbCanvas = HTMLCanvasElement | OffscreenCanvas;
 interface PendingRead { id: ThumbId; canvas: ThumbCanvas; buffer: WebGLBuffer; sync: WebGLSync; generation: number }
 
@@ -177,6 +177,11 @@ export class Thumbs {
       for (const [lx, lz] of [[0, 1], [1, 1], [2, 1]]) set(lx, lz, (i) => { W.fence[i] = 1; });
     } else if (id === 'water') {
       for (const [lx, lz] of [[1, 1], [2, 1], [1, 2], [2, 2]]) set(lx, lz, (i) => { W.surf[i] = Surface.Water; });
+    } else if (id === 'meadow') { // open meadow, a soft rise at the back
+      for (const [lx, lz] of [[0, 0], [1, 0], [0, 1]]) set(lx, lz, (i) => { W.h[i] = 1; });
+    } else if (id === 'bareRock') { // a rock shelf a step up at the back, its sheer face, and an outcrop in the meadow before it
+      for (let lz = 0; lz < 4; lz++) for (let lx = 0; lx < 4; lx++) set(lx, lz, (i) => { if (lz <= 1) { W.h[i] = 1; W.surf[i] = Surface.Rock; } });
+      for (const [lx, lz] of [[0, 2], [1, 2], [0, 3]]) set(lx, lz, (i) => { W.surf[i] = Surface.Rock; });
     } else if (id === 'raise') { // a little two-step hill
       for (const [lx, lz, lv] of [[1, 1, 1], [2, 1, 1], [1, 2, 1], [2, 2, 2]]) set(lx, lz, (i) => { W.h[i] = lv; });
     }
@@ -200,7 +205,7 @@ export class Thumbs {
     const key = `${id}:${season.ground}`;
     if (key !== this.landKey) {
       const wantsWater = id === 'water' || id === 'bridge' || id === 'stoneBridge' || id === 'canal' || id === 'stoneCanal';
-      const wantsFeatures = id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || id === 'aze' || id === 'canal' || id === 'stoneCanal' || id === 'bridge' || id === 'stoneBridge' || id === 'fence';
+      const wantsFeatures = id === 'bareRock' || id === 'dirtPath' || id === 'stonePath' || id === 'gravel' || id === 'paddy' || id === 'aze' || id === 'canal' || id === 'stoneCanal' || id === 'bridge' || id === 'stoneBridge' || id === 'fence';
       this.landKey = key;
       if (wantsWater || this.hadWater) W.solveWater(PATCH);
       this.terrain.build(season.ground);

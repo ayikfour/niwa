@@ -59,7 +59,7 @@ export class Editor {
       this.pathProblem = bridgeSupportProblem(draft);
       if (this.pathProblem) return null;
     }
-    W.surf[i] = surface;
+    this.layOn(i); W.surf[i] = surface;
     return this.sweep(x, z, W.fence[i] ? UNDER_FENCE : []);
   }
 
@@ -197,7 +197,7 @@ export class Editor {
   }
 
   /** Surface erasures waiting for one bridge check together (an eraser brush takes many tiles in one move). */
-  private held: { index: number; surf: number; hint: number }[] | null = null;
+  private held: { index: number; surf: number; hint: number; to: Surface }[] | null = null;
   /** Hold the bridge checks of the surface erasures that follow, until checkHeld. */
   holdChecks() { this.held = []; }
   /**
@@ -213,16 +213,25 @@ export class Editor {
     const W = this.world;
     for (let k = held.length - 1; k >= 0; k--) { W.surf[held[k].index] = held[k].surf; W.hint[held[k].index] = held[k].hint; }
     let problem: string | null = null;
-    for (const { index } of held) if (!this.eraseSurface(index % N, Math.floor(index / N))) { refused.add(index); problem = this.pathProblem; }
+    for (const { index, to } of held) if (!this.eraseSurface(index % N, Math.floor(index / N), to)) { refused.add(index); problem = this.pathProblem; }
     this.pathProblem = problem;
     return refused;
   }
 
-  /** Ground surfaces remain editable below decks, including water around a bearing. */
-  private eraseSurface(x: number, z: number) {
+  /** A path, gravel or a field is laid on tile `i`: remember the bare ground it covers (to come back when it goes). */
+  private layOn(i: number) {
+    const s = this.world.surf[i];
+    if (s === Surface.Grass || s === Surface.Rock) this.world.ground[i] = s;
+  }
+
+  /**
+   * Ground surfaces remain editable below decks, including water around a bearing. `to`: the ground left, by
+   * default what was under the path, gravel or field.
+   */
+  private eraseSurface(x: number, z: number, to: Surface = this.world.baseOf(x, z)) {
     const W = this.world, index = W.idx(x, z), before = W.surf[index], hint = W.hint[index];
-    W.surf[index] = Surface.Grass; W.hint[index] = -1;
-    if (this.held) { this.held.push({ index, surf: before, hint }); return true; }
+    W.surf[index] = to; W.hint[index] = -1;
+    if (this.held) { this.held.push({ index, surf: before, hint, to }); return true; }
     this.pathProblem = this.supportProblem();
     if (this.pathProblem) { W.surf[index] = before; W.hint[index] = hint; return false; }
     return true;
@@ -386,16 +395,38 @@ export class Editor {
   gravel(x: number, z: number): Rec[] | null {
     const W = this.world;
     if (!W.hasLand(x, z) || W.isWater(x, z) || this.building(x, z) || W.bridge[W.idx(x, z)] || W.isGravel(x, z)) return null;
-    W.surf[W.idx(x, z)] = Surface.Gravel;
+    this.layOn(W.idx(x, z)); W.surf[W.idx(x, z)] = Surface.Gravel;
     this.clearCanal(x, z);
     return this.sweep(x, z, IN_GRAVEL);
   }
+
+  // ---------- ground: meadow, rock (and water, above) ----------
+  /**
+   * Paint a tile's ground. Bare ground (meadow, rock, painted water) is replaced; under a path, gravel or a field the
+   * ground beneath changes and what's laid on it stays (a path across rock, for Erase to take back to rock). Water
+   * turned to dry ground waits on the bridge check, as erasing it did. Returns the plants it cleared (rock: nothing
+   * grows in it; stones and ornaments stay), or null if nothing changed.
+   */
+  ground(x: number, z: number, to: Surface.Grass | Surface.Rock): Rec[] | null {
+    const W = this.world;
+    if (!W.hasLand(x, z) || this.building(x, z)) return null;
+    const i = W.idx(x, z), from = W.surf[i];
+    if (from === Surface.Water) { this.pathProblem = null; if (!this.eraseSurface(x, z, to)) return null; }
+    else if (from === Surface.Grass || from === Surface.Rock) { if (from === to) return null; W.surf[i] = to; }
+    else if (W.ground[i] === to) return null; // (laid on it already)
+    W.ground[i] = to;
+    if (to === Surface.Grass) return [];
+    this.clearCanal(x, z);
+    return this.sweep(x, z, IN_GRAVEL);
+  }
+  rock(x: number, z: number) { return this.ground(x, z, Surface.Rock); }
+  meadow(x: number, z: number) { return this.ground(x, z, Surface.Grass); }
 
   /** Make a dry tile a rice paddy; whatever stood on it is cleared (a field is all paddy). */
   paddy(x: number, z: number): Rec[] | null {
     const W = this.world;
     if (!W.hasLand(x, z) || W.isWater(x, z) || this.building(x, z) || W.bridge[W.idx(x, z)] || W.isPaddy(x, z)) return null;
-    W.surf[W.idx(x, z)] = Surface.Paddy; W.fence[W.idx(x, z)] = 0;
+    this.layOn(W.idx(x, z)); W.surf[W.idx(x, z)] = Surface.Paddy; W.fence[W.idx(x, z)] = 0;
     this.clearCanal(x, z);
     // a fresh field: no bund left on its edges from a field that stood here before
     for (const [dx, dz] of DIRS) { const e = W.bundEdge(x, z, x + dx, z + dz); if (e) W.bund[e[0]] &= ~e[1]; }
@@ -505,7 +536,7 @@ export class Editor {
     if (!W.hasLand(x, z) || this.building(x, z)) return null;
     const removed = this.sweep(x, z), i = W.idx(x, z);
     this.clearSpansLandingAt(x, z);
-    W.land[i] = 0; W.surf[i] = Surface.Grass; W.fence[i] = 0; W.hint[i] = -1;
+    W.land[i] = 0; W.surf[i] = Surface.Grass; W.ground[i] = Surface.Grass; W.fence[i] = 0; W.hint[i] = -1;
     this.clearCanal(x, z);
     return removed;
   }
@@ -545,7 +576,10 @@ export class Editor {
   }
 
   // ---------- erase ----------
-  /** Remove the land feature on a tile: fence, else bridge, path, gravel, then water. */
+  /**
+   * Remove the land feature on a tile: fence, else bund, bridge, canal, path, gravel, then paddy. Not the ground
+   * (meadow, water, rock): that changes only by painting another ground over it.
+   */
   erase(wx: number, wz: number, onlyPeek = false, preferGround = false): string | null {
     this.pathProblem = null;
     const W = this.world, [x, z] = W.tileAt(wx, wz);
@@ -568,7 +602,7 @@ export class Editor {
     // a canal goes before the path it crosses
     if (W.isCanal(x, z)) { if (!onlyPeek) this.clearCanal(x, z); return 'canal'; }
     if (W.isPath(x, z)) return onlyPeek || this.erasePath(x, z) ? 'path' : null;
-    const surface = W.isGravel(x, z) ? 'gravel' : W.isPaddy(x, z) ? 'paddy' : W.isPainted(x, z) ? 'water' : null;
+    const surface = W.isGravel(x, z) ? 'gravel' : W.isPaddy(x, z) ? 'paddy' : null;
     if (surface) return onlyPeek || this.eraseSurface(x, z) ? surface : null;
     return null;
   }

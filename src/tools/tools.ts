@@ -19,26 +19,31 @@ import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } f
 import type { History } from './history';
 import { MERGED_LAYER } from '../world/batch';
 
-export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'paddy' | 'aze' | 'canal' | 'stoneCanal' | 'bridge' | 'stoneBridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
+export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'meadow' | 'bareRock' | 'paddy' | 'aze' | 'canal' | 'stoneCanal' | 'bridge' | 'stoneBridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
 /** null = the default hand: click to select, drag an object to move it, drag the ground to pan. */
 export type ToolId = ItemId | WorldTool | 'delete' | null;
-export const WORLD_TOOLS: { id: WorldTool; label: string; category: 'Paths' | 'Water & land'; hint: string }[] = [
+/** A Build tab of land tools (Nature also holds the trees, after them). */
+export type WorldCategory = 'Paths' | 'Terrain' | 'Nature';
+export const WORLD_TOOLS: { id: WorldTool; label: string; category: WorldCategory; hint: string }[] = [
   { id: 'dirtPath', label: 'Dirt path', category: 'Paths', hint: 'Drag: lay path · crossing water makes a bridge · hold Shift: lock to one axis' },
   { id: 'stonePath', label: 'Stone path', category: 'Paths', hint: 'Drag: lay path · crossing water makes stone slabs · hold Shift: lock to one axis' },
   { id: 'gravel', label: 'Raked gravel', category: 'Paths', hint: 'Click or drag: lay raked gravel · rocks and lanterns in it get raked rings · [ ]: brush size' },
   { id: 'bridge', label: 'Wooden bridge', category: 'Paths', hint: 'Drag between banks or decks · Click waypoints for bends · Shift: add a waypoint on land' },
   { id: 'stoneBridge', label: 'Stone slab bridge', category: 'Paths', hint: 'Drag between gentle banks · Click waypoints for bends · Stone piers need ground or a riverbed' },
   { id: 'fence', label: 'Fence', category: 'Paths', hint: 'Drag across tiles: posts, joined by rails · hold Shift: lock to one axis' },
-  { id: 'water', label: 'Water', category: 'Water & land', hint: 'Click or drag: paint water · it runs downhill and pours over drops · [ ]: width' },
-  { id: 'paddy', label: 'Rice terrace', category: 'Water & land', hint: 'Click or drag: lay rice paddies · on stepped ground each step gets a stone wall · [ ]: brush size' },
-  { id: 'aze', label: 'Rice bund', category: 'Water & land', hint: 'Drag along the grid lines in a rice field: raise a bund (aze) to divide it · start on a bund to take it away · hold Shift: lock to one axis' },
-  { id: 'canal', label: 'Irrigation canal', category: 'Water & land', hint: 'Drag from a river or pond: dig a canal · where it ends at a rice field it gets a gate · a path across it gets a plank bridge · hold Shift: lock to one axis' },
-  { id: 'stoneCanal', label: 'Stone canal', category: 'Water & land', hint: 'Drag from a river or pond: dig a stone-lined canal · where it ends at a rice field it gets a gate · a path across it gets a plank bridge · hold Shift: lock to one axis' },
-  { id: 'raise', label: 'Raise', category: 'Water & land', hint: 'Click or drag: raise the ground one step · [ ]: brush size' },
-  { id: 'lower', label: 'Lower', category: 'Water & land', hint: 'Click or drag: dig the ground down one step · [ ]: brush size' },
-  { id: 'flatten', label: 'Flatten', category: 'Water & land', hint: 'Click or drag: return ground to the default level · [ ]: brush size' },
-  { id: 'removeLand', label: 'Remove land', category: 'Water & land', hint: 'Click or drag: cut away the island · [ ]: brush size' },
-  { id: 'restoreLand', label: 'Restore land', category: 'Water & land', hint: 'Click or drag: restore removed land within the 48×48 canvas · [ ]: brush size' },
+  // the grounds: each is changed only by painting another over it (Erase leaves them)
+  { id: 'meadow', label: 'Meadow', category: 'Terrain', hint: 'Click or drag: turn water and rock back to meadow · paths, gravel and fields stay · [ ]: brush size' },
+  { id: 'water', label: 'Water', category: 'Terrain', hint: 'Click or drag: paint water · it runs downhill and pours over drops · [ ]: width' },
+  { id: 'bareRock', label: 'Rock', category: 'Terrain', hint: 'Click or drag: lay bare rock · raised, it stands in sheer bedded faces · nothing grows in it · [ ]: brush size' },
+  { id: 'raise', label: 'Raise', category: 'Terrain', hint: 'Click or drag: raise the ground one step · [ ]: brush size' },
+  { id: 'lower', label: 'Lower', category: 'Terrain', hint: 'Click or drag: dig the ground down one step · [ ]: brush size' },
+  { id: 'flatten', label: 'Flatten', category: 'Terrain', hint: 'Click or drag: return ground to the default level · [ ]: brush size' },
+  { id: 'removeLand', label: 'Remove land', category: 'Terrain', hint: 'Click or drag: cut away the island · [ ]: brush size' },
+  { id: 'restoreLand', label: 'Restore land', category: 'Terrain', hint: 'Click or drag: restore removed land within the 48×48 canvas · [ ]: brush size' },
+  { id: 'paddy', label: 'Rice terrace', category: 'Nature', hint: 'Click or drag: lay rice paddies · on stepped ground each step gets a stone wall · [ ]: brush size' },
+  { id: 'aze', label: 'Rice bund', category: 'Nature', hint: 'Drag along the grid lines in a rice field: raise a bund (aze) to divide it · start on a bund to take it away · hold Shift: lock to one axis' },
+  { id: 'canal', label: 'Irrigation canal', category: 'Nature', hint: 'Drag from a river or pond: dig a canal · where it ends at a rice field it gets a gate · a path across it gets a plank bridge · hold Shift: lock to one axis' },
+  { id: 'stoneCanal', label: 'Stone canal', category: 'Nature', hint: 'Drag from a river or pond: dig a stone-lined canal · where it ends at a rice field it gets a gate · a path across it gets a plank bridge · hold Shift: lock to one axis' },
 ];
 const isBridgeTool = (t: ToolId): t is 'bridge' | 'stoneBridge' => t === 'bridge' || t === 'stoneBridge';
 const isWorldTool = (t: ToolId): t is WorldTool => WORLD_TOOLS.some((w) => w.id === t);
@@ -395,7 +400,7 @@ export class Tools {
       this.drawEdges(has || this.editor.canBund(a, b) ? [[a, b, has && !this.wstroke?.azeOn ? INVALID : VALID]] : []);
       return;
     }
-    if (t === 'water' || t === 'gravel' || t === 'paddy' || t === 'raise' || t === 'lower' || t === 'flatten' || t === 'removeLand' || t === 'restoreLand') {
+    if (t === 'water' || t === 'gravel' || t === 'meadow' || t === 'bareRock' || t === 'paddy' || t === 'raise' || t === 'lower' || t === 'flatten' || t === 'removeLand' || t === 'restoreLand') {
       // the brush footprint: blue where water goes, red on buildings
       const tiles = t === 'water' ? this.editor.brushTiles(tx, tz, this.brush)
         : t === 'restoreLand' ? this.editor.emptyTiles(tx, tz, this.brush) : this.editor.landTiles(tx, tz, this.brush);
@@ -491,6 +496,12 @@ export class Tools {
         else if (t === 'fence') sweep(E.fence(x, z));
         else if (t === 'gravel') { for (const [bx, bz] of E.landTiles(x, z, this.brush)) sweep(E.gravel(bx, bz)); }
         else if (t === 'paddy') { for (const [bx, bz] of E.landTiles(x, z, this.brush)) sweep(E.paddy(bx, bz)); }
+        else if (t === 'meadow' || t === 'bareRock') {
+          for (const [bx, bz] of E.landTiles(x, z, this.brush)) {
+            sweep(t === 'bareRock' ? E.rock(bx, bz) : E.meadow(bx, bz));
+            if (E.pathProblem) this.showTip(`Can't change here: ${E.pathProblem}`);
+          }
+        }
         else for (const [bx, bz] of (t === 'restoreLand' ? E.emptyTiles(x, z, this.brush) : E.landTiles(x, z, this.brush))) {
           if (t === 'removeLand') sweep(E.removeLand(bx, bz));
           else if (t === 'restoreLand') { if (E.restoreLand(bx, bz)) changed = true; }

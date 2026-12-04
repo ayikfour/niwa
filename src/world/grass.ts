@@ -148,7 +148,7 @@ export class Grass {
     // stairs, nor while its paint is still to come)
     const surf = W.surface(tx, tz), pathTile = surf === Surface.Dirt || surf === Surface.Stone;
     if (W.hasLand(tx, tz) && surf === Surface.Paddy) return this.growRice(tx, tz);
-    if (!W.hasLand(tx, tz) || (surf !== Surface.Grass && !pathTile) || this.blocked?.(tx, tz)) return out;
+    if (!W.hasLand(tx, tz) || (surf !== Surface.Grass && surf !== Surface.Rock && !pathTile) || this.blocked?.(tx, tz)) return out;
     if (pathTile && (this.pending?.(tx, tz) || DIRS.some(([dx, dz]) => W.ramp(tx, tz, tx + dx, tz + dz)))) return out;
     const mouths = bankMouths(W, tx, tz);
     for (const [dx, dz] of DIRS) {

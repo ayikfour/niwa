@@ -320,7 +320,7 @@ function mirrorKey() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bund: world.bund.slice(), canal: world.canal.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), ground: world.ground.slice(), fence: world.fence.slice(), bund: world.bund.slice(), canal: world.canal.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 /** The next land refresh replays an undo or redo (its settling, falling land and dust are quieter). */
 let landQuiet = false;
@@ -354,7 +354,7 @@ function refreshLandNow(): boolean {
   const paddies = new Uint8Array(N * N);
   let anyPaddies = false;
   const banks = new Uint8Array(N * N), outlines = new Uint8Array(N * N), repaint = new Uint8Array(N * N);
-  const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone || v === Surface.Gravel || v === Surface.Paddy; // drawn in the path image
+  const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone || v === Surface.Gravel || v === Surface.Paddy || v === Surface.Rock; // drawn in the path image
   // A tile turning between grass, dirt and stone on flat ground (no level change or bridge beside it) can't move
   // the ground or the water (only a path across a level change does, as stairs; the water only asks whether a tile
   // is water): it needs only its paint, its grass and the ground's tint (wear) around it.
@@ -377,17 +377,18 @@ function refreshLandNow(): boolean {
   let anySurfOnly = false;
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
-    const leveled = was.h[t] !== now.h[t], surfaced = was.surf[t] !== now.surf[t], padChanged = was.pinned[t] !== now.pinned[t];
+    // (the ground under a path or gravel changing moves the land too: a rock face at a ledge, the stone about it)
+    const leveled = was.h[t] !== now.h[t], surfaced = was.surf[t] !== now.surf[t] || was.ground[t] !== now.ground[t], padChanged = was.pinned[t] !== now.pinned[t];
     // Land added or removed moves the island outline, whose displacement reaches about two tiles around it.
     const landed = was.land[t] !== now.land[t];
     if (landed) markTiles(outlines, [x, z, x, z], 3);
-    if (surfaced && !leveled && !padChanged && !landed && walkable(was.surf[t]) && walkable(now.surf[t]) && flatAround(x, z) && !nearStairs(x, z)) {
+    if (surfaced && !leveled && !padChanged && !landed && was.ground[t] === now.ground[t] && walkable(was.surf[t]) && walkable(now.surf[t]) && flatAround(x, z) && !nearStairs(x, z)) {
       paths[t] = 1; anyPaths = true; surfOnly[t] = 1; anySurfOnly = true;
     } else if (leveled || surfaced || padChanged || landed) {
       land[t] = 1; anyLand = true;
       if (leveled || surfaced || landed) onlyPinned = false;
       if (surfaced || leveled) stairsNear ||= nearStairs(x, z);
-      if (pathy(was.surf[t]) || pathy(now.surf[t])) { paths[t] = 1; anyPaths = true; }
+      if (pathy(was.surf[t]) || pathy(now.surf[t]) || was.ground[t] !== now.ground[t]) { paths[t] = 1; anyPaths = true; }
       if (was.surf[t] === Surface.Paddy || now.surf[t] === Surface.Paddy) { paddies[t] = 1; anyPaddies = true; }
       pinned ||= padChanged;
     }
@@ -1310,10 +1311,10 @@ function millStudy(seed: number) {
  * and a low rock shelf with a townhouse and a kura standing on it.
  */
 function rockStudy() {
-  objects.clear(); world.restore(new World().snapshot()); world.rock.fill(0); world.solveWater();
+  objects.clear(); world.restore(new World().snapshot()); world.solveWater();
   const ed = new Editor(world, objects), lv = world.level(24, 24);
   const box = (x0: number, z0: number, x1: number, z1: number, f: (x: number, z: number) => void) => { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) f(x, z); };
-  const rock = (x: number, z: number) => { world.rock[world.idx(x, z)] = 1; };
+  const rock = (x: number, z: number) => { ed.rock(x, z); };
   const level = (d: number) => (x: number, z: number) => ed.setLevel(x, z, lv + d);
   // north-west: the mesa, a notch in its south side, a stream across the top falling off its east edge into a pond
   box(3, 3, 14, 11, (x, z) => { if (!(z >= 10 && x >= 7 && x <= 9)) { level(2)(x, z); rock(x, z); } });
@@ -1346,7 +1347,7 @@ function rockStudy() {
   put('townhouse', 33, 12, [0, 0, 3, 3, 2]);
   put('townhouse', 29, 38, [0, 0, 3, 3, 2]); put('kura', 35, 38, [0, 0, 2, 3, 2]);
   const tree = (item: 'oak' | 'maple' | 'pine', x: number, z: number) => { const r = objects.rec(item, x - HALF, z - HALF, 0, 7100 + n++); if (objects.check(item, r.x, r.z, 0).ok) objects.add(r); else console.warn('rock study: no room for', item, x, z); };
-  tree('pine', 5.5, 4.5); tree('pine', 12.5, 10.2); tree('pine', 21.5, 17.5); tree('pine', 29.6, 23.4);
+  tree('pine', 27.5, 4.5); tree('pine', 16.2, 13.5); tree('pine', 32.5, 31.5); // (no tree grows in rock: beside it)
   tree('maple', 14.5, 23.5); tree('oak', 3.5, 31.5); tree('maple', 40.5, 32.5);
 }
 /**
