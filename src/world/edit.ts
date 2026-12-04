@@ -218,7 +218,7 @@ export class Editor {
     return refused;
   }
 
-  /** A path, gravel or a field is laid on tile `i`: remember the bare ground it covers (to come back when it goes). */
+  /** A path, gravel, a field or water is laid on tile `i`: remember the bare ground it covers (to come back when it goes). */
   private layOn(i: number) {
     const s = this.world.surf[i];
     if (s === Surface.Grass || s === Surface.Rock) this.world.ground[i] = s;
@@ -364,7 +364,7 @@ export class Editor {
     const i = W.idx(x, z);
     if (W.isPainted(x, z)) { if (hint >= 0) W.hint[i] = hint; return null; }
     this.clearSpansLandingAt(x, z);
-    W.surf[i] = Surface.Water; W.hint[i] = hint; W.fence[i] = 0;
+    this.layOn(i); W.surf[i] = Surface.Water; W.hint[i] = hint; W.fence[i] = 0;
     this.clearCanal(x, z);
     return this.sweep(x, z);
   }
@@ -416,7 +416,7 @@ export class Editor {
     else if (W.ground[i] === to) return null; // (laid on it already)
     W.ground[i] = to;
     if (to === Surface.Grass) return [];
-    this.clearCanal(x, z);
+    W.canal[i] |= W.canal[i] & CANAL ? CANAL_STONE : 0; // a canal through rock is cut in stone
     return this.sweep(x, z, IN_GRAVEL);
   }
   rock(x: number, z: number) { return this.ground(x, z, Surface.Rock); }
@@ -443,6 +443,7 @@ export class Editor {
     const W = this.world;
     if (!W.hasLand(x, z) || W.isWater(x, z) || W.isPainted(x, z) || W.isPaddy(x, z) || W.isGravel(x, z) || W.bridge[W.idx(x, z)] || this.building(x, z)) return null;
     const i = W.idx(x, z), was = W.canal[i];
+    stone ||= W.isRock(x, z); // (cut into rock: stone-lined, whichever canal was drawn)
     W.canal[i] = (was & ~CANAL_STONE) | CANAL | (stone ? CANAL_STONE : 0);
     const e = from && W.isCanal(from[0], from[1]) ? W.canalEdge(x, z, from[0], from[1]) : null;
     let joined = false;
@@ -536,7 +537,9 @@ export class Editor {
     if (!W.hasLand(x, z) || this.building(x, z)) return null;
     const removed = this.sweep(x, z), i = W.idx(x, z);
     this.clearSpansLandingAt(x, z);
-    W.land[i] = 0; W.surf[i] = Surface.Grass; W.ground[i] = Surface.Grass; W.fence[i] = 0; W.hint[i] = -1;
+    // (its ground is kept: restored, a tile of rock comes back rock)
+    const base = W.surf[i] === Surface.Rock ? Surface.Rock : W.surf[i] === Surface.Grass ? Surface.Grass : W.baseOf(x, z);
+    W.land[i] = 0; W.surf[i] = base; W.ground[i] = base; W.fence[i] = 0; W.hint[i] = -1;
     this.clearCanal(x, z);
     return removed;
   }

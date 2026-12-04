@@ -250,10 +250,13 @@ export class World {
   /** Raked gravel (karesansui) on the tile. */
   /** Bare rock on the tile. */
   isRock(x: number, z: number) { return this.hasLand(x, z) && this.rockTile(this.idx(x, z)); }
-  /** Tile `t` shows rock: bare rock, or a path or gravel laid on it (a rice field is dug soil, whatever is under it). */
+  /**
+   * Tile `t` shows rock: bare rock, or a path, gravel or water laid on it (water runs in a stone bed, over a rock
+   * ledge as a sheer fall). A rice field is dug soil, whatever is under it.
+   */
   rockTile(t: number) {
     const s = this.surf[t];
-    return s === Surface.Rock || ((s === Surface.Dirt || s === Surface.Stone || s === Surface.Gravel) && this.ground[t] === Surface.Rock);
+    return s === Surface.Rock || ((s === Surface.Dirt || s === Surface.Stone || s === Surface.Gravel || s === Surface.Water) && this.ground[t] === Surface.Rock);
   }
   /** The ground a tile goes back to when what's laid on it is taken away (meadow or rock). */
   baseOf(x: number, z: number): Surface.Grass | Surface.Rock { return this.ground[this.idx(x, z)] === Surface.Rock ? Surface.Rock : Surface.Grass; }
@@ -266,7 +269,8 @@ export class World {
   isPath(x: number, z: number) { if (!this.hasLand(x, z)) return false; const s = this.surf[this.idx(x, z)]; return s === Surface.Dirt || s === Surface.Stone; }
   flowOf(x: number, z: number) { return this.flow[this.idx(x, z)]; }
   /**
-   * What a shore is like at a point near the water, as weights adding to 1: rocky where the bank is steep, muddy
+   * What a shore is like at a point near the water, as weights adding to 1: rocky where the bank is steep or bare
+   * rock, muddy
    * (with reeds) along some stretches of calm water, sandy elsewhere. The ground's colour, the reeds, pebbles and
    * boulders all follow it, so a stretch of shore is one kind throughout.
    */
@@ -282,7 +286,8 @@ export class World {
         if (!this.isWater(ax, az) && this.isWater(bx, bz)) rise = Math.max(rise, this.level(ax, az) - this.level(bx, bz));
       }
     }
-    const rock = rise >= 1 ? Math.max(0, Math.min(1, (this.slopeAt(x, z) - 0.3) / 0.5)) : 0;
+    const steep = rise >= 1 ? Math.max(0, Math.min(1, (this.slopeAt(x, z) - 0.3) / 0.5)) : 0;
+    const rock = Math.max(steep, Math.max(0, Math.min(1, (this.rockAt(x, z) - 0.3) / 0.4))); // (a bank of bare rock: no mud or sand)
     const flow = Math.hypot(this.field(this.wfx, x, z), this.field(this.wfz, x, z));
     const calm = 1 - Math.max(0, Math.min(1, (flow - 0.25) / 0.3));
     const stretch = Math.max(0, Math.min(1, (vnoise(x * 0.55, z * 0.55, 241) - 0.4) / 0.15));
