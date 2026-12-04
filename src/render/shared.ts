@@ -786,6 +786,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
       vs = SWAY_HEAD + vs.replace('#include <begin_vertex>', CROWN_SWAY);
     }
     if (rock) vs = 'attribute float aLip;\nvarying float vLip;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLip = aLip;');
+    if (strata) vs = 'attribute float aRock;\nvarying float vRock;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vRock = aRock;');
     if (gridTiles) vs = 'varying vec2 vGridUV;\n' + vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGridUV = uv;');
     if (settle) vs = SETTLE_HEAD + (settle === 'bridge' ? BUILD_VS_HEAD : '') + vs.replace('#include <project_vertex>',
       settleBody(settle, billboard ? 'position' : 'transformed') + (settle === 'bridge' ? BUILD_VS_BODY : '') + '\n  #include <project_vertex>');
@@ -819,7 +820,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
       // with wet gullies where rain runs down and a ragged undercut shadow under the lip. Some stretches are
       // mostly rock, others mostly earth. The ground's own colour (season, damp, soil) tints all of it.
       const LH = strata.toFixed(4);
-      fs = 'uniform float uStrata;\n' + fs.replace('#include <color_fragment>', `#include <color_fragment>
+      fs = 'uniform float uStrata;\nvarying float vRock;\n' + fs.replace('#include <color_fragment>', `#include <color_fragment>
   {
     vec3 n = normalize(vWNrm);
     float steepness = smoothstep(0.35, 0.6, 1.0 - n.y);
@@ -828,8 +829,10 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
       float u = floor(dot(vWPos.xz, side) * uPPU) / uPPU, y = floor(vWPos.y * uPPU) / uPPU, px = 1.0 / uPPU;
       float band = floor(y / ${LH}), above = y - band * ${LH}, below = ${LH} - above; // below the lip of this level
       vec3 soil = diffuseColor.rgb, c = soil;
-      float rocky = smoothstep(0.35, 0.65, vnoise(vec2(u * 0.45, band * 3.7 + 1.0)));
-      float earthDepth = 0.1 + 0.07 * vnoise(vec2(u * 2.0, band * 5.1)) + 0.12 * (1.0 - rocky);
+      // a rock plateau's face (vRock) is rock to the lip: no earth band, no roots, grey stone from its own colour
+      float bare = smoothstep(0.35, 0.65, vRock);
+      float rocky = max(bare, smoothstep(0.35, 0.65, vnoise(vec2(u * 0.45, band * 3.7 + 1.0))));
+      float earthDepth = (0.1 + 0.07 * vnoise(vec2(u * 2.0, band * 5.1)) + 0.12 * (1.0 - rocky)) * (1.0 - bare);
       if (below < earthDepth) {
         // the earth under the turf, roots hanging into it
         c = soil * 0.78;
@@ -844,7 +847,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
         float blockL = 0.2 + 0.4 * hash2(vec2(ci, band + 5.0)), shift = hash2(vec2(ci, band + 11.0)) * blockL;
         float bi = floor((u + shift) / blockL), bx = u + shift - bi * blockL, tone = hash2(vec2(bi, ci + band * 17.0));
         float proud = hash2(vec2(bi + 3.0, ci + band * 7.0)); // how far this block stands out of the face
-        vec3 stone = mix(vec3(0.2, 0.19, 0.165), soil, 0.35) * (0.82 + 0.36 * tone);
+        vec3 stone = mix(mix(vec3(0.2, 0.19, 0.165), soil, 0.35), soil * 0.95, bare) * (0.82 + 0.36 * tone);
         c = mix(soil * (0.9 + 0.2 * tone), stone, rocky);
         bool topEdge = proud > 0.35 && cy > courseH - 1.5 * px, under = proud > 0.45 && cy < (1.0 + 2.0 * proud) * px;
         bool joint = hash2(vec2(bi, ci + 29.0)) > 0.35 && bx < px;
@@ -853,14 +856,17 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
         // moss on block tops and in the joints, more on faces turned from the sun and toward the foot
         float shade = 0.5 - 0.5 * dot(normalize(n.xz + 1e-4), uFormDir);
         float mossy = vnoise(vec2(u * 3.0, y * 3.0 + band)) + shade * 0.35;
+        mossy -= 0.12 * bare; // bare rock dries out: less moss
         if ((topEdge || joint) && mossy > 0.78) c = vec3(0.12, 0.18, 0.07) * (0.9 + 0.3 * tone);
         else if (mossy > 0.93 && hash2(floor(vec2(u, y) * uPPU)) > 0.4) c = vec3(0.1, 0.15, 0.06);
       }
+      // bare rock a touch cooler than earth, so a sunlit face stays grey stone rather than warming to sand
+      c *= mix(vec3(1.0), vec3(0.93, 0.97, 1.06), bare);
       // wet gullies where rain runs down the face, darker toward its foot
       float gully = vnoise(vec2(u * 2.6, band * 2.3 + 4.0));
       if (gully > 0.78) c *= 1.0 - 0.28 * smoothstep(0.78, 0.9, gully) * (0.4 + 0.6 * below / ${LH});
       // the turf overhangs the lip a little: a ragged shadow just under it
-      if (below < 0.035 + 0.03 * hash2(vec2(floor(u * uPPU / 2.0), band))) c *= 0.55;
+      if (bare < 0.5 && below < 0.035 + 0.03 * hash2(vec2(floor(u * uPPU / 2.0), band))) c *= 0.55;
       // the old ledge line at each level's foot still marks the levels
       float ledge = 1.0 - smoothstep(0.02, 0.045, above);
       c *= 1.0 + 0.2 * ledge;

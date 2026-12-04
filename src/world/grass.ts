@@ -166,8 +166,16 @@ export class Grass {
     for (let k = 0; k < n; k++) {
       const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
       const tall = rand() < this.params.tallShare && !W.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
-      if (inEntrance(x, z) || this.onPath?.(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
+      if (inEntrance(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
           (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
+      // bare rock (painted, so read before the path test): a tuft here and there, dry, as if in a crack
+      const rock = W.rockAt(x, z);
+      if (rock > 0.5) {
+        if (pathTile || hash3(tx, tz, k, 64) > 0.12 * (1 - rock) + 0.06) continue;
+        out.push({ x, z, tall: false, v, sway: 0.8, mode: 'dry', cell: CELLS.tufts[Math.floor(pick * CELLS.tufts.length)] });
+        continue;
+      }
+      if (this.onPath?.(x, z)) continue;
       out.push({ x, z, tall, v, sway: tall ? 1.4 : 1, cell: tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
         mode: this.bladeMode(x, z, hash3(tx, tz, k, 62)) });
     }
@@ -219,7 +227,7 @@ export class Grass {
     // A fringe of grass along the lip where this tile drops to a lower level, so the top edge of a rise reads
     // as a ragged line. Its own hashes, so the tufts above never shift.
     const lowered = DIRS.some(([dx, dz]) => W.hasLand(tx + dx, tz + dz) && W.level(tx + dx, tz + dz) < W.level(tx, tz));
-    if (lowered && !W.isWater(tx, tz)) DIRS.forEach(([dx, dz], d) => {
+    if (lowered && !W.isWater(tx, tz) && !W.isRock(tx, tz)) DIRS.forEach(([dx, dz], d) => {
       if (!W.hasLand(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) >= W.level(tx, tz)) return;
       for (let k = 0; k < FRINGE_PER_EDGE; k++) {
         const r = (salt: number) => hash3(tx, tz, d * 16 + k, salt);
@@ -348,8 +356,15 @@ export class Grass {
     const n = Math.min(MAX_PER_TILE, Math.round(variety * SPRITE_COUNT * cover + rand()));
     for (let k = 0; k < n; k++) {
       const x = tx - HALF + 0.05 + rand() * 0.9, z = tz - HALF + 0.05 + rand() * 0.9, v = rand(), pick = rand(), choose = rand();
-      if (inEntrance(x, z) || this.onPath?.(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE) continue;
+      if (inEntrance(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE) continue;
       eco.sample(x, z, c);
+      // on bare rock only moss, in its damp or shaded hollows, now and then
+      if (W.rockAt(x, z) > 0.5) {
+        if (W.isPath(tx, tz) || rand() > 0.25 * (c.moisture + c.shade)) continue;
+        out.push({ x, z, tall: false, v, sway: 0, mode: 'moss', cell: pickCell(CELLS.moss, pick) });
+        continue;
+      }
+      if (this.onPath?.(x, z)) continue;
       const sun = 1 - c.shade, open = sun * (1 - c.wear) * (1 - 0.6 * c.moisture);
       const flowers = this.flowering ? 1 : 0;
       const weights: [number, () => Tuft][] = [

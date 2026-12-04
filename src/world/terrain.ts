@@ -23,6 +23,8 @@ const BED = new THREE.Color(), SAND = new THREE.Color(); // set from TUNE.water 
 /** Steep, rocky banks and calm, muddy ones (the sandy ones take TUNE.water.sand). */
 const ROCKY = new THREE.Color('#77746b'), MUD = new THREE.Color('#4e4434'), shore = new THREE.Color();
 const SOIL = new THREE.Color('#84725b');
+/** Bare rock (the rock study): weathered grey stone, a warmer and a cooler cast in broad patches, darker where damp. */
+const STONE_WARM = new THREE.Color('#a29d8f'), STONE_COOL = new THREE.Color('#8f918b'), STONE_DAMP = new THREE.Color('#6d706a'), stone = new THREE.Color();
 /** Exposed ground leans toward this golden multiple of its green. */
 const DRY_TINT = new THREE.Color(1.2, 1.07, 0.74);
 const ROCK_TOP = new THREE.Color('#b5b4a4'), ROCK_MID = new THREE.Color('#787a72');
@@ -316,7 +318,15 @@ export class Terrain {
       }
       // Interior level changes expose earth, dark and mossy where water falls or runs beside it. The rocky
       // island shell uses its own wall texture.
-      const soil = this.soil[si];
+      const soil = this.soil[si] * (1 - W.rockS[si]), rk = W.rockS[si];
+      if (rk > 0) {
+        // bare rock: grey stone in broad warm and cool patches, a little lighter up high, darker where damp
+        const x = (si % GN) / K2, z = ((si / GN) | 0) / K2, patch = vnoise(x * 0.45, z * 0.45, 231), fleck = vnoise(x * 1.7, z * 1.7, 232);
+        stone.copy(STONE_COOL).lerp(STONE_WARM, patch).multiplyScalar(0.92 + 0.14 * fleck);
+        stone.multiplyScalar(1 + TUNE.terrain.heightTint * 0.6 * Math.max(-3, Math.min(5, W.G[si] / LH)));
+        if (this.eco.length) stone.lerp(STONE_DAMP, Math.min(1, Math.max(0, (this.eco[i * 4] - 0.3) / 0.5)) * 0.6);
+        c.lerp(stone, rk);
+      }
       if (soil > 0) {
         const damp = this.eco.length ? Math.max(0, Math.min(1, (this.eco[i * 4] - 0.25) / 0.4)) : 0;
         c.lerp(earth.copy(SOIL).lerp(WET_EARTH, damp), Math.min(1, soil * (1 + 0.5 * damp)));
@@ -433,8 +443,8 @@ export class Terrain {
   updateHeights(areas: readonly TileRect[], outlines: Uint8Array, walls = false) {
     if (this.region) { this.build(this.ground); return; }
     const W = this.world, g = this.top.geometry;
-    const p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute;
-    const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array;
+    const p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute, rock = g.attributes.aRock as THREE.BufferAttribute;
+    const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array, R = rock.array as Float32Array;
     const index = g.index!, I = index.array as Uint32Array;
     const settling = this.settleTime > 0;
     for (const [tx0, tz0, tx1, tz1] of areas) {
@@ -469,6 +479,7 @@ export class Terrain {
             }
             P[v * 3 + 1] = W.groundVertexY(tx, tz, i, j, x, z);
             L[v] = W.lip[this.sampleOf[v]] + W.hillAt(x, z);
+            R[v] = W.rockS[this.sampleOf[v]];
           }
           if (!walls) walls = this.hasWall(tx, tz);
           // Land may have come or gone here.
@@ -487,7 +498,7 @@ export class Terrain {
           if (m && !m.nTo) { m.nTo = NA.slice(tile * per * 3, (tile + 1) * per * 3); m.cTo = CA.slice(tile * per * 3, (tile + 1) * per * 3); }
           this.showMorph(tile, P, NA, CA);
         }
-        for (const [att, size] of [[p, 3], [lip, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
+        for (const [att, size] of [[p, 3], [lip, 1], [rock, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
           (att as THREE.BufferAttribute).addUpdateRange(first * size, (end - first) * size);
           att.needsUpdate = true;
         }
@@ -688,8 +699,10 @@ export class Terrain {
           W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz)) continue;
       DIRS.forEach(([dx, dz], d) => {
         const drop = W.hasLand(tx + dx, tz + dz) ? W.level(tx + dx, tz + dz) - W.level(tx, tz) : 0;
+        // a rock face sheds stones at any height (it has no turf to hold them)
+        const rockFace = W.isRock(tx + dx, tz + dz);
         // a terrace step or a walled bank is built stone: no scree or ledges
-        if (drop < SCREE_MIN || W.isPaddy(tx + dx, tz + dz) || riverWall(W, tx + dx, tz + dz, d ^ 1)) return;
+        if (drop < (rockFace ? 1 : SCREE_MIN) || W.isPaddy(tx + dx, tz + dz) || riverWall(W, tx + dx, tz + dz, d ^ 1)) return;
         // Rock ledges standing out of a tall face, part way up: real relief (and a little overhang) on the cliff,
         // their tops mossy. From inside the higher tile, walk out until the ground drops below the ledge's height.
         const ledges = hash3(tx, tz, d, 380) < 0.18 ? 2 : hash3(tx, tz, d, 381) < 0.55 ? 1 : 0;
@@ -709,7 +722,7 @@ export class Terrain {
             along, across, top: y + height * 0.35, bottom: y - height * 0.65, lip: base + drop * LH, seed: r(387), tier: 1, wet: 0.55,
           }));
         }
-        const count = Math.min(4, drop - 1 + Math.floor(hash3(tx, tz, d, 301) * 2));
+        const count = Math.min(rockFace ? 5 : 4, drop - (rockFace ? 0 : 1) + Math.floor(hash3(tx, tz, d, 301) * 2));
         for (let k = 0; k < count; k++) {
           const r = (salt: number) => hash3(tx, tz, d * 8 + k, salt);
           // From a point on the shared edge, walk away from the cliff to where its face meets this tile's ground.
@@ -799,7 +812,7 @@ export class Terrain {
   }
 
   private buildTop() {
-    const W = this.world, pos: number[] = [], lip: number[] = [], uv: number[] = [];
+    const W = this.world, pos: number[] = [], lip: number[] = [], uv: number[] = [], rock: number[] = [];
     this.factor = []; this.edgeRock = []; this.tileOf = []; this.sampleOf = [];
     const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
     // Every tile keeps its slice of the index, so adding or removing land only rewrites that slice
@@ -816,6 +829,7 @@ export class Terrain {
         if (this.showGrid) uv.push((tx + i / SUB) / N, 1 - (tz + j / SUB) / N);
         this.edgeRock.push(this.edgeRockAt(tx, tz, sx, sz));
         lip.push(W.lipAt(x, z) + W.hillAt(x, z));
+        rock.push(W.rockS[si]);
       }
       writeTileIndex(index, slot++, W.hasLand(tx, tz));
     }
@@ -824,6 +838,7 @@ export class Terrain {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     g.setAttribute('aLip', new THREE.Float32BufferAttribute(lip, 1));
+    g.setAttribute('aRock', new THREE.Float32BufferAttribute(rock, 1));
     if (this.showGrid) g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setIndex(new THREE.BufferAttribute(index, 1));
     this.eco = new Float32Array(this.ecology ? pos.length / 3 * 4 : 0);

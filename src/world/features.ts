@@ -15,7 +15,7 @@ import type { BridgePlan } from './edit';
 import { tileRegions, type TileRect } from './regions';
 import { buildPathNet, SEG, type PathNet, type Threshold } from './pathNet';
 import type { Conditions, Ecology } from './ecology';
-import { DIRS, HALF, K2, LH, N, Surface, World } from './world';
+import { DIRS, GN, HALF, K2, LH, N, Surface, World } from './world';
 import { gateGroup, spillMesh } from './paddySpill';
 import { buildCanalNet, canalGroup, paintCanals, type CanalFeed, type CanalNet } from './canal';
 import { rackGroup } from './paddyRacks';
@@ -109,6 +109,68 @@ function paintGravel(W: World, tx: number, tz: number, put: (px: number, pz: num
     const k = ((v % SP) + SP) % SP, grain = hash3(px, pz, 0, 64);
     let c = k < S ? [168, 165, 154] : k < 2 * S ? [231, 228, 218] : [211, 207, 195];
     if (grain < 0.07) c = c.map((q) => q - 14); else if (grain > 0.97) c = c.map((q) => q + 8);
+    put(px, pz, c);
+  }
+}
+
+/** Does any of this tile's ground show rock (the rock study)? Its rock (or the stones off its edge) is painted. */
+function rockTile(W: World, tx: number, tz: number) {
+  if (!W.hasLand(tx, tz)) return false;
+  for (let gz = tz * K2; gz <= (tz + 1) * K2; gz++) for (let gx = tx * K2; gx <= (tx + 1) * K2; gx++) if (W.rockS[gz * GN + gx] > 0.12) return true;
+  return false;
+}
+
+/** Weathered grey stone: a warmer and a cooler plate, a pale and a dark one. */
+const ROCK_TONES = [[158, 154, 143], [146, 145, 137], [170, 165, 152], [136, 135, 128]];
+/**
+ * Bare rock, one tile of it (the rock study): the top of a rock plateau or an outcrop, as one weathered slab (not
+ * laid stones): broad patches of warmer and cooler grey, paler where it weathers; a few long cracks wandering across
+ * it and broken off, finer short ones between, each crack's one lip lit and the other in shade; moss in the cracks
+ * where it's damp and shaded; lichen in pale spots and the odd rust one; pits. Where the rock meets other ground its edge breaks up, and loose stones lie off it in the
+ * grass. Steep ground is left to the cliff (the ground's own rock face).
+ */
+function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: number, c: number[]) => void, cond?: (x: number, z: number) => Conditions) {
+  const damp = cond ? (() => { const c = cond(tx - HALF + 0.5, tz - HALF + 0.5); return Math.min(1, c.moisture + 0.7 * c.shade); })() : 0;
+  const steep = new Map<number, boolean>();
+  for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
+    const px = tx * P + i, pz = tz * P + j, x = (px + 0.5) / P - HALF, z = (pz + 0.5) / P - HALF;
+    const edge = W.rockAt(x, z) + (vnoise(px / (2 * S), pz / (2 * S), 131) - 0.5) * 0.34;
+    if (edge < 0.18) continue;
+    const ck = ((pz >> 2) * PX + (px >> 2));
+    let st = steep.get(ck);
+    if (st === undefined) { st = W.slopeAt(x, z) > 0.85; steep.set(ck, st); }
+    if (st) continue;
+    if (edge < 0.5) {
+      // loose stones off the edge, in the grass: a few small rounded ones, lit above and shaded below
+      const sx = Math.floor(px / (3 * S)), sz = Math.floor(pz / (3 * S)), h = hash3(sx, sz, 0, 133);
+      if (h > (edge - 0.18) * 1.3) continue;
+      const ox = (sx + 0.3 + 0.4 * hash3(sx, sz, 1, 133)) * 3 * S, oz = (sz + 0.3 + 0.4 * hash3(sx, sz, 2, 133)) * 3 * S, r = (0.55 + 0.5 * hash3(sx, sz, 3, 133)) * S;
+      const dx = px + 0.5 - ox, dz = pz + 0.5 - oz, d = Math.hypot(dx, dz);
+      if (d > r) continue;
+      const t = ROCK_TONES[Math.floor(hash3(sx, sz, 4, 133) * 4)], k = dz > r * 0.35 ? 0.76 : dz < -r * 0.3 ? 1.08 : 0.95;
+      put(px, pz, t.map((v) => v * k));
+      continue;
+    }
+    // the slab: broad patches of one grey or another, paler where it weathers and greyer in the hollows
+    const w = vnoise(px / (16 * S), pz / (16 * S), 139), weather = w > 0.62 ? 1.06 : w < 0.36 ? 0.93 : 1;
+    const tone = Math.min(3, Math.floor(vnoise(px / (11 * S), pz / (11 * S), 153) * 4.4));
+    let c = ROCK_TONES[tone].map((v) => v * weather);
+    // joints: a few long cracks wandering across it (where a smooth noise crosses its middle), broken off here and
+    // there, and shorter fine ones between; each crack's one lip lit and the other in shade
+    const bend = 6 * S * (vnoise(px / (20 * S), pz / (20 * S), 155) - 0.5), qx = px + bend, qz = pz - bend;
+    const n1 = vnoise(qx / (10 * S), qz / (10 * S), 151) - 0.5, on1 = vnoise(px / (12 * S), pz / (12 * S), 157) > 0.42;
+    const n2 = vnoise(qx / (4 * S), qz / (4 * S), 159) - 0.5, on2 = vnoise(px / (6 * S), pz / (6 * S), 161) > 0.68;
+    const crack = (on1 && Math.abs(n1) < 0.024) || (on2 && Math.abs(n2) < 0.03);
+    if (crack) {
+      // a darker line of the rock itself, or grown with moss where it's damp and shaded
+      const g = vnoise(px / (4 * S), pz / (4 * S), 143) + damp * 0.45;
+      c = g > 0.88 ? [94, 114, 70] : g > 0.74 ? [96, 108, 80] : c.map((v) => v * 0.66);
+    } else if (on1 && Math.abs(n1) < 0.06) c = c.map((v) => v * (n1 > 0 ? 1.06 : 0.88));
+    else {
+      const lichen = vnoise(px / (3 * S), pz / (3 * S), 145), h = hash3(px, pz, 0, 147);
+      if (lichen > 0.8 && h > 0.45) c = h > 0.96 ? [176, 136, 92] : [186, 183, 152];
+      else if (h < 0.018) c = c.map((v) => v * 0.8); // pits
+    }
     put(px, pz, c);
   }
 }
@@ -325,6 +387,7 @@ function paintPaths(W: World, layer: PathLayer, net: PathNet, r: TileRect = [0, 
   const SHY = 0.2 * P, SHY_REACH = 0.8 * P;
   for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
     if (only && !only.has(tz * N + tx)) continue;
+    if (!W.isWater(tx, tz) && rockTile(W, tx, tz)) paintRock(W, tx, tz, put, cond);
     if (W.isGravel(tx, tz)) { paintGravel(W, tx, tz, put, islands, axes[tz * N + tx] === 1); continue; }
     if (W.isPaddy(tx, tz)) { paintPaddy(W, tx, tz, put, plan, phase); continue; }
     if (!W.hasLand(tx, tz) || W.isWater(tx, tz)) continue;
@@ -1007,7 +1070,7 @@ export class Features {
     const W = this.world, pos: number[] = [], uv: number[] = [], idx: number[] = [];
     for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) {
       const grass = W.hasLand(tx, tz) && W.surface(tx, tz) === Surface.Grass && !W.isWater(tx, tz);
-      if (!W.isPath(tx, tz) && !W.isGravel(tx, tz) && !W.isPaddy(tx, tz) && !W.isCanal(tx, tz) && !(grass && (bankMouths(W, tx, tz).length ||
+      if (!W.isPath(tx, tz) && !W.isGravel(tx, tz) && !W.isPaddy(tx, tz) && !W.isCanal(tx, tz) && !(!W.isWater(tx, tz) && rockTile(W, tx, tz)) && !(grass && (bankMouths(W, tx, tz).length ||
         (!W.pinned[tz * N + tx] && (this.net.bins[tz * N + tx].length || this.canals.bins[tz * N + tx].length) && this.painted(tx, tz))))) continue;
       // Follow the rendered cliff shoulder and bridge landing. A coarser, unwarped overlay can
       // cut across planks or stick out from the bank even when the ground itself fits the bridge.
@@ -1040,12 +1103,15 @@ export class Features {
    * flight is maruta-kaidan: earth treads (showing the path itself, its wear, damp and moss) held by round logs
    * pinned with a stake at each end. A stone path's flight is cut blocks in the open, or rough natural stones where
    * it's shaded (under trees), mossy with the shade. Stones are set into the bank along both sides, and a larger
-   * one marks the head and the foot.
+   * one marks the head and the foot. On bare rock (the rock study) any flight is cut into the rock itself: steps of
+   * the same grey stone, a little worn, with no logs, moss or stones set beside (the rock is its own bank).
    */
   private buildStairs(b: Batch) {
     const W = this.world, T = TUNE.paths, rise = LH / 4;
     // (all ride settling land with the ground they're laid on)
     const blocks = [texMat('stone', '#a8a89d', true), texMat('stone', '#9c9c91', true)], riserStone = texMat('stone', '#878a80', true);
+    // (plain colours, the rock's own greys: the coursed-stone texture is far darker, and took them to a dark olive)
+    const cut = [colMat('#a9a497', true), colMat('#a19d90', true)], cutRiser = colMat('#94918a', true);
     const rock = texMat('stone', '#9a998c', true), mossy = texMat('stone', '#87936f', true), log = texMat('bark', '#7a5c43', true), grain = colMat('#b48d5e', true), stake = texMat('bark', '#5e4634', true);
     const tread = this.treadMat ??= toonMat({ map: this.paths.tex, pathCodes: PX, pathFallback: T.dirtMid, snowMix: 0.5, ground: true, settle: true });
     const eco = this.ecology, cond: Conditions = { moisture: 0, shade: 0, exposure: 0, wear: 0 };
@@ -1066,8 +1132,18 @@ export class Features {
       const [mx, mz] = at((s.b - s.a) / 2, 0), shade = eco ? eco.sample(mx, mz, cond).shade : 0;
       const stoneMat = (k: number) => seed(k, 640) < shade * 0.8 ? mossy : rock;
       const n = s.treads.length;
+      // cut into bare rock: the head of the flight (its upper tiles) is rock
+      const [hx, hz] = at(-s.a * 0.5, 0), onRock = W.rockAt(hx, hz) > 0.5;
       s.treads.forEach((t, i) => {
         const front = t.f + t.len, low = t.y - rise - 0.05;
+        if (onRock) {
+          // steps cut square into the rock, as wide as the path, each a touch off the last (hand-cut), the nosing worn
+          const ww = w + (seed(i, 603) - 0.5) * 0.05, off = (seed(i, 604) - 0.5) * 0.03;
+          // (standing clear of the path painted over the stairs' ramp, which goes mossy in the shade of the face)
+          box(cut[seed(i, 605) < 0.5 ? 0 : 1], t.f - 0.01, front + 0.012, off - ww / 2, off + ww / 2, low, t.y + 0.04);
+          box(cutRiser, front + 0.008, front + 0.014, off - ww / 2 + 0.01, off + ww / 2 - 0.01, t.y - rise - 0.02, t.y + 0.03);
+          return;
+        }
         if (!stone) {
           // earth held by a log across the front, a stake driven in before each end
           const r = rise * 0.46;
@@ -1106,7 +1182,7 @@ export class Features {
         }
       });
       // a larger stone at each side of the head and the foot
-      for (const [f, y, salt] of [[-s.a + 0.12, s.hi * LH + 0.07, 0], [s.b - 0.1, s.lo * LH + 0.12, 1]] as const) for (const e of [-1, 1]) {
+      if (!onRock) for (const [f, y, salt] of [[-s.a + 0.12, s.hi * LH + 0.07, 0], [s.b - 0.1, s.lo * LH + 0.12, 1]] as const) for (const e of [-1, 1]) {
         const k = 900 + salt * 2 + (e > 0 ? 1 : 0), rad = 0.12 + 0.05 * seed(k, 649);
         this.rough(b, stoneMat(k), at(f, e * (w / 2 + rad * 0.6)), rad, rad * 0.85, seed(k, 650) * 3, y + 0.04 * seed(k, 651), y - 0.25, k + s.row * 53);
       }

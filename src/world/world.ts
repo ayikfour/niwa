@@ -125,6 +125,17 @@ export class World {
   readonly wfz = new Float32Array(GN * GN);
   /** How deep the bed is carved at each sample. */
   readonly carve = new Float32Array(GN * GN);
+  /**
+   * Rock ground (study, `?rock`): 1 on a tile of bare rock. Not saved, not in undo yet: only the rock study sets it.
+   * A rock tile's step up is a sheer stone face (a mesa), its top bare stone.
+   */
+  readonly rock = new Uint8Array(N * N);
+  /**
+   * How much each ground sample is rock (0..1, derived by updatePlateau, never saved): on level ground the tiles'
+   * share with a ragged edge; on a face, the higher tile's (a rock plateau's face is rock to its foot). The rock
+   * follows the same wandering outline as the plateau, so the stone meets the lip.
+   */
+  readonly rockS = new Float32Array(GN * GN);
   /** Sample block [x0, z0, x1, z1] (inclusive) the last settle wrote water into (everything outside is dry); null before the first. */
   waterBox: [number, number, number, number] | null = null;
   /** The water systems as the last settle left them, by fingerprint (see hydro.settle); null = work them all out. */
@@ -235,6 +246,10 @@ export class World {
   isWater(x: number, z: number) { return this.hasLand(x, z) && this.wet[this.idx(x, z)] > 0; }
   /** Water the player painted on the tile (what erase and the water brush work on). */
   /** Raked gravel (karesansui) on the tile. */
+  /** Bare rock on the tile (the rock study). */
+  isRock(x: number, z: number) { return this.hasLand(x, z) && this.rock[this.idx(x, z)] === 1; }
+  /** How much a world point is rock (0..1): see rockS. */
+  rockAt(wx: number, wz: number) { return this.field(this.rockS, wx, wz); }
   isGravel(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Gravel; }
   /** A rice paddy on the tile. */
   isPaddy(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Paddy; }
@@ -410,6 +425,18 @@ export class World {
       if (!found) levels[this.idx(tx, tz)] = 0;
     }
     const lv = (px: number, pz: number) => levels[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
+    const rk = (px: number, pz: number) => this.rock[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
+    /**
+     * The rock over the disc of points just read (`pts`, with their levels): its share among the points on the low
+     * level and on the high one. A rock tile's edge with other ground wanders and breaks up (`ragged`).
+     */
+    const anyRock = this.rock.some((r) => r === 1);
+    const ragged = (v: number, x: number, z: number) => {
+      if (v <= 0 || v >= 1) return v;
+      const n = 0.6 * vnoise(x * 2.1, z * 2.1, 91) + 0.4 * vnoise(x * 5.3, z * 5.3, 92) - 0.5;
+      const t = Math.min(1, Math.max(0, (v + n * 0.7 - 0.35) / 0.3));
+      return t * t * (3 - 2 * t);
+    };
     const [WX, WZ] = World.warps(), T = TUNE.terrain, R = T.edgeSoftness;
     const RING = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * R, Math.sin(k * Math.PI / 4) * R]);
     const gx0 = Math.max(0, (tx0 - 1) * K2), gx1 = Math.min(GN - 1, (tx1 + 2) * K2), gz0 = Math.max(0, (tz0 - 1) * K2), gz1 = Math.min(GN - 1, (tz1 + 2) * K2);
@@ -420,9 +447,19 @@ export class World {
         // warped level, averaged over a small disc
         let sum = lv(wx, wz), lo = sum, hi = sum;
         for (const [ox, oz] of RING) { const l = lv(wx + ox, wz + oz); sum += l; lo = Math.min(lo, l); hi = Math.max(hi, l); }
-        if (hi === lo) { this.plat[i] = lo * LH; this.lip[i] = lo * LH; continue; }
-        // Spread multi-level rises over a broader shoulder, instead of stretching one narrow face vertically.
-        if (hi - lo > 1 && !this.underWater(gx, gz)) {
+        // rock in the disc: its share on level ground, and whether the high side of a face is rock
+        let rockLo = 0, rockHi = 0, nLo = 0, nHi = 0;
+        if (anyRock) for (const [ox, oz] of [[0, 0], ...RING]) {
+          const l = lv(wx + ox, wz + oz), r = rk(wx + ox, wz + oz);
+          if (l === lo) { rockLo += r; nLo++; }
+          if (l === hi) { rockHi += r; nHi++; }
+        }
+        rockLo = nLo ? rockLo / nLo : 0; rockHi = nHi ? rockHi / nHi : 0;
+        if (hi === lo) { this.plat[i] = lo * LH; this.lip[i] = lo * LH; this.rockS[i] = ragged(rockLo, x, z); continue; }
+        const sheer = rockHi > 0.5 && !this.underWater(gx, gz);
+        // Spread multi-level rises over a broader shoulder, instead of stretching one narrow face vertically
+        // (not a rock face: it stands sheer however tall).
+        if (hi - lo > 1 && !this.underWater(gx, gz) && !sheer) {
           const wide = R * Math.min(1.8, 1 + 0.22 * (hi - lo - 1));
           sum = lv(wx, wz); lo = sum; hi = sum;
           for (let k = 0; k < 8; k++) {
@@ -432,8 +469,12 @@ export class World {
         }
         // a steep S-curve: rounded lip and soft foot on land; under painted water nearly a sheer drop, so a
         // river holds its level to the brink and falls (the brink still follows the same wandering outline)
-        const t = (sum / 9 - lo) / (hi - lo), half = this.underWater(gx, gz) ? Math.min(0.07, T.faceSlope) : Math.min(0.42, T.faceSlope + 0.06 * (hi - lo - 1));
+        // (a rock face: nearly sheer, like water's brink, with only a little lip and foot)
+        const t = (sum / 9 - lo) / (hi - lo), half = this.underWater(gx, gz) ? Math.min(0.07, T.faceSlope) : sheer ? Math.min(0.11, T.faceSlope)
+          : Math.min(0.42, T.faceSlope + 0.06 * (hi - lo - 1));
         const u = Math.min(1, Math.max(0, (t - 0.5 + half) / (2 * half))), c = u * u * (3 - 2 * u);
+        // a rock face is rock to its foot (and a little apron of stone past it); rock below a meadow step starts at the foot
+        this.rockS[i] = ragged(rockHi > rockLo ? rockHi : rockLo + (rockHi - rockLo) * Math.min(1, c / 0.2), x, z);
         const bump = T.faceRoughness * (vnoise(x * 5, z * 5, 73) * 2 - 1) * 4 * c * (1 - c) * Math.min(1.5, hi - lo);
         this.plat[i] = (lo + (hi - lo) * c) * LH + bump;
         this.lip[i] = hi * LH;
