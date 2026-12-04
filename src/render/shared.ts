@@ -230,7 +230,11 @@ const TOON_BODY = `
     if (n < lim || (n < lim + 0.07 && bayer4(gl_FragCoord.xy) < 0.5)) {
       // soft drifts: broad bands of brighter snow
       float drift = vnoise(vWPos.xz * 0.42 + 7.0) * 0.7 + vnoise(vWPos.xz * 1.3) * 0.3;
-      c = mix(c, uSnowColor * (drift > 0.6 ? 1.07 : 1.0), uSnowMix);
+      float mixIn = uSnowMix;
+#ifdef PATH_CODES
+      if (pathCode >= 64.0) mixIn = 1.0; // bare rock (PATH_BARE): snow lies on it whole, as on the ground
+#endif
+      c = mix(c, uSnowColor * (drift > 0.6 ? 1.07 : 1.0), mixIn);
       snowed = true;
       L -= dz * 0.75; // little band dither on snow: between two near-whites it reads as a checker over the whole field
     }
@@ -860,8 +864,10 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
         if ((topEdge || joint) && mossy > 0.78) c = vec3(0.12, 0.18, 0.07) * (0.9 + 0.3 * tone);
         else if (mossy > 0.93 && hash2(floor(vec2(u, y) * uPPU)) > 0.4) c = vec3(0.1, 0.15, 0.06);
       }
-      // bare rock a touch cooler than earth, so a sunlit face stays grey stone rather than warming to sand
-      c *= mix(vec3(1.0), vec3(0.93, 0.97, 1.06), bare);
+      // bare rock greyer and a touch cooler than earth, so a sunlit face stays grey stone rather than warming to
+      // sand under a low warm sun (the palette takes a faintly warm grey to beige and ochre)
+      c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))), 0.55 * bare);
+      c *= mix(vec3(1.0), vec3(0.92, 0.97, 1.08), bare);
       // wet gullies where rain runs down the face, darker toward its foot
       float gully = vnoise(vec2(u * 2.6, band * 2.3 + 4.0));
       if (gully > 0.78) c *= 1.0 - 0.28 * smoothstep(0.78, 0.9, gully) * (0.4 + 0.6 * below / ${LH});

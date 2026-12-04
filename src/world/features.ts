@@ -129,7 +129,7 @@ const ROCK_TONES = [[158, 154, 143], [146, 145, 137], [170, 165, 152], [136, 135
  * where it's damp and shaded; lichen in pale spots and the odd rust one; pits. Where the rock meets other ground its edge breaks up, and loose stones lie off it in the
  * grass. Steep ground is left to the cliff (the ground's own rock face).
  */
-function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: number, c: number[]) => void, cond?: (x: number, z: number) => Conditions) {
+function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: number, c: number[], code?: number) => void, cond?: (x: number, z: number) => Conditions) {
   const damp = cond ? (() => { const c = cond(tx - HALF + 0.5, tz - HALF + 0.5); return Math.min(1, c.moisture + 0.7 * c.shade); })() : 0;
   const steep = new Map<number, boolean>();
   for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
@@ -148,7 +148,7 @@ function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: numbe
       const dx = px + 0.5 - ox, dz = pz + 0.5 - oz, d = Math.hypot(dx, dz);
       if (d > r) continue;
       const t = ROCK_TONES[Math.floor(hash3(sx, sz, 4, 133) * 4)], k = dz > r * 0.35 ? 0.76 : dz < -r * 0.3 ? 1.08 : 0.95;
-      put(px, pz, t.map((v) => v * k));
+      put(px, pz, t.map((v) => v * k), PATH_BARE);
       continue;
     }
     // the slab: broad patches of one grey or another, paler where it weathers and greyer in the hollows
@@ -171,7 +171,7 @@ function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: numbe
       if (lichen > 0.8 && h > 0.45) c = h > 0.96 ? [176, 136, 92] : [186, 183, 152];
       else if (h < 0.018) c = c.map((v) => v * 0.8); // pits
     }
-    put(px, pz, c);
+    put(px, pz, c, PATH_BARE);
   }
 }
 
@@ -353,6 +353,8 @@ function stoneAt(s: number, a: number, w: number, seed: number, px: number, pz: 
  * stands, the trodden middle (snow lies thinner there), and the turf edge (grass may stand on it).
  */
 export const PATH_DIRT = 1, PATH_RUT = 2, PATH_TROD = 4, PATH_TURF = 8;
+/** Bare rock in the path image (above the canals' codes): snow lies on it whole, as on the meadow, not trodden thin. */
+export const PATH_BARE = 64;
 /** Something a path steps around (in island pixels): it bends away and narrows a little. */
 export interface PathObstacle { x: number; z: number; r: number }
 /** What stands beside the paths, from the game: what they step around, and tree roots running across them. */
