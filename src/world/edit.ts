@@ -2,7 +2,7 @@ import { ITEM_IDS, ITEMS, type ItemId } from '../objects/catalog';
 import type { Objects, Rec } from './objects';
 import { BridgeKind, bridgeKind, DECK, bankHeight, bridgeProfiles, bridgeUnderpass, deckCode, directionTo, linkBit, offsetTile, straightDeck, type BridgeTile, type DeckProfile } from './bridges';
 import { bridgeSupportProblem, nearPath, needsBridgeSupportValidation } from './bridgeSupportRules';
-import { CANAL, CANAL_STONE, DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, Surface, World } from './world';
+import { CANAL, CANAL_STONE, DIRS, HALF, HN, K, MAX_LEVEL, MIN_LEVEL, N, plantWith, Surface, World } from './world';
 
 /** Plants that may share a tile with a fence (small enough to grow between the rails). */
 export const UNDER_FENCE: ItemId[] = ['flowers', 'tallGrass'];
@@ -219,9 +219,11 @@ export class Editor {
   }
 
   /** A path, gravel, a field or water is laid on tile `i`: remember the bare ground it covers (to come back when it goes). */
+  /** About to lay a path, gravel, a field or water on a tile: its ground is remembered, what was planted there goes. */
   private layOn(i: number) {
     const s = this.world.surf[i];
     if (s === Surface.Grass || s === Surface.Rock) this.world.ground[i] = s;
+    this.world.plant[i] = 0;
   }
 
   /**
@@ -390,6 +392,21 @@ export class Editor {
     return changed ? out : null;
   }
 
+  // ---------- planting ----------
+  /**
+   * Plant a quarter of a meadow tile (`q`, see plantIn; `kind`: PLANT_GRASS tall grass, PLANT_FLOWER flowers; one
+   * replaces the other). Only bare meadow takes it: not a path, gravel, a field, water or rock, nor under a building
+   * or a bridge. Trees and the like standing there stay. Returns [] (nothing is swept), or null if nothing changed.
+   */
+  plant(x: number, z: number, q: number, kind: number): Rec[] | null {
+    const W = this.world;
+    if (!W.inBounds(x, z) || !W.hasLand(x, z) || W.surface(x, z) !== Surface.Grass || W.isCanal(x, z) || W.bridge[W.idx(x, z)] || this.building(x, z)) return null;
+    const i = W.idx(x, z), v = plantWith(W.plant[i], q, kind);
+    if (W.plant[i] === v) return null;
+    W.plant[i] = v;
+    return [];
+  }
+
   // ---------- raked gravel ----------
   /** Lay raked gravel (karesansui) on a dry tile; grass plants on it go, rocks and ornaments stay. */
   gravel(x: number, z: number): Rec[] | null {
@@ -412,7 +429,7 @@ export class Editor {
     if (!W.hasLand(x, z) || this.building(x, z)) return null;
     const i = W.idx(x, z), from = W.surf[i];
     if (from === Surface.Water) { this.pathProblem = null; if (!this.eraseSurface(x, z, to)) return null; }
-    else if (from === Surface.Grass || from === Surface.Rock) { if (from === to) return null; W.surf[i] = to; }
+    else if (from === Surface.Grass || from === Surface.Rock) { if (from === to) return null; W.surf[i] = to; if (to === Surface.Rock) W.plant[i] = 0; }
     else if (W.ground[i] === to) return null; // (laid on it already)
     W.ground[i] = to;
     if (to === Surface.Grass) return [];
@@ -444,7 +461,7 @@ export class Editor {
     if (!W.hasLand(x, z) || W.isWater(x, z) || W.isPainted(x, z) || W.isPaddy(x, z) || W.isGravel(x, z) || W.bridge[W.idx(x, z)] || this.building(x, z)) return null;
     const i = W.idx(x, z), was = W.canal[i];
     stone ||= W.isRock(x, z); // (cut into rock: stone-lined, whichever canal was drawn)
-    W.canal[i] = (was & ~CANAL_STONE) | CANAL | (stone ? CANAL_STONE : 0);
+    W.canal[i] = (was & ~CANAL_STONE) | CANAL | (stone ? CANAL_STONE : 0); W.plant[i] = 0;
     const e = from && W.isCanal(from[0], from[1]) ? W.canalEdge(x, z, from[0], from[1]) : null;
     let joined = false;
     if (e && !(W.canal[e[0]] & e[1])) { W.canal[e[0]] |= e[1]; joined = true; }
@@ -539,7 +556,7 @@ export class Editor {
     this.clearSpansLandingAt(x, z);
     // (its ground is kept: restored, a tile of rock comes back rock)
     const base = W.surf[i] === Surface.Rock ? Surface.Rock : W.surf[i] === Surface.Grass ? Surface.Grass : W.baseOf(x, z);
-    W.land[i] = 0; W.surf[i] = base; W.ground[i] = base; W.fence[i] = 0; W.hint[i] = -1;
+    W.land[i] = 0; W.surf[i] = base; W.ground[i] = base; W.fence[i] = 0; W.hint[i] = -1; W.plant[i] = 0;
     this.clearCanal(x, z);
     return removed;
   }
@@ -605,6 +622,8 @@ export class Editor {
     // a canal goes before the path it crosses
     if (W.isCanal(x, z)) { if (!onlyPeek) this.clearCanal(x, z); return 'canal'; }
     if (W.isPath(x, z)) return onlyPeek || this.erasePath(x, z) ? 'path' : null;
+    // what was planted on the meadow (the meadow itself stays)
+    if (W.plant[i]) { if (!onlyPeek) W.plant[i] = 0; return 'plants'; }
     const surface = W.isGravel(x, z) ? 'gravel' : W.isPaddy(x, z) ? 'paddy' : null;
     if (surface) return onlyPeek || this.eraseSurface(x, z) ? surface : null;
     return null;

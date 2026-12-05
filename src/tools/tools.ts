@@ -15,11 +15,24 @@ import { blockAt } from './houseShape';
 import { dedicationOf } from '../objects/house/shrine';
 import { feel } from '../ui/feel';
 import type { Season } from '../world/seasons';
-import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, World, type Snap } from '../world/world';
+import { DIRS, dirIndex, HALF, LH, MAX_LEVEL, MIN_LEVEL, N, PLANT_FLOWER, PLANT_GRASS, plantIn, Surface, World, type Snap } from '../world/world';
+
+/** Tall grass and flowers: the brush's radius (world units) at each size; it plants the half-tile quarters under it. */
+export const PLANT_BRUSH = [0.4, 0.8, 1.3, 2];
+/** The quarters (on the half-tile grid, 0 to 2N each way) whose middles lie within r of (x, z); at least the one under it. */
+function quartersIn(x: number, z: number, r: number): [number, number][] {
+  const u = (x + HALF) * 2, v = (z + HALF) * 2, R = r * 2, out: [number, number][] = [];
+  for (let j = Math.floor(v - R - 0.5); j <= Math.ceil(v + R); j++) for (let i = Math.floor(u - R - 0.5); i <= Math.ceil(u + R); i++) {
+    if (i < 0 || j < 0 || i >= 2 * N || j >= 2 * N) continue;
+    if (Math.hypot(i + 0.5 - u, j + 0.5 - v) <= R) out.push([i, j]);
+  }
+  if (!out.length && u >= 0 && v >= 0 && u < 2 * N && v < 2 * N) out.push([Math.floor(u), Math.floor(v)]);
+  return out;
+}
 import type { History } from './history';
 import { MERGED_LAYER } from '../world/batch';
 
-export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'meadow' | 'bareRock' | 'paddy' | 'aze' | 'canal' | 'stoneCanal' | 'bridge' | 'stoneBridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand';
+export type WorldTool = 'dirtPath' | 'stonePath' | 'gravel' | 'meadow' | 'bareRock' | 'paddy' | 'aze' | 'canal' | 'stoneCanal' | 'bridge' | 'stoneBridge' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand' | 'susuki' | 'wildflowers';
 /** null = the default hand: click to select, drag an object to move it, drag the ground to pan. */
 export type ToolId = ItemId | WorldTool | 'delete' | null;
 /** A Build tab of land tools (Nature also holds the trees, after them). */
@@ -40,6 +53,8 @@ export const WORLD_TOOLS: { id: WorldTool; label: string; category: WorldCategor
   { id: 'flatten', label: 'Flatten', category: 'Terrain', hint: 'Click or drag: return ground to the default level · [ ]: brush size' },
   { id: 'removeLand', label: 'Remove land', category: 'Terrain', hint: 'Click or drag: cut away the island · [ ]: brush size' },
   { id: 'restoreLand', label: 'Restore land', category: 'Terrain', hint: 'Click or drag: restore removed land within the 48×48 canvas · [ ]: brush size' },
+  { id: 'susuki', label: 'Tall grass', category: 'Nature', hint: 'Click or drag: grow a stand of tall grass (susuki) on the meadow · plumes in autumn, straw in winter · a path through it cuts it · Shift: pull it up · [ ]: brush size' },
+  { id: 'wildflowers', label: 'Flowers', category: 'Nature', hint: 'Click or drag: sow clumps of tall flowers on the meadow · irises, spider lilies in autumn · Shift: pull them up · [ ]: brush size' },
   { id: 'paddy', label: 'Rice terrace', category: 'Nature', hint: 'Click or drag: lay rice paddies · on stepped ground each step gets a stone wall · [ ]: brush size' },
   { id: 'aze', label: 'Rice bund', category: 'Nature', hint: 'Drag along the grid lines in a rice field: raise a bund (aze) to divide it · start on a bund to take it away · hold Shift: lock to one axis' },
   { id: 'canal', label: 'Irrigation canal', category: 'Nature', hint: 'Drag from a river or pond: dig a canal · where it ends at a rice field it gets a gate · a path across it gets a plank bridge · hold Shift: lock to one axis' },
@@ -118,6 +133,8 @@ export class Tools {
   private wstroke: { before: Snap; removed: Rec[]; grid: GridStroke; prev?: [number, number]; target?: number;
     bridgeStart?: BridgeTile; bridgeEnd?: BridgeTile; pathBridge?: BridgeTile[]; pathGround?: number;
     emptyLevel?: number; erasedTiles?: Set<number>;
+    /** (planting) where the last dab went down. */
+    dab?: [number, number];
     /** Rice bund strokes: raising bunds, or (begun on one) taking them away. */
     azeOn?: boolean } | null = null;
   private shift = false;
@@ -273,7 +290,7 @@ export class Tools {
   // ---------- per frame ----------
   update() {
     const sel = this.selected, held = this.grab?.moving || this.bridgeGrab;
-    this.gizmo.update(!this.tool && sel && ITEMS[sel.item].adapts && !ITEMS[sel.item].grid && !held && this.objects.has(sel.id) ? sel : null);
+    this.gizmo.update(!this.tool && sel && (ITEMS[sel.item].adapts || ITEMS[sel.item].shaped) && !ITEMS[sel.item].grid && !held && this.objects.has(sel.id) ? sel : null);
     const house = !this.tool && sel && ITEMS[sel.item].sized && !held && this.objects.has(sel.id) ? sel : null, resized = this.houseGizmo.candidate;
     if (resized) {
       // a size handle held: the house as it would be, in place of the one standing
@@ -400,6 +417,13 @@ export class Tools {
       this.drawEdges(has || this.editor.canBund(a, b) ? [[a, b, has && !this.wstroke?.azeOn ? INVALID : VALID]] : []);
       return;
     }
+    if (t === 'susuki' || t === 'wildflowers') {
+      // a round brush at the cursor: red where nothing would take (not bare meadow, or under a building)
+      const ok = W.inBounds(tx, tz) && !this.objects.blocksLand(tx, tz) && W.hasLand(tx, tz) && W.surface(tx, tz) === Surface.Grass && !W.isCanal(tx, tz);
+      this.tiles.forEach((m) => (m.visible = false));
+      this.drawRing(hit, PLANT_BRUSH[this.brush], ok && !this.shift ? VALID : INVALID);
+      return;
+    }
     if (t === 'water' || t === 'gravel' || t === 'meadow' || t === 'bareRock' || t === 'paddy' || t === 'raise' || t === 'lower' || t === 'flatten' || t === 'removeLand' || t === 'restoreLand') {
       // the brush footprint: blue where water goes, red on buildings
       const tiles = t === 'water' ? this.editor.brushTiles(tx, tz, this.brush)
@@ -468,6 +492,24 @@ export class Tools {
           if (E.bund(a, b, w.azeOn)) changed = true;
         }
       }
+    } else if (t === 'susuki' || t === 'wildflowers') {
+      // dabs along the trail, a little closer than the brush is wide (so a drag leaves no gaps)
+      const kind = t === 'susuki' ? PLANT_GRASS : PLANT_FLOWER, r = PLANT_BRUSH[this.brush], step = Math.max(0.2, r * 0.6);
+      const dabs: [number, number][] = [];
+      if (!w.dab) dabs.push([hit.x, hit.z]);
+      else {
+        const [x0, z0] = w.dab, d = Math.hypot(hit.x - x0, hit.z - z0);
+        for (let k = 1; k * step <= d; k++) dabs.push([x0 + (hit.x - x0) * k * step / d, z0 + (hit.z - z0) * k * step / d]);
+      }
+      if (dabs.length) w.dab = dabs[dabs.length - 1];
+      // (Shift: pull this kind back up where the brush passes, half a tile at a time)
+      const thin = this.shift, W = this.world;
+      for (const [px, pz] of dabs) for (const [qx, qz] of quartersIn(px, pz, r)) {
+        const bx = qx >> 1, bz = qz >> 1, q = (qx & 1) + 2 * (qz & 1);
+        mark(bx, bz);
+        if (thin && plantIn(W.plant[W.idx(bx, bz)], q) !== kind) continue;
+        sweep(E.plant(bx, bz, q, thin ? 0 : kind));
+      }
     } else {
       for (const { x, z } of w.grid.feed(hit.x, hit.z, this.shift)) {
         mark(x, z);
@@ -528,7 +570,8 @@ export class Tools {
         this.objects.reposition(); this.onWorld?.();
         this.showTip(`Can't change here: ${problem}`);
         this.deny();
-      } else this.onHand?.({ kind: 'land', tool: t, big: this.brush });
+      } else if ((t === 'susuki' || t === 'wildflowers') && this.shift) this.onHand?.({ kind: 'erase', of: 'plants' });
+      else this.onHand?.({ kind: 'land', tool: t, big: this.brush });
     }
   }
 
@@ -825,7 +868,7 @@ export class Tools {
     const r = this.selected;
     if (!r) return null;
     const def = ITEMS[r.item];
-    return { kind: def.sized ? 'house' : def.adapts && !def.grid ? 'tree' : 'plain', label: def.label, item: r.item, rotates: !!def.rotates };
+    return { kind: def.sized ? 'house' : (def.adapts || def.shaped) && !def.grid ? 'tree' : 'plain', label: def.label, item: r.item, rotates: !!def.rotates };
   }
   /** The selected house's handled block: storeys, frontage and depth, and their ranges. */
   houseSize() { return this.selected && ITEMS[this.selected.item].sized ? this.houseGizmo.size(this.selected) : null; }
@@ -840,7 +883,7 @@ export class Tools {
   /** Stretch the selected tree live; `commit` keeps it as one undo step. */
   reshapeTree(shape: { h?: number; s?: number }, commit = false) {
     const r = this.selected;
-    if (!r || !ITEMS[r.item].adapts || ITEMS[r.item].grid) return;
+    if (!r || !(ITEMS[r.item].adapts || ITEMS[r.item].shaped) || ITEMS[r.item].grid) return;
     const next = { h: shape.h ?? r.h, s: shape.s ?? r.s };
     if (commit) this.gizmo.commitShape(r, next); else this.gizmo.preview(r, next);
   }

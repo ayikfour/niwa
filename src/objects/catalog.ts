@@ -18,6 +18,7 @@ import * as GM from './gardenModels';
 import * as FM from './fieldModels';
 import * as LM from './lampModels';
 import { sakura } from './sakura';
+import { bush, isBushSite, type BushSite } from './bush';
 import { maple } from './maple';
 import type { Shape, Site } from './grown';
 import { GATE_DEFAULTS, GATE_WIDTH, toriiGate, toriiWide, type GateSite } from './torii';
@@ -59,6 +60,8 @@ export interface ItemDef {
   varies?: boolean;
   /** Grows to suit where it stands (its neighbours, slope, water and the rim): built with a Site, regrown when that changes. */
   adapts?: boolean;
+  /** The player sets its height and spread with the handles a grown tree has (a tree that `adapts` has them anyway). */
+  shaped?: boolean;
   /** A gate: paths, water and a path's steps pass under it. */
   gate?: boolean;
   /**
@@ -68,7 +71,7 @@ export interface ItemDef {
    */
   light?: { radius: number; halo: number; flame?: boolean };
   /** `shape`: a tree's height and spread, or a house's size (its storeys, frontage, blocks) and seed. */
-  build(rng: Rng, site?: Site | HouseSite[] | GateSite, shape?: Shape & { b?: number[]; seed?: number }): Model;
+  build(rng: Rng, site?: Site | HouseSite[] | GateSite | BushSite, shape?: Shape & { b?: number[]; seed?: number }): Model;
 }
 
 const studyByNumber = new Map(SHRINE_STUDIES.map(study => [study.number, study]));
@@ -104,7 +107,7 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   pine:      { label: 'Black pine', category: 'Nature',   radius: 0.6,  canopy: 0.95, density: 0.14, grass: true, build: B.pine },
   maple:     { label: 'Maple',      category: 'Nature',    radius: 0.72, canopy: 1.25, density: 0.1, grass: true, adapts: true, build: maple },
   bamboo:    { label: 'Bamboo',     category: 'Nature',    radius: 0.45, canopy: 0.55, density: 0.23, grass: true, build: B.bamboo },
-  bush:      { label: 'Azalea',     category: 'Nature',    radius: 0.42, density: 0.3,  grass: true, build: B.bush },
+  bush:      { label: 'Bush',       category: 'Nature',    radius: 0.42, density: 0.9,  grass: true, adapts: true, shaped: true, build: (rng, site, shape) => bush(rng, isBushSite(site) ? site : undefined, shape) },
   flowers:   { label: 'Japanese iris', category: 'Nature', radius: 0.36, density: 0.8, grass: true, build: B.flowers },
   tallGrass: { label: 'Susuki grass', category: 'Nature', radius: 0.3,  density: 1.1,  grass: true, build: B.tallGrass },
   rock:      { label: 'Mossy stone', category: 'Nature',  radius: 0.36, density: 0.2,  build: B.rock },

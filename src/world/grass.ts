@@ -6,7 +6,7 @@ import { atlas, CELLS } from '../render/textures';
 import { LANDING, LANDING_APRON, bankMouths, landingApronWidth, landingCoords } from './bridges';
 import { ecologyVariety, type Conditions, type Ecology } from './ecology';
 import { rimBlocks } from './rimRocks';
-import { DIRS, HALF, N, Surface, vnoise, World } from './world';
+import { DIRS, HALF, N, PLANT_FLOWER, plantIn, quarterAt, Surface, vnoise, World } from './world';
 import { BUND, fieldShape, harvested, hillOrigin, hillPitch, hillStands, paddyPlan, paddySheen, type PaddyPhase, type PaddyPlan } from './paddy';
 import { tileRegions } from './regions';
 
@@ -60,6 +60,8 @@ export class Grass {
   pending?: (tx: number, tz: number) => boolean;
   /** Growing conditions; without them every tuft is plain grass. */
   ecology?: Ecology;
+  /** Told which tiles just regrew (what the player planted regrows with the meadow: see world/plants). */
+  onRegrow?: (areas: readonly TileRect[]) => void;
   /** Wildflowers are out (spring and summer). */
   private flowering = true;
 
@@ -102,6 +104,7 @@ export class Grass {
       touched.add(Math.floor(tz / CHUNK) * CHUNKS + Math.floor(tx / CHUNK));
     }
     for (const i of touched) this.rebuildChunk(i);
+    this.onRegrow?.(areas);
   }
 
   private rebuildChunk(i: number) {
@@ -167,12 +170,16 @@ export class Grass {
       return Math.abs(across) <= landingApronWidth(width, Math.max(LANDING, along)) + SPRITE * 0.36;
     });
     const rand = makeRng(99 + (tz * N + tx) * 977);
+    // where something was planted, the meadow's own wildflowers give way to it, and its tufts thin out: mostly under
+    // tall grass, by half among flowers
+    const plant = W.plant[W.idx(tx, tz)], planted = plant !== 0;
+    const thinned = (x: number, z: number, k: number) => { const p = planted ? plantIn(plant, quarterAt(x, z)) : 0; return p !== 0 && hash3(tx, tz, k, 69) > (p === PLANT_FLOWER ? 0.5 : 0.25); };
     const n = Math.min(MAX_PER_TILE, Math.round(this.params.perTile * SPRITE_COUNT * this.weight(tx, tz) + hash3(tx, tz, 0, 7)));
     for (let k = 0; k < n; k++) {
       const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
       const tall = rand() < this.params.tallShare && !W.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
       if (inEntrance(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
-          (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
+          (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3)) || thinned(x, z, k)) continue;
       // bare rock (painted): a tuft here and there, dry, as if in a crack; where the turf shows through its edge
       // (unpainted), turf
       const rock = W.rockAt(x, z), painted = this.onPath ? this.onPath(x, z) : rock > 0.5;
@@ -194,7 +201,7 @@ export class Grass {
       out.push({ x, z, tall: tallHere, v, sway: tallHere ? 1.4 : 1, cell: tallHere ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
         mode: near > 0 && hash3(tx, tz, k, 67) < near * 1.3 ? 'dry' : this.bladeMode(x, z, hash3(tx, tz, k, 62)) });
     }
-    if (this.ecology && !this.buried) this.growCover(tx, tz, out, (x, z) => inEntrance(x, z));
+    if (this.ecology && !this.buried && !planted) this.growCover(tx, tz, out, (x, z) => inEntrance(x, z));
     // Moss, tufts and the odd fern on the tops of the rim rocks, as on weathered stone.
     if (!this.buried) for (const block of rimBlocks(W, tx, tz)) {
       if (block.tier) continue; // only the tops that are the island's edge

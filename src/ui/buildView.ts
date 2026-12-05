@@ -5,8 +5,8 @@ import { useText } from './usage';
 
 const CATEGORIES = ['Paths', 'Terrain', 'Nature', 'Houses', 'Decor', 'Lights'] as const;
 type Cat = typeof CATEGORIES[number];
-/** The plants offered so far: only the trees grown to suit their place (the older models stay out of the menu). */
-const NATURE: readonly ItemId[] = ['oak', 'maple'];
+/** The plants offered so far: the trees grown to suit their place, and the leafy bush (the older models stay out of the menu). */
+const NATURE: readonly ItemId[] = ['oak', 'maple', 'bush'];
 type Entry = { id: Exclude<ToolId, null | 'delete'>; label: string; cat: Cat };
 
 export interface BuildViewHandlers {

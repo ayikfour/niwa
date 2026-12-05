@@ -18,7 +18,7 @@ import { HALF, HN, K, N, type Snap, type World } from './world';
 /** A point that can be shown: after the first `k` entries, at time `t` (ms since 1970). */
 export interface ThenPoint { k: number; t: number }
 
-const FIELDS = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'ground'] as const;
+const FIELDS = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'ground', 'plant'] as const;
 /** Ids for the objects of an island shown from the past (well clear of the real ones). */
 const THEN_IDS = 1_000_000;
 /** The replay keeps a copy of itself every so many entries (stepping back starts from one, not from the beginning). */
