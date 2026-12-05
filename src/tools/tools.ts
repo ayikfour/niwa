@@ -3,6 +3,7 @@ import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { CameraRig } from '../render/camera';
 import { makeRng, U } from '../render/shared';
+import type { Aim } from '../render/see';
 import { BridgeKind, bridgeUnderpass, deckCode, linkBit, pickDeck, straightDeck, type BridgeTile, type DeckProfile } from '../world/bridges';
 import { pickStoneDeck } from '../world/stoneBridge';
 import { Editor } from '../world/edit';
@@ -118,6 +119,12 @@ export class Tools {
   /** What the cursor is over (for the hint by the cursor): an object, or a bridge. */
   hovered: Rec | null = null;
   hoveredBridge = false;
+  /** What the cursor works on, for the see-through hole (render/see.ts); null when it's on nothing. */
+  aim: Aim | null = null;
+  /** This frame's ground under the cursor, and the bridge deck it's over. */
+  private aimGround: THREE.Vector3 | null = null;
+  private aimDeck: THREE.Vector3 | null = null;
+  private readonly aimBox = new THREE.Box3();
   onChange?: () => void;
 
   private seed = newSeed();
@@ -289,6 +296,25 @@ export class Tools {
 
   // ---------- per frame ----------
   update() {
+    this.aimGround = this.aimDeck = null;
+    this.step();
+    this.aim = this.aimNow();
+  }
+
+  /**
+   * The hole goes where the cursor works: with a tool in hand, the ground (or deck) it would act on, whatever's in
+   * front; with the hand or the eraser, the object it's over (what's in front of that, never the object itself).
+   */
+  private aimNow(): Aim | null {
+    if (this._paused || !this.pointer) return null;
+    // (an object being carried is the ghost: it aims at the ground it's carried over)
+    const hand = (this.tool === null && !this.grab?.moving) || this.tool === 'delete', on = hand && this.hovered && this.objects.modelOf(this.hovered.id);
+    if (on) return { box: this.aimBox.setFromObject(on.root) };
+    const at = hand ? this.aimDeck ?? this.aimGround : this.aimGround;
+    return at ? { at } : null;
+  }
+
+  private step() {
     const sel = this.selected, held = this.grab?.moving || this.bridgeGrab;
     this.gizmo.update(!this.tool && sel && (ITEMS[sel.item].adapts || ITEMS[sel.item].shaped) && !ITEMS[sel.item].grid && !held && this.objects.has(sel.id) ? sel : null);
     const house = !this.tool && sel && ITEMS[sel.item].sized && !held && this.objects.has(sel.id) ? sel : null, resized = this.houseGizmo.candidate;
@@ -301,6 +327,7 @@ export class Tools {
     }
     this.houseGizmo.update(house, house ? this.objects.modelOf(house.id) : undefined);
     const t = this.tool, hit = this.pointer ? this.groundHit() : null;
+    this.aimGround = hit;
     if (!t) { this.updateHand(hit); return; }
     if (!hit) { this.hovered = null; this.hoveredBridge = false; this.clearPreview(); return; }
     // what a placement would land on (the hint says it's in the way)
@@ -768,6 +795,7 @@ export class Tools {
     const stone = pickStoneDeck(this.world, this.features.stoneLayout, o.x, o.y, o.z, d.x, d.y, d.z);
     const hit = stone && (!wood || o.distanceToSquared(new THREE.Vector3(stone.x, stone.y, stone.z)) < o.distanceToSquared(new THREE.Vector3(wood.x, wood.y, wood.z))) ? stone : wood;
     if (!hit) return null;
+    this.aimDeck = new THREE.Vector3(hit.x, hit.y, hit.z);
     const { tile } = hit, code = deckCode(this.world, ...tile);
     const x = hit.x - (tile[0] - HALF + 0.5), z = hit.z - (tile[1] - HALF + 0.5);
     // At a bend or junction, the arm under the cursor picks which span is meant.
@@ -1206,6 +1234,7 @@ export class Tools {
       if (!c) {
         c = src.clone();
         c.onBeforeCompile = src.onBeforeCompile; c.customProgramCacheKey = src.customProgramCacheKey;
+        c.defines = { ...c.defines, NO_SEE: '' }; // (never cut by the see-through hole: it's what's being placed)
         g.copies.set(src, c); g.mats.push({ m: c, base: c.color.clone() }); own.add(c);
       }
       mesh.material = c;
