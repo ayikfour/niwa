@@ -7,7 +7,8 @@ import { SEASONS, type Season } from '../world/seasons';
 import { Terrain } from '../world/terrain';
 import { Water } from '../world/water';
 import { Features } from '../world/features';
-import { CANAL, CANAL_STONE, HALF, LH, N, Surface, World } from '../world/world';
+import { Plants } from '../world/plants';
+import { CANAL, CANAL_STONE, HALF, LH, N, PLANT_FLOWER, PLANT_GRASS, Surface, World } from '../world/world';
 import { applyLook, createPost, type Look } from './post';
 import { makeRng, U } from './shared';
 
@@ -58,7 +59,8 @@ export class Thumbs {
     this.terrain = new Terrain(this.world, '#7aa648', PATCH);
     this.water = new Water(this.world);
     this.features = new Features(this.world);
-    this.scene.add(this.sun, this.sun.target, this.hemi, this.terrain.group, this.water.group, this.features.group);
+    this.plants = new Plants(this.world, this.plantGroup);
+    this.scene.add(this.sun, this.sun.target, this.hemi, this.terrain.group, this.water.group, this.features.group, this.plantGroup);
   }
 
   private jobs: [ThumbId, ThumbCanvas][] = [];
@@ -66,6 +68,9 @@ export class Thumbs {
   private landKey = '';
   private hadWater = false;
   private hadFeatures = false;
+  private hadPlants = false;
+  private readonly plantGroup = new THREE.Group();
+  private readonly plants: Plants;
 
   /** Queue every thumbnail for redrawing (in the daytime look and the given season); tick() draws them. */
   render(look: Look, season: Season, elev: number, out: ReadonlyMap<ThumbId, ThumbCanvas>) {
@@ -87,7 +92,9 @@ export class Thumbs {
     const tint = U.uTint.value.clone(), night = U.uNight.value, lamps = U.uLampCount.value, glass = glassMat.color.clone(), paper = lanternPaper.color.clone();
     const bg = typeof document === 'undefined' ? '' : document.body.style.background;
     U.uTint.value.set(1, 1, 1); U.uNight.value = 0; U.uLampCount.value = 0; glassMat.color.set('#9fb4ba'); lanternPaper.color.set('#e6d8b8');
-    const snowMapOn = U.uSnowMapOn.value; U.uSnowMapOn.value = 0; // the map belongs to the real island
+    // the island's maps stay the island's (the scratch patch's flowers lay their own tint: see one)
+    const snowMapOn = U.uSnowMapOn.value;
+    U.uSnowMapOn.value = 0;
     r.clippingPlanes = this.planes;
     const [id, canvas] = this.jobs.shift()!;
     this.one(id, this.look, this.season, this.elev, canvas);
@@ -145,12 +152,12 @@ export class Thumbs {
   private one(id: ThumbId, look: Look, season: Season, elev: number, canvas: ThumbCanvas) {
     const W = this.world, item = id in ITEMS ? ITEMS[id as ItemId] : null;
     // an object stands alone: no ground, water or paths in its picture
-    this.terrain.group.visible = this.water.group.visible = this.features.group.visible = !item;
+    this.terrain.group.visible = this.water.group.visible = this.features.group.visible = this.plantGroup.visible = !item;
     if (item) { this.object(id, item, look, season, elev, canvas); return; }
     // the diorama: an rw × rd patch of tiles in the island's far corner (its +x / +z cliffs face the camera)
     const [rw, rd] = id === 'water' || LAND_TOOLS.has(id) ? [4, 4] : [3, 3];
     const x0 = N - rw, z0 = N - rd;
-    W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.bridgeKind.fill(0); W.hint.fill(-1); W.hill.fill(0); W.bund.fill(0); W.canal.fill(0);
+    W.h.fill(0); W.land.fill(1); W.surf.fill(Surface.Grass); W.fence.fill(0); W.bridge.fill(0); W.bridgeKind.fill(0); W.hint.fill(-1); W.hill.fill(0); W.bund.fill(0); W.canal.fill(0); W.plant.fill(0);
     const set = (lx: number, lz: number, f: (i: number) => void) => f(W.idx(x0 + lx, z0 + lz));
     if (id === 'paddy') {
       // two terraces, the back one a step up, so its stone wall shows
@@ -177,6 +184,10 @@ export class Thumbs {
       for (const [lx, lz] of [[0, 1], [1, 1], [2, 1]]) set(lx, lz, (i) => { W.fence[i] = 1; });
     } else if (id === 'water') {
       for (const [lx, lz] of [[1, 1], [2, 1], [1, 2], [2, 2]]) set(lx, lz, (i) => { W.surf[i] = Surface.Water; });
+    } else if (id === 'susuki') { // a stand of tall grass over most of the patch, the meadow open at the front corner
+      for (let lz = 0; lz < 3; lz++) for (let lx = 0; lx < 3; lx++) if (lx + lz < 4) set(lx, lz, (i) => { W.plant[i] = PLANT_GRASS; });
+    } else if (id === 'wildflowers') { // clumps over most of the patch, the meadow open at the front corner
+      for (let lz = 0; lz < 3; lz++) for (let lx = 0; lx < 3; lx++) if (lx + lz < 4) set(lx, lz, (i) => { W.plant[i] = PLANT_FLOWER; });
     } else if (id === 'meadow') { // open meadow, a soft rise at the back
       for (const [lx, lz] of [[0, 0], [1, 0], [0, 1]]) set(lx, lz, (i) => { W.h[i] = 1; });
     } else if (id === 'bareRock') { // a rock shelf a step up at the back, its sheer face, and an outcrop in the meadow before it
@@ -211,7 +222,10 @@ export class Thumbs {
       this.terrain.build(season.ground);
       if (wantsWater || this.hadWater) this.water.build();
       if (wantsFeatures || this.hadFeatures) this.features.build();
-      this.hadWater = wantsWater; this.hadFeatures = wantsFeatures;
+      const wantsPlants = id === 'susuki' || id === 'wildflowers';
+      if (wantsPlants) this.plants.season(season);
+      if (wantsPlants || this.hadPlants) this.plants.build();
+      this.hadWater = wantsWater; this.hadFeatures = wantsFeatures; this.hadPlants = wantsPlants;
     }
 
     const cx = x0 + rw / 2 - HALF, cz = z0 + rd / 2 - HALF;

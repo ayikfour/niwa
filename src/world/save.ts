@@ -15,7 +15,7 @@ export interface SaveMeta { hour: number; day: number; speed: 1 | 4; playing: bo
 export interface Save { land: Snap; objects: Rec[]; meta: SaveMeta }
 
 // the land arrays are small (N×N bytes each): base64 keeps the save compact
-const LAND = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'ground'] as const;
+const LAND = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'ground', 'plant'] as const;
 const b64 = (a: Int8Array | Uint8Array | Int16Array) => {
   const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
   let out = '';
@@ -50,7 +50,7 @@ export function readSave(): Save | null {
     for (const k of LAND) {
       if (k === 'bridgeKind' && d.v < 3) { land.bridgeKind = new Uint8Array(N * N); continue; }
       if (k === 'land' && typeof d.land.land !== 'string') { land.land = new Uint8Array(N * N).fill(1); continue; }
-      if ((k === 'bund' || k === 'canal' || k === 'ground') && typeof d.land[k] !== 'string') { land[k] = new Uint8Array(N * N); continue; } // (saves from before the rice bunds, canals and rock: meadow under everything)
+      if ((k === 'bund' || k === 'canal' || k === 'ground' || k === 'plant') && typeof d.land[k] !== 'string') { land[k] = new Uint8Array(N * N); continue; } // (saves from before the rice bunds, canals, rock and planting: meadow under everything, nothing planted)
       const bytes = unb64(d.land[k]);
       if (bytes.length !== sz * sz) return null;
       const out = k === 'h' || k === 'hint' ? new Int8Array(N * N).fill(k === 'hint' ? -1 : 0) : new Uint8Array(N * N).fill(k === 'land' ? 1 : 0), src = k === 'h' || k === 'hint' ? new Int8Array(bytes.buffer) : bytes;

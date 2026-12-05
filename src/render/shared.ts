@@ -139,6 +139,8 @@ export const U = {
   // winter: snow settles on up-facing surfaces
   uPPU: { value: PPU },
   uSnow: { value: 0 }, uSnowColor: { value: new THREE.Vector3(0.74, 0.83, 0.95) },
+  // the island's ground maps (snow, flowers) span it whole: (half the island, its tiles), to map world xz to them
+  uIsleSpan: { value: new THREE.Vector2(24, 48) },
   // how deep the snow lies on the ground, island-wide (world/snowMap); off for the build menu's thumbnails
   uSnowMap: { value: null as THREE.Texture | null }, uSnowMapOn: { value: 0 },
   // the season's accent (blossom, autumn reds) as small flecks on solid canopies
@@ -178,7 +180,7 @@ const TOON_HEAD = `varying vec3 vWPos; varying vec3 vWNrm; uniform float uPPU;
 uniform vec3 uTint; uniform float uNight; uniform vec4 uLamps[${MAX_LAMPS}]; uniform int uLampCount; uniform vec3 uLampColor; uniform vec3 uWindowLightColor; uniform float uLampFalloff; uniform float uLampHue; uniform float uLampFacing; uniform float uLampFace; uniform sampler2D uLampGrid; uniform vec4 uLampGridInfo; uniform vec4 uLampBounds;
 uniform float uShadowStrength; uniform vec3 uSunTint; uniform vec3 uSkyTint; uniform vec3 uBounceTint; uniform float uBounceStrength;
 uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float uSnowable; uniform float uSnowUp; uniform float uSnowMix; uniform float uSnowCover; uniform float uSnowGround;
-uniform sampler2D uSnowMap; uniform float uSnowMapOn;
+uniform vec2 uIsleSpan; uniform sampler2D uSnowMap; uniform float uSnowMapOn;
 uniform vec2 uFormDir; uniform float uForm; uniform float uFormStrength; uniform vec3 uShadowTint; uniform float uShadowHue; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
 uniform float uT1; uniform float uT2; uniform float uT3; uniform float uHalfMix;
 uniform float uFacetFill;
@@ -221,7 +223,7 @@ const TOON_BODY = `
   bool snowed = false;
   if (uSnow > 0.0 && uSnowable > 0.5 && vWNrm.y > uSnowUp) {
     float up = vWNrm.y, cov = uSnowCover;
-    if (uSnowGround > 0.5 && uSnowMapOn > 0.5) cov = texture2D(uSnowMap, (vWPos.xz + 16.0) / 32.0).r; // the 32×32 island
+    if (uSnowGround > 0.5 && uSnowMapOn > 0.5) cov = texture2D(uSnowMap, (vWPos.xz + uIsleSpan.x) / uIsleSpan.y).r;
     cov *= uSnow * mix(0.8, 1.0, smoothstep(uSnowUp, 1.0, up)); // slopes hold a little less
 #ifdef PATH_CODES
     if (pathCode < 32.0 && mod(floor(pathCode / 4.0), 2.0) > 0.5) cov *= 0.4; // trodden down the middle

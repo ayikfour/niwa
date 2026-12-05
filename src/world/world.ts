@@ -49,6 +49,22 @@ export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3, Gravel = 4, Pad
 /** World.canal bits: a canal runs here, it's stone-lined, it runs on toward +x, toward +z. */
 export const CANAL = 1, CANAL_STONE = 2, CANAL_X = 4, CANAL_Z = 8;
 export const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+/** World.plant: what the player planted on a meadow tile (0 nothing): tall grass, or flowers. */
+export const PLANT_GRASS = 1, PLANT_FLOWER = 2;
+/**
+ * A tile's plants are four quarters (half a tile each way; quarter q = qx + 2·qz), each nothing, PLANT_GRASS or
+ * PLANT_FLOWER, packed in its World.plant byte as 3 + Σ kind·3^q, so a drift is planted half a tile at a time.
+ * 0 is nothing; 1 or 2 (a whole tile, as saved before the quarters) fill all four.
+ */
+export const plantIn = (v: number, q: number) => (v < 3 ? v : Math.floor((v - 3) / 3 ** q) % 3);
+/** A tile's plants with one quarter set to `kind` (0 none). */
+export function plantWith(v: number, q: number, kind: number) {
+  let s = 0, any = false;
+  for (let k = 0; k < 4; k++) { const c = k === q ? kind : plantIn(v, k); s += c * 3 ** k; any ||= c > 0; }
+  return any ? 3 + s : 0;
+}
+/** Which quarter of its tile a point is in. */
+export const quarterAt = (x: number, z: number) => ((x + HALF) % 1 >= 0.5 ? 1 : 0) + ((z + HALF) % 1 >= 0.5 ? 2 : 0);
 export const dirIndex = (dx: number, dz: number) => DIRS.findIndex(([x, z]) => x === dx && z === dz);
 
 /** Everything about the land itself (not the placed objects): what undo snapshots. */
@@ -69,7 +85,7 @@ export interface StairFlight {
   /** From the top: where each tread starts (from the edge), its depth, and its height. */
   treads: { f: number; len: number; y: number }[];
 }
-export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array; bund?: Uint8Array; canal?: Uint8Array; ground?: Uint8Array }
+export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array; bund?: Uint8Array; canal?: Uint8Array; ground?: Uint8Array; plant?: Uint8Array }
 
 /** A change of current smaller than this (in either component) isn't worth redrawing the water for. */
 const FLOW_SAME = 0.03;
@@ -106,6 +122,11 @@ export class World {
    * (meadow, rock, water) the surface itself is the ground and this is unused.
    */
   readonly ground = new Uint8Array(N * N);
+  /**
+   * What the player planted on a tile of meadow, by quarters (see plantIn: PLANT_GRASS tall grass, PLANT_FLOWER flowers), drawn as a mass with a soft edge (world/plants).
+   * A path, gravel, a field, water or rock laid over it clears it.
+   */
+  readonly plant = new Uint8Array(N * N);
   /** 1 under buildings (kept by Objects): the plateau stays an exact, flat pad there. Not part of the land's undo. */
   readonly pinned = new Uint8Array(N * N);
   /** Hill height offsets on the HN × HN sample grid (see K). */
@@ -829,7 +850,7 @@ export class World {
   }
 
   snapshot(): Snap {
-    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice(), bund: this.bund.slice(), canal: this.canal.slice(), ground: this.ground.slice() };
+    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice(), bund: this.bund.slice(), canal: this.canal.slice(), ground: this.ground.slice(), plant: this.plant.slice() };
   }
   restore(s: Snap) {
     this.h.set(s.h); this.land.set(s.land); this.surf.set(s.surf); this.flow.set(s.flow);
@@ -838,12 +859,13 @@ export class World {
     if (s.bund) this.bund.set(s.bund); else this.bund.fill(0);
     if (s.canal) this.canal.set(s.canal); else this.canal.fill(0);
     if (s.ground) this.ground.set(s.ground); else this.ground.fill(0);
+    if (s.plant) this.plant.set(s.plant); else this.plant.fill(0);
   }
 
   /** Copy the current terrain and water for a bridge draft. Its banks can then
    * be reshaped locally while the editor and its picking surfaces stay live. */
   copyBridgeTerrain(source: World) {
-    for (const field of ['h', 'land', 'surf', 'ground', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
+    for (const field of ['h', 'land', 'surf', 'ground', 'plant', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
       'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve', 'rockS', 'rockNearS', 'rockRiseS'] as const) this[field].set(source[field]);
     this.waterBox = source.waterBox ? [...source.waterBox] : null;
     this.settleCache = null; // its water arrays are now another world's: work all of it out next time

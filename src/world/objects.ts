@@ -11,6 +11,7 @@ import { ROOM_DIRS, ROOM_MAX, siteKey, type Site } from '../objects/grown';
 import { houseSiteKey, sideAxes, STILL, type Edge, type HouseSite, type SideSite, type WheelSpot } from '../objects/house/site';
 import { HEAD_FAR, HEAD_MIN, WATER_RANGE, WHEEL } from '../objects/house/mill';
 import { GATE_WIDTH, gateKey, isGateSite, type GateSite } from '../objects/torii';
+import { BUSH_REACH, bushKey, isBushSite, MAX_NEAR, type BushSite } from '../objects/bush';
 import { TREE_REACH, VILLAGE_REACH } from '../objects/house/shrine';
 import type { MillWheelSpot } from '../objects/house/millMesh';
 import { bounds, grid, partition, sideCells } from '../objects/house/blocks';
@@ -24,7 +25,7 @@ import type { Dir } from '../objects/house/plan';
 import { Batch, MERGED_LAYER } from './batch';
 
 /** A site's key, whichever kind it is (a tree's or a house's). */
-export const keyOf = (s: Site | HouseSite[] | GateSite | undefined) => (Array.isArray(s) ? s.map(houseSiteKey).join('/') : isGateSite(s) ? gateKey(s) : siteKey(s));
+export const keyOf = (s: Site | HouseSite[] | GateSite | BushSite | undefined) => (Array.isArray(s) ? s.map(houseSiteKey).join('/') : isGateSite(s) ? gateKey(s) : isBushSite(s) ? bushKey(s) : siteKey(s));
 /** Gates let paths and water pass under them. */
 const isGate = (r: Pick<Rec, 'item'> | undefined) => !!r && !!ITEMS[r.item].gate;
 
@@ -40,6 +41,10 @@ export type Size = Pick<Rec, 'h' | 's' | 'b'>;
 export interface Check { ok: boolean; clears: Rec[] }
 
 const tmpV = new THREE.Vector3();
+/** Free-standing things tall grass and flowers grow among (themselves grass, or on the water). */
+const GROWS_AMONG = new Set<ItemId>(['tallGrass', 'reeds', 'lotus', 'floatLantern']);
+/** The ring a tree keeps clear round its trunk, and the least any other thing keeps (world units). */
+const TRUNK_CLEAR = 0.24, MIN_CLEAR = 0.22;
 /** Night pools (world units): a lit window's, a doorway's spill (a lamp's is its own: ItemDef.light); windows closer than WINDOW_MERGE share one. */
 const WINDOW_R = 2.8, DOOR_R = 3, WINDOW_MERGE = 1.3;
 /** How far an open flame's pool breathes in and out, as a share of its reach. */
@@ -186,6 +191,8 @@ export class Objects {
   private nextId = 1;
   /** Called when a grid object (building) appears or disappears, so grass tufts can be rebuilt. */
   onGridChange?: () => void;
+  /** Called when a free-standing object that tall grass and flowers part around appears or disappears (its foot: see footOf). */
+  onStand?: (x: number, z: number, r: number) => void;
   /** Edit effects (arrivals settle, departures fold into dust); thumbnails and studies go without. */
   fx?: Fx;
   /** Shared with the island's ecology; thumbnails and standalone model studies may omit it. */
@@ -346,7 +353,24 @@ export class Objects {
     return { downhill, room, water, rim, stand };
   }
   /** What an object that suits its place knows of it: a house its parts' sides, a tree its room and slope. */
-  siteOf(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b' | 'seed'>): Site | HouseSite[] | GateSite { return rec.item === 'toriiGate' ? this.gateSiteFor(rec) : ITEMS[rec.item].sized ? this.houseSitesFor(rec) : this.siteFor(rec); }
+  siteOf(rec: Pick<Rec, 'id' | 'item' | 'x' | 'z' | 'rot' | 's' | 'h' | 'b' | 'seed'>): Site | HouseSite[] | GateSite | BushSite {
+    return rec.item === 'toriiGate' ? this.gateSiteFor(rec) : rec.item === 'bush' ? this.bushSiteFor(rec) : ITEMS[rec.item].sized ? this.houseSitesFor(rec) : this.siteFor(rec);
+  }
+  /** What a bush knows of its place: the nearest bushes close enough to grow into. */
+  bushSiteFor(rec: Pick<Rec, 'id' | 'x' | 'z'>): BushSite {
+    const near: (BushSite['near'][number] & { d: number })[] = [];
+    for (const { rec: o } of this.live.values()) {
+      if (o.id === rec.id || o.item !== 'bush') continue;
+      const x = o.x - rec.x, z = o.z - rec.z, d = Math.hypot(x, z);
+      if (d <= BUSH_REACH) near.push({ x, z, seed: o.seed, s: o.s ?? 1, h: o.h ?? 1, d });
+    }
+    near.sort((a, b) => a.d - b.d);
+    return { bush: true, near: near.slice(0, MAX_NEAR).map(({ d: _, ...n }) => n) };
+  }
+  /** A bush came, went or changed near (x, z): the bushes around it grow into it again (or out of it). */
+  private touchBushes(x: number, z: number, except = 0) {
+    for (const [id, l] of this.live) if (id !== except && l.rec.item === 'bush' && Math.abs(l.rec.x - x) <= BUSH_REACH && Math.abs(l.rec.z - z) <= BUSH_REACH) this.regrow.add(id);
+  }
 
   /** The gate (turned the same way) on a tile. */
   private gateAt(tx: number, tz: number, rot: number) {
@@ -605,6 +629,22 @@ export class Objects {
   /** The grid object standing on tile (tx, tz), if any. */
   at(tx: number, tz: number) { const id = this.occ[this.world.idx(tx, tz)]; return id ? this.live.get(id)?.rec : undefined; }
   occupied(tx: number, tz: number) { return this.occ[this.world.idx(tx, tz)] !== 0; }
+  /** Where the free-standing objects stand, and how wide a ring of tall grass and flowers each keeps clear (see footOf). */
+  standing() {
+    const out: { x: number; z: number; r: number }[] = [];
+    for (const { rec } of this.live.values()) { const r = Objects.footOf(rec.item); if (r) out.push({ x: rec.x, z: rec.z, r }); }
+    return out;
+  }
+  /**
+   * How far round a free-standing object tall grass and flowers keep clear (0: they grow through it; on a building's
+   * tiles they don't grow at all). A tree keeps its trunk clear, the rest about their own size, so a lantern or a
+   * bush stands out of the stand rather than sunk in it.
+   */
+  static footOf(item: ItemId) {
+    const def = ITEMS[item];
+    if (def.grid || GROWS_AMONG.has(item)) return 0;
+    return def.canopy ? TRUNK_CLEAR : Math.max(MIN_CLEAR, def.radius * 0.95);
+  }
   /** A gate occupies its footprint but lets paths and water pass underneath. */
   blocksLand(tx: number, tz: number) {
     const id = this.occ[this.world.idx(tx, tz)];
@@ -819,6 +859,9 @@ export class Objects {
     if (rec.item === 'toriiGate') this.touchGates();
     if (def.canopy || def.grid) this.touch(rec.x, rec.z, far(rec), rec.id);
     else this.touchHouses(rec.x, rec.z);
+    if (rec.item === 'bush') this.touchBushes(rec.x, rec.z, rec.id);
+    const foot = Objects.footOf(rec.item);
+    if (foot) this.onStand?.(rec.x, rec.z, foot);
     if (ITEMS[rec.item].grid) {
       for (const [tx, tz] of Objects.footprint(rec.item, rec.x, rec.z, rec.rot, rec)) {
         this.occ[this.world.idx(tx, tz)] = rec.id;
@@ -872,6 +915,9 @@ export class Objects {
     if (l.rec.item === 'toriiGate') this.touchGates();
     if (ITEMS[l.rec.item].canopy || ITEMS[l.rec.item].grid) this.touch(l.rec.x, l.rec.z, Math.max(ROOM_MAX + 2.5, ...Objects.dims(l.rec.item, 0, l.rec).map((v) => v / 2 + 3)));
     else this.touchHouses(l.rec.x, l.rec.z);
+    if (l.rec.item === 'bush') this.touchBushes(l.rec.x, l.rec.z);
+    const foot = Objects.footOf(l.rec.item);
+    if (foot) this.onStand?.(l.rec.x, l.rec.z, foot);
     if (ITEMS[l.rec.item].grid) {
       for (const [tx, tz] of Objects.footprint(l.rec.item, l.rec.x, l.rec.z, l.rec.rot, l.rec)) {
         this.occ[this.world.idx(tx, tz)] = 0;

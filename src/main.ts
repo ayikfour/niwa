@@ -32,6 +32,7 @@ import { shojiPaper } from './objects/house/houseMesh';
 import { chochinRed } from './objects/house/propsMesh';
 import { RAINBOW, Water } from './world/water';
 import { Grass } from './world/grass';
+import { Plants } from './world/plants';
 import { Ecology, canopiesOf, type Canopy } from './world/ecology';
 import { blendSeason, SEASON_ORDER, SEASONS, type Season, type SeasonName } from './world/seasons';
 import { Clock, HOUR_SECONDS, PERIOD_HOURS, skyAt, createSky } from './world/sky';
@@ -39,6 +40,7 @@ import { Ambient } from './world/ambient';
 import { Fx } from './world/fx';
 import { BridgeFx } from './world/bridgeFx';
 import { SnowMap } from './world/snowMap';
+import { buildPlantStudy, type PlantStudy } from './world/plantStudy';
 import { Weather, WIND_DIR, gustAt, type WeatherKind } from './world/weather';
 import { shedders, WindLeaves, type Blocker } from './world/windLeaves';
 import { Precip } from './world/precip';
@@ -116,10 +118,11 @@ world.updatePlateau(); // objects are placed (and checked against slopes) on the
 loadStarter(objects);
 /** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
 const studyArgs = new URLSearchParams(location.search);
-const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street') || studyArgs.has('mill') || studyArgs.has('shrine') || studyArgs.has('shrine-site') || studyArgs.has('rock'));
+const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street') || studyArgs.has('mill') || studyArgs.has('shrine') || studyArgs.has('shrine-site') || studyArgs.has('rock') || studyArgs.has('plants'));
 if (BRIDGE_STUDY) bridgeStudy(world, objects, ['wide', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'raised', ['underpass', 'underpass-edge', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'underpass-edge', ['junction', 'junction-wood'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') ?? '');
 else if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
 else if (HOUSE_STUDY && studyArgs.has('rock')) rockStudy();
+else if (HOUSE_STUDY && studyArgs.has('plants')) plantsLand();
 else if (HOUSE_STUDY && studyArgs.has('kura')) kuraStudy(+(studyArgs.get('kura') || 1));
 else if (HOUSE_STUDY && studyArgs.has('mill')) millStudy(+(studyArgs.get('mill') || 1));
 else if (HOUSE_STUDY && studyArgs.has('shrine-site')) shrineSiteStudy(+(studyArgs.get('shrine-site') || 1));
@@ -177,6 +180,14 @@ grass.blocked = (x, z) => objects.occupied(x, z);
 grass.onPath = (x, z) => features.onPath(x, z);
 grass.onBare = (x, z) => features.onBare(x, z);
 grass.pending = (x, z) => features.queued(x, z);
+// what the player planted on the meadow (tall grass) regrows wherever the meadow's own tufts do
+const plants = new Plants(world, scene);
+plants.blocked = grass.blocked; plants.onPath = grass.onPath;
+// tall grass and flowers part round lanterns, bushes and trunks (regrown once a frame as they come and go)
+plants.standing = () => objects.standing();
+objects.onStand = (x, z, r) => plants.touch(x, z, r);
+plants.season(cur);
+grass.onRegrow = (areas) => plants.rebuildAreas(areas);
 // once a queued repaint is done, the grass makes way where the paths' curves now reach
 features.onPainted = (areas) => grass.rebuildAreas(areas);
 // Growing conditions (moisture, shade, exposure, wear) tint the ground and choose what grows on it.
@@ -243,13 +254,15 @@ features.build();
 terrain.build(cur.ground);
 objects.reposition();
 grass.build();
+const plantStudy: PlantStudy | null = HOUSE_STUDY && studyArgs.has('plants') ? buildPlantStudy(world, scene) : null;
+plantStudy?.season(cur);
 grassDirty = false;
 ambient.placeFlies();
 refreshWaterLife();
 
 // how deep the snow lies on the ground: rebuilt (only while there's snow) when the land or objects change
 const snowMap = new SnowMap();
-U.uSnowMap.value = snowMap.texture; U.uSnowMapOn.value = 1;
+U.uSnowMap.value = snowMap.texture; U.uSnowMapOn.value = 1; U.uIsleSpan.value.set(HALF, N);
 let snowDirty = true;
 
 /** Rebuild everything drawn from the land (a reset, a loaded island, a changed look). */
@@ -321,7 +334,7 @@ function mirrorKey() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), ground: world.ground.slice(), fence: world.fence.slice(), bund: world.bund.slice(), canal: world.canal.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), ground: world.ground.slice(), plant: world.plant.slice(), fence: world.fence.slice(), bund: world.bund.slice(), canal: world.canal.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 /** The next land refresh replays an undo or redo (its settling, falling land and dust are quieter). */
 let landQuiet = false;
@@ -376,6 +389,9 @@ function refreshLandNow(): boolean {
   };
   const surfOnly = new Uint8Array(N * N);
   let anySurfOnly = false;
+  // tiles planted or cleared (a stand's soft edge reaches into the tiles beside it)
+  const planted = new Uint8Array(N * N);
+  let anyPlanted = false;
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
     // (the ground under a path or gravel changing moves the land too: a rock face at a ledge, the stone about it)
@@ -405,6 +421,7 @@ function refreshLandNow(): boolean {
       surfOnly[t] = 1; anySurfOnly = true;
     }
     if (was.fence[t] !== now.fence[t] || was.occ[t] !== now.occ[t]) { deco[t] = 1; anyDeco = true; } // grass only grows around these
+    if (was.plant[t] !== now.plant[t]) { planted[t] = 1; anyPlanted = true; }
   }
   for (let i = 0; i < HN * HN; i++) if (was.hill[i] !== now.hill[i]) { // hills (an undone sculpt stroke)
     onlyPinned = false;
@@ -451,6 +468,7 @@ function refreshLandNow(): boolean {
   // (around a flight of steps, as far as it may reach: its ground follows the tiles about its head and foot)
   spreadTiles(ground, land, stairsNear ? 4 : 1);
   const groundAreas = tileRegions(ground);
+  if (anyPlanted) { const around = new Uint8Array(N * N); spreadTiles(around, planted, 1); grass.rebuildAreas(tileRegions(around)); snowDirty = true; }
   if (!groundAreas.length) {
     const repaints = pathRepaints();
     if (fenceChanged || repaints.length) features.build(repaints, [], anyPaths ? tileRegions(paths) : []); // the ground didn't move
@@ -803,11 +821,12 @@ function previewWeather(k: WeatherKind | null) {
 }
 
 const clock = new Clock();
-if (BRIDGE_STUDY || (HOUSE_STUDY && studyArgs.has('rock'))) { clock.hour = 10; clock.playing = false; weather.auto = false; }
+if (BRIDGE_STUDY || (HOUSE_STUDY && (studyArgs.has('rock') || studyArgs.has('plants')))) { clock.hour = 10; clock.playing = false; weather.auto = false; }
 let letChange = saved?.meta.letChange ?? false;
 if (saved) Object.assign(clock, { hour: saved.meta.hour, day: saved.meta.day, speed: saved.meta.speed, playing: saved.meta.playing });
 /** Paint the land and everything on it in a season (or a blend of two). */
 function applySeason(S: Season) {
+  plantStudy?.season(S); plants.season(S);
   terrain.recolor(S.ground); grass.recolor(S.ground, S.snow, S.flowers); objects.setSeason(S); tools.setSeason(S);
   U.uIce.value = S.ice; U.uSnow.value = S.snow;
   life.setSeason(S); windLeaves.setSeason(S);
@@ -1121,6 +1140,7 @@ function frame(now: number) {
   // the stroke's catch-up, a step a frame once it's over (not with a refresh)
   const catching = pending.any && !worldDirty && !tools.stroking && !refreshed;
   if (catching) catchUp();
+  plants.flush();
   // (not in a frame that already refreshed the land or caught up: the two together would overrun it)
   // (an island from the past has much to paint at once and nothing else to do: more of it each frame)
   // while the viewfinder glides or the past is being stepped through, what nobody could make out meanwhile waits
@@ -1311,6 +1331,26 @@ function millStudy(seed: number) {
  * path across it, trees beside it. East: a quarry pit sunk two benches into rock. South: rock along the island's rim,
  * and a low rock shelf with a townhouse and a kura standing on it.
  */
+/**
+ * Small plants (`?plants`): tall grass, flowers and bushes, each drawn three ways in patches cut by paths, by a pond and
+ * houses for scale (see world/plantStudy.ts); a village corner along the bottom.
+ */
+function plantsLand() {
+  objects.clear(); world.restore(new World().snapshot()); world.solveWater();
+  const ed = new Editor(world, objects), box = (x0: number, z0: number, x1: number, z1: number, f: (x: number, z: number) => void) => { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) f(x, z); };
+  box(1, 7, 39, 7, (x, z) => ed.path(x, z, false)); box(1, 19, 36, 19, (x, z) => ed.path(x, z, false)); box(1, 31, 39, 31, (x, z) => ed.path(x, z, true));
+  box(38, 15, 44, 23, (x, z) => ed.water(x, z)); box(13, 42, 31, 42, (x, z) => ed.path(x, z, false));
+  world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const put = (tx: number, tz: number, b: number[]) => {
+    const size = { b }, [dw, dd] = Objects.dims('townhouse', 0, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check('townhouse', x, z, 0, 0, size).ok) { console.warn('plants study: no room for a house', tx, tz); return; }
+    const rec = objects.rec('townhouse', x, z, 0, 7300 + n++); rec.b = b; objects.add(rec);
+  };
+  put(40, 4, [0, 0, 3, 3, 2]); put(40, 27, [0, 0, 3, 3, 1]); put(15, 38, [0, 0, 3, 3, 1]);
+  const tree = (item: 'oak' | 'maple', x: number, z: number) => { const r = objects.rec(item, x - HALF, z - HALF, 0, 7400 + n++); if (objects.check(item, r.x, r.z, 0).ok) objects.add(r); };
+  tree('maple', 44.5, 11.5); tree('oak', 33.5, 44.5); tree('maple', 44.5, 35.5);
+}
 function rockStudy() {
   objects.clear(); world.restore(new World().snapshot()); world.solveWater();
   const ed = new Editor(world, objects), lv = world.level(24, 24);
