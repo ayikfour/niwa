@@ -8,7 +8,7 @@ import { brinkOffset, steppedRows } from './water';
 import { ecologyTint, type Conditions, type Ecology } from './ecology';
 import { fallWetness, rimBlocks, rimSlabs, type RimBlock, type RimSlab } from './rimRocks';
 import { settle } from './settle';
-import { angularStone } from './stones';
+import { angularStone, ROCK_TONES } from './stones';
 import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
 
 /** Ground vertices per tile edge: one per plateau-field sample, so cliff faces have shape. */
@@ -36,7 +36,7 @@ const WET_ROCK = new THREE.Color('#3f4f47'), WET_MOSS = new THREE.Color('#4f6e3c
 const WET_EARTH = new THREE.Color('#3b5733');
 // (the island's walls and the rocks along its rims ride settling land with the ground they edge)
 const cliffMat = toonMat({ vertexColors: true, side: THREE.DoubleSide, settle: true });
-const screeMat = toonMat({ vertexColors: true, flat: true, settle: true });
+const screeMat = toonMat({ vertexColors: true, flat: true, settle: true, facets: 1.5 });
 /** Cliffs at least this many levels high shed a few loose rocks at their foot. */
 const SCREE_MIN = 2;
 /** Edge walls and scree are built in square chunks of this many tiles. */
@@ -114,13 +114,14 @@ function faceted(rings: THREE.Vector3[][], colour: (n: THREE.Vector3, c: THREE.V
   return g;
 }
 
-/** A rock plateau's stone (out): warm or cool by `k` (0..1), greyed and cooled a little, as its faces are drawn. */
+/** A rock's stone (out): darker to paler by `k` (0..1), in the rock top's own greys. */
 function bareStone(out: THREE.Color, k: number) {
-  out.copy(STONE_COOL).lerp(STONE_WARM, k);
-  const l = out.r * 0.3 + out.g * 0.59 + out.b * 0.11;
-  out.lerp(new THREE.Color(l, l, l), 0.55);
-  return out.setRGB(out.r * 0.92, out.g * 0.97, out.b * 1.08);
+  // (the rock top's own greys, as painted (features), so the stones and the slab they stand in are one stone)
+  const t = Math.min(2.999, k * 3), i = Math.floor(t), a = ROCK_TONES[ROCK_ORDER[i]], b = ROCK_TONES[ROCK_ORDER[i + 1]], f = t - i;
+  return out.setRGB((a[0] + (b[0] - a[0]) * f) / 255, (a[1] + (b[1] - a[1]) * f) / 255, (a[2] + (b[2] - a[2]) * f) / 255, THREE.SRGBColorSpace);
 }
+/** The rock top's tones from darkest to palest. */
+const ROCK_ORDER = [3, 1, 0, 2];
 /** A rim block: an irregular six-sided column, narrower at its foot, with a bevelled top that slopes outward. */
 function blockGeometry(b: RimBlock) {
   const h = b.top - b.bottom, bevel = Math.min(0.07, h * 0.1), tint = new THREE.Color(), q = (k: number, salt: number) => hash3(k, salt, 0, b.seed * 997);

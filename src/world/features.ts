@@ -22,6 +22,7 @@ import { rackGroup } from './paddyRacks';
 import { BED, bedOrigin, covered, HOOP, hoopStart, narukoGroup, nursery, nurseryGroup, strawGroup } from './paddyProps';
 import { BUND, canalSide, fieldShape, harvested, HARVEST_COLORS, hillOrigin, hillPitch, hillStands, PADDY_COLORS, paddyPlan, paddySheen, PATH_WATER, type PaddyPhase, type PaddyPlan } from './paddy';
 import { lanternPaper } from '../objects/build';
+import { ROCK_TONES } from './stones';
 
 // ---------- path painting ----------
 // One texel per art pixel; noise scales and edge widths are in 16-px units times S, so paths keep the same
@@ -120,8 +121,6 @@ function rockTile(W: World, tx: number, tz: number) {
   return false;
 }
 
-/** Weathered grey stone: a warmer and a cooler plate, a pale and a dark one. */
-const ROCK_TONES = [[158, 154, 143], [146, 145, 137], [170, 165, 152], [136, 135, 128]];
 /**
  * Bare rock, one tile of it (the rock study): the top of a rock plateau or an outcrop, as one weathered slab (not
  * laid stones): broad patches of warmer and cooler grey, paler where it weathers; a few long cracks wandering across

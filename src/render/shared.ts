@@ -181,6 +181,7 @@ uniform float uWet; uniform float uSnow; uniform vec3 uSnowColor; uniform float 
 uniform sampler2D uSnowMap; uniform float uSnowMapOn;
 uniform vec2 uFormDir; uniform float uForm; uniform float uFormStrength; uniform vec3 uShadowTint; uniform float uShadowHue; uniform vec3 uHighTint; uniform float uDither; uniform float uDitherScale;
 uniform float uT1; uniform float uT2; uniform float uT3; uniform float uHalfMix;
+uniform float uFacetFill;
 uniform float uCloud; uniform float uCloudScale; uniform vec2 uCloudRun; uniform float uTime;
 float pathCode = 0.0;
 ${NOISE}
@@ -254,6 +255,15 @@ const TOON_BODY = `
   vec3 sT = mix(vec3(dot(uShadowTint, vec3(0.299, 0.587, 0.114))), uShadowTint, uShadowHue);
   if (L < uT1) c *= sT;
   else if (L < uT2) c *= mix(sT, vec3(1.0), uHalfMix);
+  // faceted stone (uFacetFill): in shade, each plane still takes its own share of the open sky's light, so a stone's
+  // planes read apart there too: one turned up or squarely away from the sun eases toward half shade (its own
+  // colour, not a paler shadow), one turned down darkens
+  if (uFacetFill > 0.0 && L < uT2) {
+    vec3 fn = normalize(vWNrm);
+    float lift = clamp(uFacetFill * (0.4 * max(fn.y, 0.0) + 0.26 * dot(fn.xz, -uFormDir)), 0.0, 1.0);
+    if (L < uT1) c = mix(c, albedo * mix(sT, vec3(1.0), uHalfMix), lift * 0.7);
+    c *= 1.0 - 0.3 * uFacetFill * max(-fn.y, 0.0);
+  }
   else if (L >= uT3 && !snowed) c *= uHighTint; // no warm highlight on snow: it only dithered into yellow specks
   // The toon bands replace Lambert's colour. Restore the light's hue separately, retaining
   // the existing neutral look and giving direct light and shaded fill distinct colours.
@@ -759,9 +769,11 @@ export interface ToonOpts {
   pathCodes?: number;
   /** With pathCodes, drawn without a cut-out: where the path image is empty, this colour (the stairs' earth). */
   pathFallback?: string;
+  /** Faceted stone: in shade, its planes still differ by how they face the open sky (0 off; about 1). */
+  facets?: number;
 }
 
-export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, wave = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0, pathCodes = 0, pathFallback, settle = false }: ToonOpts = {}) {
+export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexColors = false, billboard = null, flat = false, ditherScale = 1, side = THREE.FrontSide, water = false, clumps = false, accent = false, sway = false, wave = false, snowMix = 1, ground = false, shadowHue = 1, form = 0, rock = null, gridTiles = 0, strata = 0, pathCodes = 0, pathFallback, settle = false, facets = 0 }: ToonOpts = {}) {
   const m = new THREE.MeshLambertMaterial({ color, map, alphaTest, vertexColors, flatShading: flat, side });
   if (pathCodes) m.defines = { PATH_CODES: pathCodes.toFixed(1) };
   m.onBeforeCompile = (s) => {
@@ -770,6 +782,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     s.uniforms.uAccentOn = { value: accent ? 1 : 0 };
     s.uniforms.uShadowHue = { value: shadowHue };
     s.uniforms.uForm = { value: form };
+    s.uniforms.uFacetFill = { value: facets };
     s.uniforms.uLampFace = { value: billboard ? 0 : 1 };
     if (rock) s.uniforms.uRockMap = { value: rock };
     // water ices over instead; grass tufts already take the season's ground colour

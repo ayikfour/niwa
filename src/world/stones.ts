@@ -34,6 +34,8 @@ export interface StoneSpec {
   brow?: number;
 }
 
+/** Weathered grey stone (sRGB): a warmer and a cooler plate, a pale and a dark one (the rock top's paint and the stones). */
+export const ROCK_TONES = [[158, 154, 143], [146, 145, 137], [170, 165, 152], [136, 135, 128]];
 const MOSS = new THREE.Color('#6f8a38');
 const tmp = new THREE.Color();
 
