@@ -224,7 +224,14 @@ function faceBlocks(W: World, tx: number, tz: number, d: number, drop: number, p
     const tone = bareStone(new THREE.Color(), r(554)).multiplyScalar(0.9 + 0.2 * r(555));
     // (a chunk of the corner, sunk into it: its top just under the lip, a lower one under it on a tall face)
     const h = Math.min(lip - base + 0.08, 0.85) * (0.75 + 0.2 * r(557));
-    parts.push(angularStone({ x: cx + dx * size * 0.6, y: lip - 0.03 - h, z: cz + dz * size * 0.6, w: size, d: size * (0.9 + 0.2 * r(556)), h,
+    // set against the face where it really stands at the stone's middle height (a narrow column's face leans in
+    // from the tile's edge: a stone at the edge would stick out round its top like a cap)
+    let fx = cx, fz = cz;
+    for (let step = -0.45; step <= 0.6; step += 1 / 32) {
+      fx = cx - dx * step; fz = cz - dz * step;
+      if (W.groundAt(fx, fz) < lip - 0.03 - h / 2) break;
+    }
+    parts.push(angularStone({ x: fx + dx * size * 0.6, y: lip - 0.03 - h, z: fz + dz * size * 0.6, w: size, d: size * (0.9 + 0.2 * r(556)), h,
       turn: Math.atan2(-dx, -dz) + (r(558) - 0.5) * 0.8, lean: (r(559) - 0.3) * 0.12, seed: r(560), tone, cut: 0.75, taper: 0.8 + 0.15 * r(561), brow: 0.25, moss: r(562) < 0.4 ? 0.4 : 0 }));
   }
   const isStart = (i: number) => ((i % FACE_MAX) + FACE_MAX) % FACE_MAX === 0 || hash3(key, i, 0, 521) < 0.32;

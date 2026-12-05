@@ -203,7 +203,7 @@ export class Grass {
     }
     if (this.ecology && !this.buried && !planted) this.growCover(tx, tz, out, (x, z) => inEntrance(x, z));
     // Moss, tufts and the odd fern on the tops of the rim rocks, as on weathered stone.
-    if (!this.buried) for (const block of rimBlocks(W, tx, tz)) {
+    if (!this.buried && !W.pinned[W.idx(tx, tz)]) for (const block of rimBlocks(W, tx, tz)) {
       if (block.tier) continue; // only the tops that are the island's edge
       // Two to five per block, gathered toward its outer edge where they show against the rock face.
       const count = 2 + Math.floor(hash3(tx, tz, Math.round(block.seed * 1000), 81) * 4);
