@@ -113,6 +113,13 @@ function faceted(rings: THREE.Vector3[][], colour: (n: THREE.Vector3, c: THREE.V
   return g;
 }
 
+/** A rock plateau's stone (out): warm or cool by `k` (0..1), greyed and cooled a little, as its faces are drawn. */
+function bareStone(out: THREE.Color, k: number) {
+  out.copy(STONE_COOL).lerp(STONE_WARM, k);
+  const l = out.r * 0.3 + out.g * 0.59 + out.b * 0.11;
+  out.lerp(new THREE.Color(l, l, l), 0.55);
+  return out.setRGB(out.r * 0.92, out.g * 0.97, out.b * 1.08);
+}
 /** A rim block: an irregular six-sided column, narrower at its foot, with a bevelled top that slopes outward. */
 function blockGeometry(b: RimBlock) {
   const h = b.top - b.bottom, bevel = Math.min(0.07, h * 0.1), tint = new THREE.Color(), q = (k: number, salt: number) => hash3(k, salt, 0, b.seed * 997);
@@ -136,12 +143,73 @@ function blockGeometry(b: RimBlock) {
   const sides = b.taper !== undefined ? [ring(b.bottom, b.taper), ring(b.bottom + h * 0.45, 0.62), ring(b.top - bevel, 1)] : [ring(b.bottom, 0.62), ring(b.top - bevel, 1)];
   return faceted([...sides, ring(b.top, 0.8, 0.06)], (n, c) => {
     // Same ramp as the shell behind, by depth below the lip; tops catch a slightly paler bevel.
-    const t = Math.max(0, b.lip - c.y) / (b.lip + DEPTH);
-    shellRock(t, tint).multiplyScalar(shade * (n.y > 0.5 ? 1.08 : 1));
-    // Beside a waterfall the block is wet and dark, its top and upper faces mossy.
-    if (b.wet > 0) tint.lerp(WET_ROCK, b.wet * 0.8).lerp(WET_MOSS, b.wet * (n.y > 0.5 ? 0.85 : 0.3 + 0.4 * Math.max(0, 1 - t * 2)));
+    const t = Math.max(0, b.lip - c.y) / (b.lip + DEPTH), bare = b.bare ?? 0;
+    shellRock(t, tint);
+    // (a rock plateau's own grey stone, greyed and cooled as its faces are: see the strata cliff)
+    if (bare > 0) tint.lerp(bareStone(tint.clone(), b.seed).multiplyScalar(1 - 0.3 * t), bare);
+    tint.multiplyScalar(shade * (n.y > 0.5 ? 1.08 : 1));
+    // Beside a waterfall the block is wet and dark, its top and upper faces mossy (on bare rock, dark wet stone with
+    // only a film of moss on its tops)
+    if (b.wet > 0) tint.lerp(WET_ROCK, b.wet * (0.8 - 0.25 * bare)).lerp(WET_MOSS, b.wet * (n.y > 0.5 ? 0.85 - 0.55 * bare : (0.3 + 0.4 * Math.max(0, 1 - t * 2)) * (1 - 0.85 * bare)));
     return tint;
   });
+}
+
+/** Lattice cells per tile along a rock face, and the most one block spans. */
+const FACE_CELLS = 3, FACE_MAX = 5;
+/**
+ * A rock plateau's face, above tile (tx, tz) on its edge toward d (`drop` levels up), broken into blocks of its
+ * stone: along a fixed world lattice (a third of a tile) merged at random into blocks from a third of a tile to
+ * over a tile and a half, so the joints never follow the tile grid. Each stands a little out of the face; most reach
+ * from the foot to just under the lip, some stop short of it (a step in the face), and some lean out further, so
+ * the face is a row of jointed columns with lit and shaded planes rather than one smooth wall.
+ */
+function faceBlocks(W: World, tx: number, tz: number, d: number, drop: number, parts: THREE.BufferGeometry[]) {
+  const [dx, dz] = DIRS[d], alongX = dz !== 0, line = alongX ? tz + (dz > 0 ? 1 : 0) : tx + (dx > 0 ? 1 : 0), k0 = alongX ? tx : tz;
+  const key = (d + 1) * 7919 + line * 211, base = W.topY(tx, tz), lip = base + drop * LH;
+  const faceAt = (k: number) => {
+    const x = alongX ? k : tx, z = alongX ? tz : k;
+    return W.hasLand(x, z) && W.isRock(x + dx, z + dz) && W.level(x + dx, z + dz) - W.level(x, z) >= 1;
+  };
+  const isStart = (i: number) => ((i % FACE_MAX) + FACE_MAX) % FACE_MAX === 0 || hash3(key, i, 0, 521) < 0.45;
+  const seen = new Set<number>();
+  for (let i = k0 * FACE_CELLS; i < (k0 + 1) * FACE_CELLS; i++) {
+    let s = i, e = i + 1;
+    while (!isStart(s)) s--;
+    while (!isStart(e)) e++;
+    if (seen.has(s)) continue;
+    seen.add(s);
+    let lo = k0, hi = k0;
+    while (lo - 1 >= Math.floor(s / FACE_CELLS) && faceAt(lo - 1)) lo--;
+    while (hi + 1 <= Math.floor((e - 1) / FACE_CELLS) && faceAt(hi + 1)) hi++;
+    const a = Math.max(s / FACE_CELLS, lo), b = Math.min(e / FACE_CELLS, hi + 1), mid = (a + b) / 2;
+    if (b - a < 0.25 || Math.floor(mid) !== k0) continue;
+    const r = (salt: number) => hash3(key, s, 0, salt);
+    if (r(522) < 0.12) continue; // a stretch of plain face between
+    const gap = 0.02 + 0.03 * r(523), along = (b - a) / 2 - gap;
+    // most reach to just under the lip; some stop short, a step down in the face
+    const top = r(524) < 0.28 ? base + (lip - base) * (0.45 + 0.3 * r(525)) : lip - 0.015 - 0.09 * r(526);
+    const bottom = base - 0.08, y = (top + bottom) / 2, reach = 0.025 + 0.09 * r(527) ** 1.5, across = 0.14 + 0.08 * r(528);
+    // the face at this block's middle height: walk out from inside the rock until the ground drops below it
+    const t = mid - k0 - 0.5;
+    const ex = tx - HALF + 0.5 + dx * 0.5 + Math.abs(dz) * t, ez = tz - HALF + 0.5 + dz * 0.5 + Math.abs(dx) * t;
+    let fx = ex, fz = ez, found = false;
+    for (let step = -0.45; step <= 0.6 && !found; step += 1 / 32) {
+      fx = ex - dx * step; fz = ez - dz * step;
+      found = W.groundAt(fx, fz) < y;
+    }
+    if (!found) continue;
+    const block = (bottom: number, top: number, reach: number, along: number, shift: number, seed: number) => parts.push(blockGeometry({
+      x: fx - dx * (reach - across) + Math.abs(dz) * shift, z: fz - dz * (reach - across) + Math.abs(dx) * shift,
+      ax: Math.abs(dz), az: Math.abs(dx), ox: -dx, oz: -dz, along, across, top, bottom, lip, seed, tier: 1, wet: 0, bare: 1,
+    }));
+    // often in two beds, one over the other, standing out by different amounts (a bedding joint across the face)
+    if (top - bottom > 0.5 && r(530) < 0.55) {
+      const split = bottom + (top - bottom) * (0.35 + 0.3 * r(531)), upper = along * (0.7 + 0.3 * r(532));
+      block(bottom, split, reach, along, 0, r(529));
+      block(split + 0.01, top, Math.max(0.01, reach + (r(533) - 0.5) * 0.12), upper, (r(534) - 0.5) * (along - upper) * 2, r(535));
+    } else block(bottom, top, reach, along, 0, r(529));
+  }
 }
 
 /** Does water on this tile stand above a stone wall on its edge toward d (a tall drop, or one beside built ground)? */
@@ -319,13 +387,25 @@ export class Terrain {
       // Interior level changes expose earth, dark and mossy where water falls or runs beside it. The rocky
       // island shell uses its own wall texture.
       const soil = this.soil[si] * (1 - W.rockS[si]), rk = W.rockS[si];
-      if (rk > 0) {
+      // Beside rock the soil is thin: the turf dries toward gold in patches. Flat rock is painted (features), its
+      // edge breaking up into the turf, so the ground itself only turns to stone well inside that edge and turf
+      // shows in the gaps (its own stone stays for the faces, which aren't painted).
+      const near = W.rockNearS[si];
+      if (near > 0 && rk < 1) {
+        const x = (si % GN) / K2, z = ((si / GN) | 0) / K2, patchy = 0.55 + 0.9 * vnoise(x * 1.3, z * 1.3, 233);
+        const thin = Math.min(1, near * 2) * (1 - rk) * Math.min(1, patchy) * 0.8;
+        c.lerp(dry.copy(c).multiply(DRY_TINT).multiplyScalar(1.04), thin);
+      }
+      // (on flat rock the paint's edge follows how near the rock is: the ground's stone keeps inside it)
+      const sm = (a: number, b: number, v: number) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+      const rkC = rk <= 0.68 ? 0 : Math.min(sm(0.68, 0.95, rk), near >= 0.95 || W.slopeAt((si % GN) / K2 - HALF, ((si / GN) | 0) / K2 - HALF) > 0.85 ? 1 : sm(0.72, 0.95, near));
+      if (rkC > 0) {
         // bare rock: grey stone in broad warm and cool patches, a little lighter up high, darker where damp
         const x = (si % GN) / K2, z = ((si / GN) | 0) / K2, patch = vnoise(x * 0.45, z * 0.45, 231), fleck = vnoise(x * 1.7, z * 1.7, 232);
         stone.copy(STONE_COOL).lerp(STONE_WARM, patch).multiplyScalar(0.92 + 0.14 * fleck);
         stone.multiplyScalar(1 + TUNE.terrain.heightTint * 0.6 * Math.max(-3, Math.min(5, W.G[si] / LH)));
         if (this.eco.length) stone.lerp(STONE_DAMP, Math.min(1, Math.max(0, (this.eco[i * 4] - 0.3) / 0.5)) * 0.6);
-        c.lerp(stone, rk);
+        c.lerp(stone, Math.min(1, rkC));
       }
       if (soil > 0) {
         const damp = this.eco.length ? Math.max(0, Math.min(1, (this.eco[i * 4] - 0.25) / 0.4)) : 0;
@@ -684,7 +764,7 @@ export class Terrain {
               parts.push(blockGeometry({
                 x: px + dx * (o - back) / 2, z: pz + dz * (o - back) / 2, ax, az, ox: dx, oz: dz,
                 along: half, across: (o + back) / 2 + 0.02, top: y - 0.015, bottom: foot - 0.25, lip: top,
-                seed: r(360 + k * 2 + side), tier: 1, wet: 1,
+                seed: r(360 + k * 2 + side), tier: 1, wet: 1, bare: W.isRock(tx, tz) ? 1 : 0,
               }));
             }
           }
@@ -703,9 +783,11 @@ export class Terrain {
         const rockFace = W.isRock(tx + dx, tz + dz);
         // a terrace step or a walled bank is built stone: no scree or ledges
         if (drop < (rockFace ? 1 : SCREE_MIN) || W.isPaddy(tx + dx, tz + dz) || riverWall(W, tx + dx, tz + dz, d ^ 1)) return;
+        // A rock plateau's face breaks into blocks of its stone standing a little out of it (see faceBlocks).
+        if (rockFace) faceBlocks(W, tx, tz, d, drop, parts);
         // Rock ledges standing out of a tall face, part way up: real relief (and a little overhang) on the cliff,
         // their tops mossy. From inside the higher tile, walk out until the ground drops below the ledge's height.
-        const ledges = hash3(tx, tz, d, 380) < 0.18 ? 2 : hash3(tx, tz, d, 381) < 0.55 ? 1 : 0;
+        const ledges = rockFace ? 0 : hash3(tx, tz, d, 380) < 0.18 ? 2 : hash3(tx, tz, d, 381) < 0.55 ? 1 : 0;
         for (let k = 0; k < ledges; k++) {
           const r = (salt: number) => hash3(tx, tz, d * 8 + k, salt);
           const t = 0.2 + 0.6 * r(382) - 0.5, base = W.topY(tx, tz), y = base + drop * LH * (0.35 + 0.35 * r(383));
@@ -719,10 +801,12 @@ export class Terrain {
           const across = 0.11 + 0.08 * r(384), along = 0.16 + 0.14 * r(385), height = 0.16 + 0.14 * r(386);
           parts.push(blockGeometry({
             x: fx - dx * across * 0.35, z: fz - dz * across * 0.35, ax: Math.abs(dz), az: Math.abs(dx), ox: -dx, oz: -dz,
-            along, across, top: y + height * 0.35, bottom: y - height * 0.65, lip: base + drop * LH, seed: r(387), tier: 1, wet: 0.55,
+            along, across, top: y + height * 0.35, bottom: y - height * 0.65, lip: base + drop * LH, seed: r(387), tier: 1,
+            wet: rockFace ? 0.2 : 0.55, bare: rockFace ? 1 : 0,
           }));
         }
-        const count = Math.min(rockFace ? 5 : 4, drop - (rockFace ? 0 : 1) + Math.floor(hash3(tx, tz, d, 301) * 2));
+        // (a rock face sheds more, and now and then a boulder)
+        const count = rockFace ? 3 + Math.min(4, drop) + Math.floor(hash3(tx, tz, d, 301) * 3) : Math.min(4, drop - 1 + Math.floor(hash3(tx, tz, d, 301) * 2));
         for (let k = 0; k < count; k++) {
           const r = (salt: number) => hash3(tx, tz, d * 8 + k, salt);
           // From a point on the shared edge, walk away from the cliff to where its face meets this tile's ground.
@@ -738,12 +822,13 @@ export class Terrain {
           x -= dx * out; z -= dz * out;
           const [fx, fz] = W.tileAt(x, z);
           if (!W.hasLand(fx, fz) || W.isPath(fx, fz) || W.wetAt(x, z) > 0.2) continue;
-          const size = (0.055 + 0.075 * r(304)) * (drop >= 3 ? 1.25 : 1);
+          const size = (0.055 + 0.075 * r(304)) * (drop >= 3 ? 1.25 : 1) * (rockFace && r(310) > 0.82 ? 1.9 : 1);
           const g = new THREE.IcosahedronGeometry(1, 0);
           g.scale(size, size * (0.55 + 0.25 * r(305)), size * (0.8 + 0.3 * r(306)));
           g.rotateY(r(307) * Math.PI * 2);
           g.translate(x, W.groundAt(x, z) + size * 0.2, z);
-          tint.copy(ROCK_MID).lerp(ROCK_TOP, r(308) * 0.6).multiplyScalar(0.9 + 0.2 * r(309));
+          if (rockFace) bareStone(tint, r(308)).multiplyScalar(0.85 + 0.25 * r(309));
+          else tint.copy(ROCK_MID).lerp(ROCK_TOP, r(308) * 0.6).multiplyScalar(0.9 + 0.2 * r(309));
           const colors = new Float32Array(g.attributes.position.count * 3);
           for (let i = 0; i < colors.length; i += 3) { colors[i] = tint.r; colors[i + 1] = tint.g; colors[i + 2] = tint.b; }
           g.setAttribute('color', new THREE.BufferAttribute(colors, 3));

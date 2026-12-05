@@ -138,6 +138,11 @@ export class World {
    * follows the same wandering outline as the plateau, so the stone meets the lip.
    */
   readonly rockS = new Float32Array(GN * GN);
+  /**
+   * How near each ground sample is to rock (0..1, derived by updatePlateau, never saved): the share of rock in a
+   * wider ring around it. Beside rock the soil is thin, so the turf there grows drier and sparser.
+   */
+  readonly rockNearS = new Float32Array(GN * GN);
   /** Sample block [x0, z0, x1, z1] (inclusive) the last settle wrote water into (everything outside is dry); null before the first. */
   waterBox: [number, number, number, number] | null = null;
   /** The water systems as the last settle left them, by fingerprint (see hydro.settle); null = work them all out. */
@@ -262,6 +267,8 @@ export class World {
   baseOf(x: number, z: number): Surface.Grass | Surface.Rock { return this.ground[this.idx(x, z)] === Surface.Rock ? Surface.Rock : Surface.Grass; }
   /** How much a world point is rock (0..1): see rockS. */
   rockAt(wx: number, wz: number) { return this.field(this.rockS, wx, wz); }
+  /** How near a world point is to rock (0..1): see rockNearS. */
+  rockNearAt(wx: number, wz: number) { return this.field(this.rockNearS, wx, wz); }
   isGravel(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Gravel; }
   /** A rice paddy on the tile. */
   isPaddy(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Paddy; }
@@ -447,10 +454,14 @@ export class World {
     const anyRock = this.surf.some((v, t) => this.land[t] > 0 && this.rockTile(t));
     const ragged = (v: number, x: number, z: number) => {
       if (v <= 0 || v >= 1) return v;
-      const n = 0.6 * vnoise(x * 2.1, z * 2.1, 91) + 0.4 * vnoise(x * 5.3, z * 5.3, 92) - 0.5;
-      const t = Math.min(1, Math.max(0, (v + n * 0.7 - 0.35) / 0.3));
+      // broad bays and points (a slow, warped noise), then a finer nibble
+      const qx = x + 0.6 * (vnoise(x * 0.5, z * 0.5, 93) - 0.5), qz = z + 0.6 * (vnoise(x * 0.5, z * 0.5, 94) - 0.5);
+      const n = 0.45 * vnoise(qx * 0.95, qz * 0.95, 95) + 0.33 * vnoise(x * 2.1, z * 2.1, 91) + 0.22 * vnoise(x * 5.3, z * 5.3, 92) - 0.5;
+      const t = Math.min(1, Math.max(0, (v + n * 0.8 - 0.35) / 0.3));
       return t * t * (3 - 2 * t);
     };
+    // a wider ring for how near rock is (thin soil beside it)
+    const NEAR = [0.35, 0.7].flatMap((r) => Array.from({ length: 8 }, (_, k) => [Math.cos((k + r) * Math.PI / 4) * r, Math.sin((k + r) * Math.PI / 4) * r]));
     const [WX, WZ] = World.warps(), T = TUNE.terrain, R = T.edgeSoftness;
     const RING = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * R, Math.sin(k * Math.PI / 4) * R]);
     const gx0 = Math.max(0, (tx0 - 1) * K2), gx1 = Math.min(GN - 1, (tx1 + 2) * K2), gz0 = Math.max(0, (tz0 - 1) * K2), gz1 = Math.min(GN - 1, (tz1 + 2) * K2);
@@ -469,6 +480,15 @@ export class World {
           if (l === hi) { rockHi += r; nHi++; }
         }
         rockLo = nLo ? rockLo / nLo : 0; rockHi = nHi ? rockHi / nHi : 0;
+        // (across a step, the other level counts as this point's own ground: a mesa's top is rock to its lip, and
+        // the meadow at its foot isn't thinned by the rock above)
+        let near = 0;
+        if (anyRock) {
+          const l0 = lv(wx, wz), r0 = rk(wx, wz);
+          for (const [ox, oz] of NEAR) near += lv(wx + ox, wz + oz) === l0 ? rk(wx + ox, wz + oz) : r0;
+          near /= NEAR.length;
+        }
+        this.rockNearS[i] = near;
         if (hi === lo) { this.plat[i] = lo * LH; this.lip[i] = lo * LH; this.rockS[i] = ragged(rockLo, x, z); continue; }
         const sheer = rockHi > 0.5 && !this.underWater(gx, gz);
         // Spread multi-level rises over a broader shoulder, instead of stretching one narrow face vertically
@@ -805,7 +825,7 @@ export class World {
    * be reshaped locally while the editor and its picking surfaces stay live. */
   copyBridgeTerrain(source: World) {
     for (const field of ['h', 'land', 'surf', 'ground', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
-      'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve'] as const) this[field].set(source[field]);
+      'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve', 'rockS', 'rockNearS'] as const) this[field].set(source[field]);
     this.waterBox = source.waterBox ? [...source.waterBox] : null;
     this.settleCache = null; // its water arrays are now another world's: work all of it out next time
     this.followed = false;

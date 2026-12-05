@@ -175,6 +175,7 @@ scene.add(water.group, features.group, ambient.group, life.group, windLeaves.gro
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
 grass.onPath = (x, z) => features.onPath(x, z);
+grass.onBare = (x, z) => features.onBare(x, z);
 grass.pending = (x, z) => features.queued(x, z);
 // once a queued repaint is done, the grass makes way where the paths' curves now reach
 features.onPainted = (areas) => grass.rebuildAreas(areas);

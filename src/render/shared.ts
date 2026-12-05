@@ -868,9 +868,20 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
       // sand under a low warm sun (the palette takes a faintly warm grey to beige and ochre)
       c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))), 0.55 * bare);
       c *= mix(vec3(1.0), vec3(0.92, 0.97, 1.08), bare);
-      // wet gullies where rain runs down the face, darker toward its foot
+      // wet gullies where rain runs down the face, darker toward its foot (on bare rock instead: dark streaks where
+      // water runs off the lip, each its own length, fading as it goes down; and lichen, pale or rusty, in patches
+      // on the drier, sunnier faces)
       float gully = vnoise(vec2(u * 2.6, band * 2.3 + 4.0));
-      if (gully > 0.78) c *= 1.0 - 0.28 * smoothstep(0.78, 0.9, gully) * (0.4 + 0.6 * below / ${LH});
+      if (gully > 0.78) c *= 1.0 - 0.28 * smoothstep(0.78, 0.9, gully) * (0.4 + 0.6 * below / ${LH}) * (1.0 - bare);
+      if (bare > 0.0) {
+        float sc = floor(u * 9.0), sx = u * 9.0 - sc, streak = hash2(vec2(sc, band + 41.0));
+        float len = ${LH} * (0.25 + 0.75 * hash2(vec2(sc, band + 43.0)));
+        float wide = 0.25 + 0.5 * hash2(vec2(sc, band + 47.0)), edgeU = abs(sx - 0.5) * 2.0;
+        if (streak > 0.72 && below < len && edgeU < wide + 0.25 * vnoise(vec2(u * 30.0, y * 12.0))) c *= 1.0 - 0.3 * bare * (1.0 - below / len);
+        float sunny = 0.5 + 0.5 * dot(normalize(n.xz + 1e-4), uFormDir), lich = vnoise(vec2(u * 4.0 + 7.0, y * 4.0 + band));
+        if (lich > 0.74 - 0.08 * sunny && hash2(floor(vec2(u, y) * uPPU)) > 0.3)
+          c = mix(c, hash2(vec2(floor(u * 2.0), band + 53.0)) > 0.8 ? vec3(0.62, 0.42, 0.26) : vec3(0.68, 0.68, 0.55), 0.55 * bare);
+      }
       // the turf overhangs the lip a little: a ragged shadow just under it
       if (bare < 0.5 && below < 0.035 + 0.03 * hash2(vec2(floor(u * uPPU / 2.0), band))) c *= 0.55;
       // the old ledge line at each level's foot still marks the levels

@@ -116,7 +116,7 @@ function paintGravel(W: World, tx: number, tz: number, put: (px: number, pz: num
 /** Does any of this tile's ground show rock (the rock study)? Its rock (or the stones off its edge) is painted. */
 function rockTile(W: World, tx: number, tz: number) {
   if (!W.hasLand(tx, tz)) return false;
-  for (let gz = tz * K2; gz <= (tz + 1) * K2; gz++) for (let gx = tx * K2; gx <= (tx + 1) * K2; gx++) if (W.rockS[gz * GN + gx] > 0.12) return true;
+  for (let gz = tz * K2; gz <= (tz + 1) * K2; gz++) for (let gx = tx * K2; gx <= (tx + 1) * K2; gx++) if (W.rockS[gz * GN + gx] > 0.12 || W.rockNearS[gz * GN + gx] > 0.08) return true;
   return false;
 }
 
@@ -134,13 +134,17 @@ function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: numbe
   const steep = new Map<number, boolean>();
   for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) {
     const px = tx * P + i, pz = tz * P + j, x = (px + 0.5) / P - HALF, z = (pz + 0.5) / P - HALF;
-    const edge = W.rockAt(x, z) + (vnoise(px / (2 * S), pz / (2 * S), 131) - 0.5) * 0.34;
+    // the edge with the turf: over how near the rock is (a band about a tile and a half wide), a broad wander into
+    // bays and points, and a finer nibble
+    const edge = W.rockNearAt(x, z) + (vnoise(px / (2 * S), pz / (2 * S), 131) - 0.5) * 0.24 + (vnoise(px / (10 * S), pz / (10 * S), 132) - 0.5) * 0.34;
     if (edge < 0.18) continue;
     const ck = ((pz >> 2) * PX + (px >> 2));
     let st = steep.get(ck);
     if (st === undefined) { st = W.slopeAt(x, z) > 0.85; steep.set(ck, st); }
     if (st) continue;
-    if (edge < 0.5) {
+    // small patches of the rock showing through the turf just off its edge
+    const patch = edge > 0.3 && edge < 0.5 && vnoise(px / (4 * S), pz / (4 * S), 173) > 0.66 - (edge - 0.3) * 0.5;
+    if (edge < 0.5 && !patch) {
       // loose stones off the edge, in the grass: a few small rounded ones, lit above and shaded below
       const sx = Math.floor(px / (3 * S)), sz = Math.floor(pz / (3 * S)), h = hash3(sx, sz, 0, 133);
       if (h > (edge - 0.18) * 1.3) continue;
@@ -151,6 +155,10 @@ function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: numbe
       put(px, pz, t.map((v) => v * k), PATH_BARE);
       continue;
     }
+    // near its edge the turf comes in: pockets of it in the slab, fewer further in (unpainted: the ground's own
+    // turf shows, in its season, and grass may grow there)
+    const inward = Math.max(0, Math.min(1, (edge - 0.5) / 0.25));
+    if (inward < 1 && vnoise(px / (5 * S), pz / (5 * S), 171) > 0.54 + 0.36 * inward) continue;
     // the slab: broad patches of one grey or another, paler where it weathers and greyer in the hollows
     const w = vnoise(px / (16 * S), pz / (16 * S), 139), weather = w > 0.62 ? 1.06 : w < 0.36 ? 0.93 : 1;
     const tone = Math.min(3, Math.floor(vnoise(px / (11 * S), pz / (11 * S), 153) * 4.4));
@@ -160,7 +168,10 @@ function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: numbe
     const bend = 6 * S * (vnoise(px / (20 * S), pz / (20 * S), 155) - 0.5), qx = px + bend, qz = pz - bend;
     const n1 = vnoise(qx / (10 * S), qz / (10 * S), 151) - 0.5, on1 = vnoise(px / (12 * S), pz / (12 * S), 157) > 0.42;
     const n2 = vnoise(qx / (4 * S), qz / (4 * S), 159) - 0.5, on2 = vnoise(px / (6 * S), pz / (6 * S), 161) > 0.68;
-    const crack = (on1 && Math.abs(n1) < 0.024) || (on2 && Math.abs(n2) < 0.03);
+    // (wider toward the edge, where the turf grows into them)
+    const widen = 1 + 1.6 * (1 - inward);
+    const crack = (on1 && Math.abs(n1) < 0.024 * widen) || (on2 && Math.abs(n2) < 0.03 * widen);
+    if (crack && inward < 1 && (on1 && Math.abs(n1) < 0.024 * (widen - 1) || on2 && Math.abs(n2) < 0.03 * (widen - 1))) continue;
     if (crack) {
       // a darker line of the rock itself, or grown with moss where it's damp and shaded
       const g = vnoise(px / (4 * S), pz / (4 * S), 143) + damp * 0.45;
@@ -171,6 +182,8 @@ function paintRock(W: World, tx: number, tz: number, put: (px: number, pz: numbe
       if (lichen > 0.8 && h > 0.45) c = h > 0.96 ? [176, 136, 92] : [186, 183, 152];
       else if (h < 0.018) c = c.map((v) => v * 0.8); // pits
     }
+    // the turf's edge hangs a little over the rock: a ragged line of shade just inside it
+    if ((edge < 0.535 || patch) && hash3(px, pz, 1, 147) < 0.8) c = c.map((v) => v * (patch ? 0.9 : 0.78));
     put(px, pz, c, PATH_BARE);
   }
 }
@@ -748,7 +761,8 @@ export class Features {
     for (const t of this.settled) {
       const x = t % N, z = (t / N) | 0;
       // (path tiles too: tufts stand on their unpainted ground, and on the turf edge, which waited for the paint)
-      if (W.hasLand(x, z) && (W.isPath(x, z) || W.isCanal(x, z) || (W.surface(x, z) === Surface.Grass && (this.net.bins[t].length || this.canals.bins[t].length)))) mask[t] = 1;
+      // (and rock: where the turf shows through its edge is read from the paint)
+      if (W.hasLand(x, z) && (W.isPath(x, z) || W.isCanal(x, z) || rockTile(W, x, z) || (W.surface(x, z) === Surface.Grass && (this.net.bins[t].length || this.canals.bins[t].length)))) mask[t] = 1;
     }
     this.settled.clear();
     const areas = tileRegions(mask), dirty = new Set<number>();
@@ -936,6 +950,13 @@ export class Features {
     const d = this.paths.img.data;
     for (let j = 0; j < P; j++) for (let i = (tz * P + j) * PX + tx * P, e = i + P; i < e; i++) if (d[i * 4 + 3]) return true;
     return false;
+  }
+  /** Is this point painted bare rock (PATH_BARE)? */
+  onBare(x: number, z: number) {
+    const px = Math.floor((x + HALF) * P), pz = Math.floor((z + HALF) * P);
+    if (px < 0 || pz < 0 || px >= PX || pz >= PX) return false;
+    const a = this.paths.img.data[(pz * PX + px) * 4 + 3];
+    return a > 0 && 255 - a >= PATH_BARE;
   }
   /** Is this point painted (a path, gravel, a field, a landing's worn patch)? Grass keeps off it, but for a dirt path's turf edge. */
   onPath(x: number, z: number) {
