@@ -125,7 +125,6 @@ export interface Call {
 export const CALLS: readonly Call[] = [
   { id: 'sparrow', from: 'village', every: [5, 13], when: (w) => (w.hour === 'day' || w.hour === 'dawn') && w.sky !== 'rain' },
   { id: 'uguisu', from: 'forest', every: [9, 22], when: (w) => w.season === 'spring' && (w.hour === 'dawn' || w.hour === 'day') && w.sky === 'clear' },
-  { id: 'kite', from: 'air', every: [25, 60], when: (w) => w.hour === 'day' && (w.sky === 'clear' || w.sky === 'wind') },
   { id: 'crow', from: 'air', every: [16, 40], when: (w) => w.hour === 'dusk' && w.sky !== 'rain' },
   { id: 'higurashi', from: 'forest', every: [6, 13], when: (w) => w.season === 'summer' && (w.hour === 'dusk' || w.hour === 'dawn') && w.sky !== 'rain' },
   { id: 'owl', from: 'forest', every: [18, 45], when: (w) => w.hour === 'night' && w.sky !== 'rain' },

@@ -94,11 +94,6 @@ export const PLACES: Record<string, Sound> = {
     t.add(tone(1.05, () => f, (s) => smooth(0, 0.85, s) ** 1.6 * smooth(0, 0.06, 1.05 - s), [1, 0.02]), 0.02, 0.75);
     t.add(chirp(0.1, 2050 * k, 2500 * k), 1.12, 0.9); t.add(chirp(0.15, 2900 * k, 3900 * k, 4300 * k), 1.235, 1); t.add(chirp(0.22, 3300 * k, 1900 * k, 2100 * k), 1.4, 0.85);
   }) },
-  kite: { label: 'Black kite', when: 'High over open land, clear days', group: 'Creatures', takes: 3, hard: true, make: one(2.6, -25, (t, r) => {
-    const f = 2700 * between(r, 0.95, 1.05); // piiii—hyorororo
-    t.add(tone(2.2, (s) => f * (1 + 0.16 * smooth(0, 0.5, s) - 0.4 * smooth(0.75, 2.2, s)) * (1 + (s > 0.8 ? 0.045 * Math.sin((s - 0.8) * 6.283 * 9.5) : 0)), (s) => smooth(0, 0.2, s) * smooth(0, 0.5, 2.2 - s) * (s > 0.8 ? 0.62 + 0.38 * Math.cos((s - 0.8) * 6.283 * 9.5) : 1), [1, 0.1, 0.03]), 0.05, 1, 0.3);
-    far(t, 3800);
-  }) },
   crow: { label: 'Crow', when: 'Dusk, toward the hills', group: 'Creatures', takes: 3, hard: true, make: one(1.9, -25, (t, r) => {
     const f = between(r, 440, 520); let at = 0.03;
     for (let i = 0; i < 2 + Math.floor(r() * 2); i++) {
