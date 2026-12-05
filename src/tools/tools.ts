@@ -6,7 +6,7 @@ import { makeRng, U } from '../render/shared';
 import type { Aim } from '../render/see';
 import { BridgeKind, bridgeUnderpass, deckCode, linkBit, pickDeck, straightDeck, type BridgeTile, type DeckProfile } from '../world/bridges';
 import { pickStoneDeck } from '../world/stoneBridge';
-import { Editor } from '../world/edit';
+import { Editor, WATER_R } from '../world/edit';
 import type { Features } from '../world/features';
 import { GridStroke } from './gridStroke';
 import { keyOf, newSeed, Objects, type Rec } from '../world/objects';
@@ -318,10 +318,20 @@ export class Tools {
    */
   private aimNow(): Aim | null {
     if (this._paused || !this.pointer || (this.tool === null && !this.grab?.moving)) return null;
-    const erase = this.tool === 'delete', on = erase && this.hovered && this.objects.modelOf(this.hovered.id);
+    const t = this.tool, erase = t === 'delete', on = erase && this.brush === 0 && this.hovered && this.objects.modelOf(this.hovered.id);
     if (on) return { box: this.aimBox.setFromObject(on.root) };
+    // the thing being placed (or carried): the hole clears all of it, from its foot (it's never cut itself, and
+    // whatever stands in its way is what most wants seeing through)
+    if (this.ghost) {
+      const b = this.aimBox.setFromObject(this.ghost.model.root), at = b.getCenter(new THREE.Vector3()).setY(b.min.y);
+      return { at, reach: Math.hypot(b.max.x - b.min.x, b.max.z - b.min.z) / 2 };
+    }
     const at = erase ? this.aimDeck ?? this.aimGround : this.aimGround;
-    return at ? { at } : null;
+    if (!at) return null;
+    // a brush: the hole clears all it reaches (land brushes count whole tiles, round from the one under the cursor)
+    const reach = t === 'susuki' || t === 'wildflowers' ? PLANT_BRUSH[this.brush]
+      : isWorldTool(t) || erase ? (WATER_R[this.brush] ?? 0) + (this.brush ? 0.5 : 0.7) : t ? BRUSH[this.brush] : 0;
+    return { at, reach };
   }
 
   private step() {

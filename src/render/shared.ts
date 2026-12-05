@@ -153,10 +153,11 @@ export const U = {
   uBuildA: { value: null as THREE.Texture | null }, uBuildB: { value: null as THREE.Texture | null }, uBuildOn: { value: 0 },
   uBuildClock: { value: 0 }, uBuildIn: { value: 0.3 }, uBuildOut: { value: 0.55 }, uBuildDrop: { value: 0.35 },
   uBuildSquash: { value: 0.03 }, uBuildBand: { value: 0.35 }, uBuildCalm: { value: 0 }, uBuildDamp: { value: 0.75 },
-  // the see-through hole (render/see.ts): what the cursor works on, the camera's forward, how far the hole reaches
-  // across the view, where its dithered edge starts (a share of that), how much of it shows, and what's never cut:
-  // anything less than uSeeNear nearer the camera than uSeeAt, or lower than uSeeFloor
-  uSeeAt: { value: new THREE.Vector3() }, uSeeView: { value: new THREE.Vector3(0, -1, 0) }, uSeeR: { value: 2.3 },
+  // the see-through hole (render/see.ts): what the cursor works on, the camera's forward, how far across the view
+  // it's cut through (uSeeCore: what the work covers) and its dithered rim reaches past that (uSeeR), where the
+  // rim's dither starts (a share of it), how much of it shows, and what's never cut: anything less than uSeeNear
+  // nearer the camera than uSeeAt, or lower than uSeeFloor
+  uSeeAt: { value: new THREE.Vector3() }, uSeeView: { value: new THREE.Vector3(0, -1, 0) }, uSeeR: { value: 2.3 }, uSeeCore: { value: 0 },
   uSeeEdge: { value: 0.12 }, uSeeOn: { value: 0 }, uSeeNear: { value: 0 }, uSeeFloor: { value: 0 },
   // the ground's height (render/see.ts), and world xz → its texture coordinates (scale, offset)
   uSeeGround: { value: null as THREE.Texture | null }, uSeeGroundXf: { value: new THREE.Vector2(0, 0) },
@@ -203,7 +204,7 @@ ${DITHER}
  * edge is a crisp lattice like the light bands'). A placement ghost (NO_SEE) is never cut.
  */
 const SEE_HEAD = `uniform vec3 uSeeAt; uniform vec3 uSeeView; uniform float uSeeR; uniform float uSeeEdge; uniform float uSeeOn;
-uniform float uSeeNear; uniform float uSeeFloor; uniform sampler2D uSeeGround; uniform vec2 uSeeGroundXf;
+uniform float uSeeNear; uniform float uSeeFloor; uniform float uSeeCore; uniform sampler2D uSeeGround; uniform vec2 uSeeGroundXf;
 `;
 const SEE_BODY = `
 #ifndef NO_SEE
@@ -212,7 +213,7 @@ const SEE_BODY = `
     float toward = -dot(seeD, uSeeView), across = length(seeD + toward * uSeeView);
     // a ragged rim, not a ring: the reach wavers with noise fixed to the surfaces (so it doesn't crawl as the hole
     // moves), and the dither thins out over most of the radius
-    float reach = across / uSeeR + 0.38 * (vnoise(vWPos.xz * 1.3 + vWPos.y * 0.9) - 0.5) + 0.12 * (vnoise(vWPos.xz * 4.1 - vWPos.y * 3.3) - 0.5);
+    float reach = max(0.0, across - uSeeCore) / uSeeR + 0.38 * (vnoise(vWPos.xz * 1.3 + vWPos.y * 0.9) - 0.5) + 0.12 * (vnoise(vWPos.xz * 4.1 - vWPos.y * 3.3) - 0.5);
     float seeCut = uSeeOn * pow(1.0 - smoothstep(uSeeEdge, 1.0, reach), 1.6)
       * smoothstep(uSeeNear + 0.15, uSeeNear + 0.45, toward) * smoothstep(uSeeFloor + 0.2, uSeeFloor + 0.45, vWPos.y);
     // only where the view, followed down past this surface to the target's foot, comes out over open ground: a

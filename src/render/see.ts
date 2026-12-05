@@ -7,9 +7,21 @@ import { U } from './shared';
  * What the cursor works on, for the see-through hole: a spot (on the ground, or a bridge deck), or an object, by
  * its box. Around it, whatever stands nearer the camera and higher up is cut away in the toon shader (render/shared
  * SEE_BODY), so work behind a house, a tree or a rise needs no turn of the island. An object is never cut by its
- * own hole: the hole starts past its front and above its foot.
+ * own hole: the hole starts past its front and above its foot. The hole is cut clean over what the work covers (a
+ * brush's reach, the thing being placed) and thins out in a soft rim past that.
  */
-export type Aim = { at: THREE.Vector3 } | { box: THREE.Box3 };
+export type Aim = { at: THREE.Vector3; reach?: number } | { box: THREE.Box3 };
+
+const STORE = 'niwa:seeThrough';
+/** The player's switch for the hole (More menu), remembered. */
+export const seeThrough = (() => {
+  let on = true;
+  try { on = localStorage.getItem(STORE) !== '0'; } catch { /* storage unavailable */ }
+  return {
+    get on() { return on; },
+    set on(v: boolean) { on = v; try { localStorage.setItem(STORE, v ? '1' : '0'); } catch { /* ignore */ } },
+  };
+})();
 
 const view = new THREE.Vector3(), mid = new THREE.Vector3(), corner = new THREE.Vector3();
 
@@ -50,10 +62,10 @@ export function updateSee(dt: number, aim: Aim | null, cam: THREE.Camera, off: b
   cam.getWorldDirection(view);
   U.uSeeView.value.copy(view);
   U.uSeeEdge.value = S.edge;
-  if (off || !S.on) { U.uSeeOn.value = 0; return false; }
+  if (off || !S.on || !seeThrough.on) { U.uSeeOn.value = 0; return false; }
   if (aim || U.uSeeOn.value > 0) readGround(land.world, land.version);
   if (aim && 'at' in aim) {
-    U.uSeeAt.value.copy(aim.at); U.uSeeNear.value = 0; U.uSeeFloor.value = aim.at.y; U.uSeeR.value = S.radius;
+    U.uSeeAt.value.copy(aim.at); U.uSeeNear.value = 0; U.uSeeFloor.value = aim.at.y; U.uSeeCore.value = aim.reach ?? 0;
   } else if (aim) {
     // from the object's middle: how far it reaches toward the camera, and across the view
     const b = aim.box;
@@ -65,9 +77,9 @@ export function updateSee(dt: number, aim: Aim | null, cam: THREE.Camera, off: b
       near = Math.max(near, toward);
       across = Math.max(across, corner.addScaledVector(view, toward).length());
     }
-    U.uSeeAt.value.copy(mid); U.uSeeNear.value = near; U.uSeeFloor.value = b.min.y;
-    U.uSeeR.value = Math.max(S.radius, across * 0.8);
+    U.uSeeAt.value.copy(mid); U.uSeeNear.value = near; U.uSeeFloor.value = b.min.y; U.uSeeCore.value = across;
   }
+  U.uSeeR.value = S.radius;
   const to = aim ? 1 : 0, now = U.uSeeOn.value;
   if (now === to) return false;
   U.uSeeOn.value = to > now ? Math.min(to, now + dt / S.fadeIn) : Math.max(to, now - dt / S.fadeOut);
