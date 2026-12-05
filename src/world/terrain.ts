@@ -8,6 +8,7 @@ import { brinkOffset, steppedRows } from './water';
 import { ecologyTint, type Conditions, type Ecology } from './ecology';
 import { fallWetness, rimBlocks, rimSlabs, type RimBlock, type RimSlab } from './rimRocks';
 import { settle } from './settle';
+import { angularStone } from './stones';
 import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
 
 /** Ground vertices per tile edge: one per plateau-field sample, so cliff faces have shape. */
@@ -155,6 +156,48 @@ function blockGeometry(b: RimBlock) {
   });
 }
 
+/**
+ * Stones along a rock's edge with the meadow on its level, in tile (tx, tz): big ones half sunk in the turf at
+ * the edge, smaller ones and then pebbles spilling out from it and thinning over about a tile, as rock breaks up
+ * and its rubble lies in the grass (how near the rock is: World.rockNearS).
+ */
+function edgeStones(W: World, tx: number, tz: number, parts: THREE.BufferGeometry[]) {
+  const x0 = tx - HALF, z0 = tz - HALF;
+  let lo = 1, hi = 0;
+  for (const [u, v] of [[0.5, 0.5], [0, 0], [1, 0], [0, 1], [1, 1]]) { const n = W.rockNearAt(x0 + u, z0 + v); lo = Math.min(lo, n); hi = Math.max(hi, n); }
+  if (hi < 0.04 || lo > 0.9) return;
+  const tone = new THREE.Color();
+  for (let k = 0; k < 26; k++) {
+    const r = (salt: number) => hash3(tx, tz, k, salt);
+    const x = x0 + 0.04 + 0.92 * r(601), z = z0 + 0.04 + 0.92 * r(602), near = W.rockNearAt(x, z);
+    if (near < 0.03 || near > 0.85) continue;
+    // most along the edge itself, thinning out into the meadow and in onto the rock
+    const p = near < 0.42 ? Math.pow(near / 0.42, 0.6) : (0.85 - near) / 0.43;
+    if (r(603) > p * 0.85) continue;
+    const [fx, fz] = W.tileAt(x, z);
+    if (!W.hasLand(fx, fz) || W.isWater(fx, fz) || W.isPath(fx, fz) || W.isPaddy(fx, fz) || W.isGravel(fx, fz) || W.pinned[W.idx(fx, fz)] ||
+        !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.2 || W.slopeAt(x, z) > 0.6 || W.onStairs(x, z)) continue;
+    // big ones only near the edge; further out, smaller, and pebbles at the far end
+    const kind = r(604), big = near > 0.25 && kind < 0.3, mid = !big && kind < 0.55 + 0.3 * near;
+    const size = big ? 0.16 + 0.16 * r(605) ** 1.5 : mid ? 0.06 + 0.06 * r(605) : 0.025 + 0.025 * r(605);
+    bareStone(tone, r(606)).multiplyScalar(0.92 + 0.18 * r(607));
+    const turn = r(611) * Math.PI * 2;
+    parts.push(angularStone({
+      x, y: W.groundAt(x, z), z, w: size * (0.85 + 0.45 * r(608)), d: size * (0.7 + 0.4 * r(609)), h: size * (big ? 0.8 + 0.5 * r(610) : 0.6 + 0.5 * r(610)),
+      turn, lean: (r(612) - 0.5) * 0.35, seed: r(613), tone, bury: big ? 0.25 + 0.2 * r(614) : 0.2 + 0.2 * r(614),
+      cut: 0.35 + 0.4 * r(615), taper: 0.65 + 0.3 * r(616), moss: big && r(617) < 0.5 ? 0.25 + 0.3 * r(618) : 0,
+    }));
+    // a big one has broken bits lying around its foot
+    if (big) for (let j = 0, n = 1 + Math.floor(r(619) * 3.5); j < n; j++) {
+      const a = turn + j * 2.1 + r(620 + j), dist = size * (1.05 + 0.4 * r(625 + j)), cs = size * (0.18 + 0.22 * r(630 + j));
+      const cx = x + Math.cos(a) * dist, cz = z + Math.sin(a) * dist;
+      if (!W.onDrawnLand(cx, cz) || W.wetAt(cx, cz) > 0.2) continue;
+      parts.push(angularStone({ x: cx, y: W.groundAt(cx, cz), z: cz, w: cs, d: cs * (0.7 + 0.4 * r(635 + j)), h: cs * (0.6 + 0.5 * r(640 + j)),
+        turn: r(645 + j) * 6.3, lean: (r(650 + j) - 0.5) * 0.5, seed: r(655 + j), tone, bury: 0.2, cut: 0.5, taper: 0.7 }));
+    }
+  }
+}
+
 /** Lattice cells per tile along a rock face, and the most one block spans. */
 const FACE_CELLS = 3, FACE_MAX = 5;
 /**
@@ -171,7 +214,19 @@ function faceBlocks(W: World, tx: number, tz: number, d: number, drop: number, p
     const x = alongX ? k : tx, z = alongX ? tz : k;
     return W.hasLand(x, z) && W.isRock(x + dx, z + dz) && W.level(x + dx, z + dz) - W.level(x, z) >= 1;
   };
-  const isStart = (i: number) => ((i % FACE_MAX) + FACE_MAX) % FACE_MAX === 0 || hash3(key, i, 0, 521) < 0.45;
+  // where the face turns a corner (its run ends here), a big stone wraps the corner, standing to the lip
+  for (const end of [-1, 1]) {
+    if (faceAt(k0 + end) || hash3(key, k0 * 2 + end, 0, 551) > 0.75) continue;
+    const r = (salt: number) => hash3(key, k0 * 2 + end, 1, salt);
+    const t = end * 0.5 - end * (0.08 + 0.06 * r(552));
+    const cx = tx - HALF + 0.5 + dx * 0.5 + Math.abs(dz) * t, cz = tz - HALF + 0.5 + dz * 0.5 + Math.abs(dx) * t, size = 0.24 + 0.1 * r(553);
+    const tone = bareStone(new THREE.Color(), r(554)).multiplyScalar(0.9 + 0.2 * r(555));
+    // (a chunk of the corner, sunk into it: its top just under the lip, a lower one under it on a tall face)
+    const h = Math.min(lip - base + 0.08, 0.85) * (0.75 + 0.2 * r(557));
+    parts.push(angularStone({ x: cx + dx * size * 0.6, y: lip - 0.03 - h, z: cz + dz * size * 0.6, w: size, d: size * (0.9 + 0.2 * r(556)), h,
+      turn: Math.atan2(-dx, -dz) + (r(558) - 0.5) * 0.8, lean: (r(559) - 0.3) * 0.12, seed: r(560), tone, cut: 0.75, taper: 0.8 + 0.15 * r(561), brow: 0.25, moss: r(562) < 0.4 ? 0.4 : 0 }));
+  }
+  const isStart = (i: number) => ((i % FACE_MAX) + FACE_MAX) % FACE_MAX === 0 || hash3(key, i, 0, 521) < 0.32;
   const seen = new Set<number>();
   for (let i = k0 * FACE_CELLS; i < (k0 + 1) * FACE_CELLS; i++) {
     let s = i, e = i + 1;
@@ -188,7 +243,7 @@ function faceBlocks(W: World, tx: number, tz: number, d: number, drop: number, p
     if (r(522) < 0.12) continue; // a stretch of plain face between
     const gap = 0.02 + 0.03 * r(523), along = (b - a) / 2 - gap;
     // most reach to just under the lip; some stop short, a step down in the face
-    const top = r(524) < 0.28 ? base + (lip - base) * (0.45 + 0.3 * r(525)) : lip - 0.015 - 0.09 * r(526);
+    const top = r(524) < 0.3 ? base + (lip - base) * (0.45 + 0.3 * r(525)) : lip - 0.015 - 0.1 * r(526);
     const bottom = base - 0.08, y = (top + bottom) / 2, reach = 0.025 + 0.09 * r(527) ** 1.5, across = 0.14 + 0.08 * r(528);
     // the face at this block's middle height: walk out from inside the rock until the ground drops below it
     const t = mid - k0 - 0.5;
@@ -199,16 +254,31 @@ function faceBlocks(W: World, tx: number, tz: number, d: number, drop: number, p
       found = W.groundAt(fx, fz) < y;
     }
     if (!found) continue;
-    const block = (bottom: number, top: number, reach: number, along: number, shift: number, seed: number) => parts.push(blockGeometry({
-      x: fx - dx * (reach - across) + Math.abs(dz) * shift, z: fz - dz * (reach - across) + Math.abs(dx) * shift,
-      ax: Math.abs(dz), az: Math.abs(dx), ox: -dx, oz: -dz, along, across, top, bottom, lip, seed, tier: 1, wet: 0, bare: 1,
-    }));
-    // often in two beds, one over the other, standing out by different amounts (a bedding joint across the face)
-    if (top - bottom > 0.5 && r(530) < 0.55) {
-      const split = bottom + (top - bottom) * (0.35 + 0.3 * r(531)), upper = along * (0.7 + 0.3 * r(532));
-      block(bottom, split, reach, along, 0, r(529));
-      block(split + 0.01, top, Math.max(0.01, reach + (r(533) - 0.5) * 0.12), upper, (r(534) - 0.5) * (along - upper) * 2, r(535));
-    } else block(bottom, top, reach, along, 0, r(529));
+    // each an angular stone (see stones): turned and leaning a little its own way, often with a sloped brow, so
+    // its planes and its neighbours' catch the light differently; moss on some tops
+    const tone = new THREE.Color(), face = Math.atan2(-dx, -dz);
+    const block = (bottom: number, top: number, reach: number, along: number, shift: number, seed: number) => {
+      const q = (salt: number) => hash3(seed * 1000, salt, 0, 541);
+      bareStone(tone, q(1)).multiplyScalar(0.84 + 0.28 * q(2));
+      parts.push(angularStone({
+        x: fx - dx * (reach - across) + Math.abs(dz) * shift, y: bottom, z: fz - dz * (reach - across) + Math.abs(dx) * shift,
+        w: along, h: top - bottom, d: across, turn: face + (q(3) - 0.5) * 0.45, lean: (q(4) - 0.4) * 0.12, seed,
+        tone, cut: 0.35 + 0.35 * q(5), taper: 0.8 + 0.15 * q(6), brow: q(7) < 0.55 ? 0.15 + 0.3 * q(8) : 0,
+        moss: q(9) < 0.35 ? 0.25 + 0.4 * q(10) : 0,
+      }));
+    };
+    // mostly in beds, one over another (two, or three on a tall face), each standing out by its own amount and a
+    // little shorter or shifted along (bedding joints across the face), so the face reads as stacked blocks
+    const beds = top - bottom > 1.05 && r(536) < 0.6 ? 3 : top - bottom > 0.45 && r(530) < 0.8 ? 2 : 1;
+    let from = bottom, out = reach, len = along, at = 0;
+    for (let b = 0; b < beds; b++) {
+      const to = b === beds - 1 ? top : from + (top - from) * (1 / (beds - b)) * (0.75 + 0.5 * hash3(key, s, b, 531));
+      block(from, to, out, len, at, hash3(key, s, b, 529));
+      from = to + 0.01;
+      const shorter = len * (0.72 + 0.28 * hash3(key, s, b, 532));
+      at += (hash3(key, s, b, 534) - 0.5) * (len - shorter) * 2; len = shorter;
+      out = Math.max(0.01, out + (hash3(key, s, b, 533) - 0.55) * 0.12);
+    }
   }
 }
 
@@ -775,6 +845,7 @@ export class Terrain {
           if (!Number.isNaN(wy)) stone(x, z, wy - size * 0.15, size, 0.6, tx * 11 + tz * 173 + d * 5);
         }
       }
+      if (W.hasLand(tx, tz)) edgeStones(W, tx, tz, parts);
       if (!W.hasLand(tx, tz) || W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPath(tx, tz) || W.isPaddy(tx, tz) ||
           W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz)) continue;
       DIRS.forEach(([dx, dz], d) => {

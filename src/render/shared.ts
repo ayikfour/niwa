@@ -868,6 +868,8 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
       // sand under a low warm sun (the palette takes a faintly warm grey to beige and ochre)
       c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))), 0.55 * bare);
       c *= mix(vec3(1.0), vec3(0.92, 0.97, 1.08), bare);
+      // (a rock face stands mostly behind its blocks: darker, so the joints between them read as gaps)
+      c *= 1.0 - 0.28 * bare;
       // wet gullies where rain runs down the face, darker toward its foot (on bare rock instead: dark streaks where
       // water runs off the lip, each its own length, fading as it goes down; and lichen, pale or rusty, in patches
       // on the drier, sunnier faces)
