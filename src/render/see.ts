@@ -42,13 +42,26 @@ const ground = (() => {
 })();
 
 /** Sample the ground again (only while the hole's in use, and only after the ground changed shape). */
+/**
+ * Sample the ground again (only while the hole's in use, and only after the ground changed shape). Each sample
+ * keeps the highest ground within one sample of it: between samples the drawn ground is finer than the map (a
+ * cliff's lip is sharper than a straight line from its top to its foot), and a map that read it low would let the
+ * hole open onto a rise's inside in a thin strip along its edge. Read high, the edge just stays drawn.
+ */
+const raw = new Uint8Array(GG * GG);
 function readGround(W: World, version: number) {
   if (version === ground.version) return;
   ground.version = version;
-  const d = ground.data;
   for (let gz = 0; gz < GG; gz++) for (let gx = 0; gx < GG; gx++) {
     const y = W.surfaceY(gx / GK - HALF, gz / GK - HALF);
-    d[gz * GG + gx] = y === -Infinity ? 255 : Math.max(0, Math.min(255, Math.round((y + 2) * 25.5)));
+    raw[gz * GG + gx] = y === -Infinity ? 255 : Math.max(0, Math.min(255, Math.round((y + 2) * 25.5)));
+  }
+  const d = ground.data;
+  for (let gz = 0; gz < GG; gz++) for (let gx = 0; gx < GG; gx++) {
+    let m = 0;
+    for (let z = Math.max(0, gz - 1); z <= Math.min(GG - 1, gz + 1); z++)
+      for (let x = Math.max(0, gx - 1); x <= Math.min(GG - 1, gx + 1); x++) m = Math.max(m, raw[z * GG + x]);
+    d[gz * GG + gx] = m;
   }
   ground.texture.needsUpdate = true;
 }
