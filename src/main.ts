@@ -1,4 +1,5 @@
 import { TUNE } from './tune';
+import { updateSee } from './render/see';
 import type { createWorldPanels as CreateWorldPanels } from './ui/worldPanel';
 import * as THREE from 'three';
 import './style.css';
@@ -1128,6 +1129,7 @@ function frame(now: number) {
   const thumbMs = performance.now() - thumbStart;
   updateSky(dt);
   tools.update();
+  if (updateSee(dt, tools.aim, rig.renderCam, filming || tools.paused, { world, version: terrain.version })) pacer.busy(performance.now());
   editLog?.tick(now, tools.pressing);
   // mid-stroke the land refreshes a few times a second (the diff gathers every tile painted in between), so
   // a drag never rebuilds on every frame; it catches up the moment the stroke ends

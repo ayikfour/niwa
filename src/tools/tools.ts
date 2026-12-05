@@ -3,9 +3,10 @@ import type { Model } from '../objects/build';
 import { ITEMS, type ItemId } from '../objects/catalog';
 import type { CameraRig } from '../render/camera';
 import { makeRng, U } from '../render/shared';
+import type { Aim } from '../render/see';
 import { BridgeKind, bridgeUnderpass, deckCode, linkBit, pickDeck, straightDeck, type BridgeTile, type DeckProfile } from '../world/bridges';
 import { pickStoneDeck } from '../world/stoneBridge';
-import { Editor } from '../world/edit';
+import { Editor, WATER_R } from '../world/edit';
 import type { Features } from '../world/features';
 import { GridStroke } from './gridStroke';
 import { keyOf, newSeed, Objects, type Rec } from '../world/objects';
@@ -118,6 +119,12 @@ export class Tools {
   /** What the cursor is over (for the hint by the cursor): an object, or a bridge. */
   hovered: Rec | null = null;
   hoveredBridge = false;
+  /** What the cursor works on, for the see-through hole (render/see.ts); null when it's on nothing. */
+  aim: Aim | null = null;
+  /** This frame's ground under the cursor, and the bridge deck it's over. */
+  private aimGround: THREE.Vector3 | null = null;
+  private aimDeck: THREE.Vector3 | null = null;
+  private readonly aimBox = new THREE.Box3();
   onChange?: () => void;
 
   private seed = newSeed();
@@ -138,6 +145,12 @@ export class Tools {
     /** Rice bund strokes: raising bunds, or (begun on one) taking them away. */
     azeOn?: boolean } | null = null;
   private shift = false;
+  /**
+   * Alt (⌥) held with a tool in hand: the cursor sinks through the first ground it meets, a rise's top or face, to
+   * the lower ground behind it that the rise hides (the see-through hole opens there, render/see.ts).
+   */
+  private alt = false;
+  private get sink() { return this.alt && this.tool !== null; }
   private readonly editor: Editor;
   /** Called whenever the land changes (terrain, water, paths, fences need rebuilding). */
   onWorld?: () => void;
@@ -190,17 +203,21 @@ export class Tools {
     this.hideOverlay();
 
     // Registered before the camera's listeners, so a press on an object can claim the drag.
-    el.addEventListener('pointermove', (e) => { if (this.paused) return; this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey; });
+    el.addEventListener('pointermove', (e) => { if (this.paused) return; this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey; this.alt = e.altKey; });
     el.addEventListener('pointerleave', () => { if (!this.down && !this.grab && !this.bridgeGrab) this.pointer = null; });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     // Shift held (straight strokes: a path, fence or bund locks to one axis): read on the press and as the key goes
     // down or up, not only when the pointer moves, so it holds from a stroke's first step and can be pressed mid-drag
-    const shiftKey = (e: KeyboardEvent) => { if (e.key === 'Shift') this.shift = e.type === 'keydown'; };
+    // (Alt too, to sink through a rise; kept from focusing the browser's menu bar)
+    const shiftKey = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') this.shift = e.type === 'keydown';
+      if (e.key === 'Alt') { this.alt = e.type === 'keydown'; if (this.tool !== null) e.preventDefault(); }
+    };
     addEventListener('keydown', shiftKey); addEventListener('keyup', shiftKey);
-    addEventListener('blur', () => { this.shift = false; });
+    addEventListener('blur', () => { this.shift = false; this.alt = false; });
     el.addEventListener('pointerdown', (e) => {
       if (this.paused) return;
-      this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey;
+      this.pointer = { x: e.clientX, y: e.clientY }; this.shift = e.shiftKey; this.alt = e.altKey;
       if (e.button === 2) { this.deleteOnce(); return; }
       if (e.button !== 0) return;
       if (!this.tool) { this.press(e); return; }
@@ -289,6 +306,35 @@ export class Tools {
 
   // ---------- per frame ----------
   update() {
+    this.aimGround = this.aimDeck = null;
+    this.step();
+    this.aim = this.aimNow();
+  }
+
+  /**
+   * The hole opens only while there's work in hand (a tool, or an object being carried), never just looking around
+   * with the hand. It goes where that work lands: the ground (or deck) a tool would act on, whatever's in front;
+   * for the eraser, the object it's over (what's in front of that, never the object itself).
+   */
+  private aimNow(): Aim | null {
+    if (this._paused || !this.pointer || (this.tool === null && !this.grab?.moving)) return null;
+    const t = this.tool, erase = t === 'delete', on = erase && this.brush === 0 && this.hovered && this.objects.modelOf(this.hovered.id);
+    if (on) return { box: this.aimBox.setFromObject(on.root) };
+    // the thing being placed (or carried): the hole clears all of it, from its foot (it's never cut itself, and
+    // whatever stands in its way is what most wants seeing through)
+    if (this.ghost) {
+      const b = this.aimBox.setFromObject(this.ghost.model.root), at = b.getCenter(new THREE.Vector3()).setY(b.min.y);
+      return { at, reach: Math.hypot(b.max.x - b.min.x, b.max.z - b.min.z) / 2 };
+    }
+    const at = erase ? this.aimDeck ?? this.aimGround : this.aimGround;
+    if (!at) return null;
+    // a brush: the hole clears all it reaches (land brushes count whole tiles, round from the one under the cursor)
+    const reach = t === 'susuki' || t === 'wildflowers' ? PLANT_BRUSH[this.brush]
+      : isWorldTool(t) || erase ? (WATER_R[this.brush] ?? 0) + (this.brush ? 0.5 : 0.7) : t ? BRUSH[this.brush] : 0;
+    return { at, reach };
+  }
+
+  private step() {
     const sel = this.selected, held = this.grab?.moving || this.bridgeGrab;
     this.gizmo.update(!this.tool && sel && (ITEMS[sel.item].adapts || ITEMS[sel.item].shaped) && !ITEMS[sel.item].grid && !held && this.objects.has(sel.id) ? sel : null);
     const house = !this.tool && sel && ITEMS[sel.item].sized && !held && this.objects.has(sel.id) ? sel : null, resized = this.houseGizmo.candidate;
@@ -301,6 +347,7 @@ export class Tools {
     }
     this.houseGizmo.update(house, house ? this.objects.modelOf(house.id) : undefined);
     const t = this.tool, hit = this.pointer ? this.groundHit() : null;
+    this.aimGround = hit;
     if (!t) { this.updateHand(hit); return; }
     if (!hit) { this.hovered = null; this.hoveredBridge = false; this.clearPreview(); return; }
     // what a placement would land on (the hint says it's in the way)
@@ -768,6 +815,7 @@ export class Tools {
     const stone = pickStoneDeck(this.world, this.features.stoneLayout, o.x, o.y, o.z, d.x, d.y, d.z);
     const hit = stone && (!wood || o.distanceToSquared(new THREE.Vector3(stone.x, stone.y, stone.z)) < o.distanceToSquared(new THREE.Vector3(wood.x, wood.y, wood.z))) ? stone : wood;
     if (!hit) return null;
+    this.aimDeck = new THREE.Vector3(hit.x, hit.y, hit.z);
     const { tile } = hit, code = deckCode(this.world, ...tile);
     const x = hit.x - (tile[0] - HALF + 0.5), z = hit.z - (tile[1] - HALF + 0.5);
     // At a bend or junction, the arm under the cursor picks which span is meant.
@@ -1114,7 +1162,7 @@ export class Tools {
     // Aim at the land as it was when the drag began, so removing tiles cannot lose the cursor.
     if (isWorldTool(this.tool)) {
       const ground = this.fieldHit(this.wstroke?.before.h ?? this.world.h, this.wstroke?.before.land ?? this.world.land,
-        this.tool === 'restoreLand' || isBridgeTool(this.tool), this.wstroke?.emptyLevel);
+        this.tool === 'restoreLand' || isBridgeTool(this.tool), this.wstroke?.emptyLevel, this.sink);
       return this.tool === 'dirtPath' || this.tool === 'stonePath' ? this.pathHit(ground) : ground;
     }
     if (this.tool === 'delete') {
@@ -1124,9 +1172,9 @@ export class Tools {
         if (deckCode(this.world, bx, bz)) return bridge;
       }
     }
-    const { origin: o, direction: d } = this.ray.ray, h = this.world.rayHit(o.x, o.y, o.z, d.x, d.y, d.z);
+    const { origin: o, direction: d } = this.ray.ray, h = this.world.rayHit(o.x, o.y, o.z, d.x, d.y, d.z, this.sink);
     return h ? new THREE.Vector3(h[0], h[1] - 0.02, h[2]) :
-      this.tool === 'delete' ? this.fieldHit(this.world.h, this.world.land, true) : null;
+      this.tool === 'delete' ? this.fieldHit(this.world.h, this.world.land, true, undefined, this.sink) : null;
   }
 
   private pathHit(ground: THREE.Vector3 | null) {
@@ -1143,21 +1191,28 @@ export class Tools {
     return ground;
   }
 
-  /** March the cursor ray over a heightfield of tile levels; the first tile it dips into (top or side). */
-  private fieldHit(h: Int8Array, land: Uint8Array, includeEmpty = false, emptyLevel?: number) {
+  /**
+   * March the cursor ray over a heightfield of tile levels; the first tile it dips into (top or side). `sink`: it
+   * goes on through the first ground it meets to the ground behind, where it comes out (see World.rayHit).
+   */
+  private fieldHit(h: Int8Array, land: Uint8Array, includeEmpty = false, emptyLevel?: number, sink = false) {
     const { origin: o, direction: d } = this.ray.ray;
     if (d.y >= -1e-4) return null;
     const t0 = (MAX_LEVEL * LH + 0.01 - o.y) / d.y, t1 = (MIN_LEVEL * LH - 0.01 - o.y) / d.y;
     const n = Math.ceil((t1 - t0) / 0.03);
+    let first: THREE.Vector3 | null = null, inside = false;
     for (let i = 0; i <= n; i++) {
       const t = t0 + (t1 - t0) * i / n, x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
       const tx = Math.floor(x + HALF), tz = Math.floor(z + HALF);
-      if (tx < 0 || tz < 0 || tx >= N || tz >= N || (!includeEmpty && !land[tz * N + tx])) continue;
+      if (tx < 0 || tz < 0 || tx >= N || tz >= N || (!includeEmpty && !land[tz * N + tx])) { inside = false; continue; }
       const index = tz * N + tx;
       const top = (!land[index] && emptyLevel !== undefined ? emptyLevel : h[index]) * LH;
-      if (y <= top) return new THREE.Vector3(x, top, z);
+      if (y > top) { inside = false; continue; }
+      if (inside) continue; // (still within the rise it went in through)
+      if (!sink || first) return new THREE.Vector3(x, top, z);
+      first = new THREE.Vector3(x, top, z); inside = true;
     }
-    return null;
+    return first;
   }
 
 
@@ -1206,6 +1261,7 @@ export class Tools {
       if (!c) {
         c = src.clone();
         c.onBeforeCompile = src.onBeforeCompile; c.customProgramCacheKey = src.customProgramCacheKey;
+        c.defines = { ...c.defines, NO_SEE: '' }; // (never cut by the see-through hole: it's what's being placed)
         g.copies.set(src, c); g.mats.push({ m: c, base: c.color.clone() }); own.add(c);
       }
       mesh.material = c;

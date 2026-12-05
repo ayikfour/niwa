@@ -153,6 +153,14 @@ export const U = {
   uBuildA: { value: null as THREE.Texture | null }, uBuildB: { value: null as THREE.Texture | null }, uBuildOn: { value: 0 },
   uBuildClock: { value: 0 }, uBuildIn: { value: 0.3 }, uBuildOut: { value: 0.55 }, uBuildDrop: { value: 0.35 },
   uBuildSquash: { value: 0.03 }, uBuildBand: { value: 0.35 }, uBuildCalm: { value: 0 }, uBuildDamp: { value: 0.75 },
+  // the see-through hole (render/see.ts): what the cursor works on, the camera's forward, how far across the view
+  // it's cut through (uSeeCore: what the work covers) and its dithered rim reaches past that (uSeeR), where the
+  // rim's dither starts (a share of it), how much of it shows, and what's never cut: anything less than uSeeNear
+  // nearer the camera than uSeeAt, or lower than uSeeFloor
+  uSeeAt: { value: new THREE.Vector3() }, uSeeView: { value: new THREE.Vector3(0, -1, 0) }, uSeeR: { value: 2.3 }, uSeeCore: { value: 0 },
+  uSeeEdge: { value: 0.12 }, uSeeOn: { value: 0 }, uSeeNear: { value: 0 }, uSeeFloor: { value: 0 },
+  // the ground's height (render/see.ts), and world xz → its texture coordinates (scale, offset)
+  uSeeGround: { value: null as THREE.Texture | null }, uSeeGroundXf: { value: new THREE.Vector2(0, 0) },
 };
 
 export const NOISE = `
@@ -188,6 +196,37 @@ uniform float uCloud; uniform float uCloudScale; uniform vec2 uCloudRun; uniform
 float pathCode = 0.0;
 ${NOISE}
 ${DITHER}
+`;
+
+/**
+ * The see-through hole (render/see.ts): around what the cursor works on, whatever stands nearer the camera and
+ * higher up is cut away, fully in the middle and in an ordered dither toward the edge (on the art pixels, so the
+ * edge is a crisp lattice like the light bands'). A placement ghost (NO_SEE) is never cut.
+ */
+const SEE_HEAD = `uniform vec3 uSeeAt; uniform vec3 uSeeView; uniform float uSeeR; uniform float uSeeEdge; uniform float uSeeOn;
+uniform float uSeeNear; uniform float uSeeFloor; uniform float uSeeCore; uniform sampler2D uSeeGround; uniform vec2 uSeeGroundXf;
+`;
+const SEE_BODY = `
+#ifndef NO_SEE
+  if (uSeeOn > 0.0) {
+    vec3 seeD = vWPos - uSeeAt;
+    float toward = -dot(seeD, uSeeView), across = length(seeD + toward * uSeeView);
+    // a ragged rim, not a ring: the reach wavers with noise fixed to the surfaces (so it doesn't crawl as the hole
+    // moves), and the dither thins out over most of the radius
+    float reach = max(0.0, across - uSeeCore) / uSeeR + 0.38 * (vnoise(vWPos.xz * 1.3 + vWPos.y * 0.9) - 0.5) + 0.12 * (vnoise(vWPos.xz * 4.1 - vWPos.y * 3.3) - 0.5);
+    float seeCut = uSeeOn * pow(1.0 - smoothstep(uSeeEdge, 1.0, reach), 1.6)
+      * smoothstep(uSeeNear + 0.15, uSeeNear + 0.45, toward) * smoothstep(uSeeFloor + 0.2, uSeeFloor + 0.45, vWPos.y);
+    // only where the view, followed down past this surface to the target's foot, comes out over open ground: a
+    // rise's top or face hides its own inside (nothing's drawn there), and cutting it would show the sky beneath
+    // the island. (Bytes: (h + 2) / 10, as world/reflectMap's.)
+    if (seeCut > 0.0) {
+      vec3 seeQ = vWPos + uSeeView * ((vWPos.y - uSeeFloor) / max(-uSeeView.y, 0.05));
+      float seeG = texture2D(uSeeGround, seeQ.xz * uSeeGroundXf.x + uSeeGroundXf.y).r * 10.0 - 2.0;
+      seeCut *= 1.0 - smoothstep(uSeeFloor + 0.15, uSeeFloor + 0.4, seeG);
+    }
+    if (bayer4(floor(gl_FragCoord.xy)) < seeCut - 0.001) discard;
+  }
+#endif
 `;
 
 // Banded, hue-shifted lighting: luminance of the lit result picks one of four bands.
@@ -810,7 +849,7 @@ export function toonMat({ color = '#ffffff', map = null, alphaTest = 0, vertexCo
     if (settle) vs = SETTLE_HEAD + (settle === 'bridge' ? BUILD_VS_HEAD : '') + vs.replace('#include <project_vertex>',
       settleBody(settle, billboard ? 'position' : 'transformed') + (settle === 'bridge' ? BUILD_VS_BODY : '') + '\n  #include <project_vertex>');
     s.vertexShader = vs.replace('#include <project_vertex>', '#include <project_vertex>\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
-    let fs = TOON_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY);
+    let fs = TOON_HEAD + SEE_HEAD + (water ? WATER_FHEAD : '') + s.fragmentShader.replace('#include <opaque_fragment>', TOON_BODY).replace('void main() {', 'void main() {' + SEE_BODY);
     if (settle === 'bridge') fs = BUILD_FS_HEAD + fs.replace('void main() {', 'void main() {' + BUILD_FS_BODY);
     const shadowSample = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
     fs = fs.replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(shadowSample, `mix(1.0, ${shadowSample}, uShadowStrength)`));

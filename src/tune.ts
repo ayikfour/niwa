@@ -108,6 +108,16 @@ export const TUNE = {
     /** Chimney smoke (0 = none). */
     smoke: 1,
   },
+  /** The see-through hole around what the cursor works on (render/see.ts). Sizes are tiles, times seconds. */
+  see: {
+    on: true,
+    /**
+     * How far the hole's soft rim reaches past what the work covers (a brush, the thing being placed; nothing for a
+     * single spot), and where the rim's dither starts (a share of that).
+     */
+    radius: 2.3, edge: 0.12,
+    fadeIn: 0.12, fadeOut: 0.2,
+  },
   /** Edit effects (world/fx.ts): read when each effect starts. Times are seconds, heights tiles, angles degrees. */
   fx: {
     /** Divides every effect's time (2 = twice as fast). */

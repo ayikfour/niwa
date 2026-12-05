@@ -3,7 +3,7 @@ type Row = [string, string, string];
 const GROUPS: [string, Row[]][] = [
   ['Build', [
     ['b', 'B', 'Open Build'], ['digit', '1–9', 'Pick an item'], ['r', 'R', 'Rotate'], ['[ ]', '[ ]', 'Brush size or width'],
-    ['v', 'V', 'Another design'], ['x', 'X|Right-click', 'Erase'], ['escape', 'Esc', 'Close, then Done'],
+    ['v', 'V', 'Another design'], ['alt', '⌥', 'Reach behind a rise'], ['x', 'X|Right-click', 'Erase'], ['escape', 'Esc', 'Close, then Done'],
   ]],
   ['Camera', [
     ['drag', 'Drag', 'Pan, or move a thing'], ['w a s d', 'W|A|S|D', 'Pan'], ['wheel', 'Wheel|Pinch', 'Zoom'], ['+ - =', '+|−', 'Zoom in and out'], ['q e', 'Q|E', 'Turn the view 90°'], ['c', 'C', 'Postcard camera'],

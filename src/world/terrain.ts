@@ -381,6 +381,8 @@ const rockShade = (along: number, y: number) => {
  */
 export class Terrain {
   readonly group = new THREE.Group();
+  /** Counts the ground's reshapings (a whole build or an edit's heights), for what reads its shape (render/see.ts). */
+  version = 0;
   private top!: THREE.Mesh;
   /** Edge walls and scree, in square chunks of tiles so an edit rebuilds only the chunks it touches. */
   private chunks = new Map<number, Chunk>();
@@ -418,6 +420,7 @@ export class Terrain {
     private showGrid = false) { this.build(ground); }
 
   build(ground: string) {
+    this.version++;
     if (this.region) this.world.updatePlateau(...this.region);
     else this.world.updatePlateau();
     this.top?.geometry.dispose();
@@ -593,6 +596,7 @@ export class Terrain {
   /** Refresh the edited parts of the top mesh and upload only their vertex ranges. */
   updateHeights(areas: readonly TileRect[], outlines: Uint8Array, walls = false) {
     if (this.region) { this.build(this.ground); return; }
+    this.version++;
     const W = this.world, g = this.top.geometry;
     const p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute, rock = g.attributes.aRock as THREE.BufferAttribute;
     const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array, R = rock.array as Float32Array;
