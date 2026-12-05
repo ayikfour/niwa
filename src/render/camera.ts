@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TUNE } from '../tune';
 import { PPU } from './shared';
 
 const ZOOM_MIN = 1, ZOOM_MAX = 4; // screen pixels per art pixel (32 art px per tile)
@@ -63,6 +64,19 @@ export class CameraRig {
   /** The shot's zoom was set (the wheel, a pinch, + −). */
   onShotZoom?: (z: number) => void;
   private readonly R = new THREE.Vector3(); private readonly F = new THREE.Vector3();
+  /**
+   * Looking down (Alt held): the view tilts steeper (TUNE.look), so what a rise, a house or a tree hides behind it
+   * shows. 0 at the usual tilt, 1 looking down; it eases about `lookAt` (the ground under the cursor), which stays
+   * where it is on screen.
+   */
+  private look = 0; private lookTo = 0; private lookAt: THREE.Vector3 | null = null;
+  lookDown(on: boolean, at: THREE.Vector3 | null) { this.lookTo = on ? 1 : 0; this.lookAt = at; }
+  get tilting() { return this.look !== this.lookTo; }
+  /** The tilt shown now (radians): `elev` (the island's own, which thumbnails keep) eased toward looking down. */
+  get elevNow() {
+    const t = this.look, e = t * t * (3 - 2 * t);
+    return this.elev + (THREE.MathUtils.degToRad(TUNE.look.tilt) - this.elev) * e;
+  }
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -191,14 +205,14 @@ export class CameraRig {
   /** When the view was last panned (ms, performance.now()). */
   private pannedAt = -Infinity;
   /** The picture is sliding: panned within the last few frames, turning, zooming or reframing. */
-  get moving() { return performance.now() - this.pannedAt < 120 || this.rotating || this.zoomT < 1 || this.morph !== null; }
+  get moving() { return performance.now() - this.pannedAt < 120 || this.rotating || this.tilting || this.zoomT < 1 || this.morph !== null; }
 
   panBy(dxPx: number, dyPx: number) {
     if (dxPx || dyPx) this.pannedAt = performance.now();
     const wpp = 1 / (this.frame ? PPU * this.shotZoom * this.show : PPU * this.dispScale);
     this.R.setFromMatrixColumn(this.camera.matrixWorld, 0).setY(0).normalize();
     this.F.setFromMatrixColumn(this.camera.matrixWorld, 1).setY(0).normalize();
-    this.target.addScaledVector(this.R, -dxPx * wpp).addScaledVector(this.F, dyPx * wpp / Math.sin(this.elev));
+    this.target.addScaledVector(this.R, -dxPx * wpp).addScaledVector(this.F, dyPx * wpp / Math.sin(this.elevNow));
     this.target.x = Math.max(-this.half, Math.min(this.half, this.target.x));
     this.target.z = Math.max(-this.half, Math.min(this.half, this.target.z));
   }
@@ -273,15 +287,28 @@ export class CameraRig {
     if (f) u.uView.value.set(v.w * this.k / 2, v.h * this.k / 2);
     else u.uView.value.set(innerWidth / 2 / u.uShow.value, innerHeight / 2 / u.uShow.value);
 
-    const c = this.camera, R = 60, t = this.target;
-    c.position.set(t.x + Math.cos(this.elev) * Math.sin(this.az) * R, t.y + Math.sin(this.elev) * R, t.z + Math.cos(this.elev) * Math.cos(this.az) * R);
+    if (this.look !== this.lookTo) {
+      const was = this.elevNow;
+      this.look = this.lookTo > this.look ? Math.min(1, this.look + dt / TUNE.look.time) : Math.max(0, this.look - dt / TUNE.look.time);
+      const now = this.elevNow, p = this.lookAt;
+      if (p) {
+        // keep the point under the cursor where it shows: the camera's up is cos(e)·Y + sin(e)·forward (level), so
+        // its height on screen above the target is (p − t)·up; slide the target along the level forward to keep it
+        const fx = -Math.sin(this.az), fz = -Math.cos(this.az), dx = p.x - this.target.x, dy = p.y - this.target.y, dz = p.z - this.target.z;
+        const up = (e: number) => Math.cos(e) * dy + Math.sin(e) * (dx * fx + dz * fz);
+        const s = (up(now) - up(was)) / Math.sin(now);
+        this.target.x += fx * s; this.target.z += fz * s;
+      }
+    }
+    const c = this.camera, R = 60, t = this.target, el = this.elevNow;
+    c.position.set(t.x + Math.cos(el) * Math.sin(this.az) * R, t.y + Math.sin(el) * R, t.z + Math.cos(el) * Math.cos(this.az) * R);
     c.lookAt(t); c.updateMatrixWorld();
 
     // Snap the render camera to the art-pixel grid; hand the remainder to the upscale pass.
-    // Not while turning: the view axes themselves move, and snapping them makes the turn jitter.
+    // Not while turning or tilting: the view axes themselves move, and snapping them makes the turn jitter.
     const rc = this.renderCam;
     rc.copy(c); rc.updateMatrixWorld();
-    if (this.rotating) { u.uOffset.value.set(0, 0); return; }
+    if (this.rotating || this.tilting) { u.uOffset.value.set(0, 0); return; }
     const cr = this.R.setFromMatrixColumn(rc.matrixWorld, 0), dr = rc.position.dot(cr);
     const cu = this.F.setFromMatrixColumn(rc.matrixWorld, 1), du = rc.position.dot(cu);
     const tex = 1 / this.ppu, sr = Math.round(dr / tex) * tex - dr, su = Math.round(du / tex) * tex - du;

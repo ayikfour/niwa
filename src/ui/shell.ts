@@ -24,7 +24,6 @@ import { feel } from './feel';
 import { ICON } from './icons';
 import { createKeysView } from './keysView';
 import { createMore } from './more';
-import { seeThrough } from '../render/see';
 import { BARS, createMusicView, songName } from './musicView';
 import { createPanel } from './panel';
 import { createVolume } from './soundView';
@@ -337,10 +336,9 @@ export function createShell(d: ShellDeps) {
   const more = createMore({
     shortcuts: () => openView('keys'),
     hints: (on) => hint.setEnabled(on),
-    seeThrough: (on) => { seeThrough.on = on; },
     reset: () => d.reset(),
     opened: () => { closePanel(); volume.close(); },
-  }, hint.enabled, seeThrough.on);
+  }, hint.enabled);
 
   const volume = createVolume(d.sound, () => { closePanel(); more.close(); });
 
