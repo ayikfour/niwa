@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TUNE } from '../tune';
+import { HALF, N, type World } from '../world/world';
 import { U } from './shared';
 
 /**
@@ -12,16 +13,45 @@ export type Aim = { at: THREE.Vector3 } | { box: THREE.Box3 };
 
 const view = new THREE.Vector3(), mid = new THREE.Vector3(), corner = new THREE.Vector3();
 
+/** Ground samples per tile in the height map (cliff outlines wander inside tiles: a tile's own level won't do). */
+const GK = 4, GG = N * GK + 1;
+/**
+ * The ground's height over the island, for the hole to tell open ground from a rise's inside: (h + 2) / 10 in a
+ * byte (about 4 cm steps); off the island it reads as high as it goes, so the hole never opens onto the void there.
+ */
+const ground = (() => {
+  const data = new Uint8Array(GG * GG), texture = new THREE.DataTexture(data, GG, GG, THREE.RedFormat);
+  texture.magFilter = texture.minFilter = THREE.LinearFilter;
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  U.uSeeGround.value = texture;
+  // world x, z → texture coordinates: sample g sits at g / GK - HALF
+  U.uSeeGroundXf.value.set(GK / GG, (HALF * GK + 0.5) / GG);
+  return { data, texture, version: -1 };
+})();
+
+/** Sample the ground again (only while the hole's in use, and only after the ground changed shape). */
+function readGround(W: World, version: number) {
+  if (version === ground.version) return;
+  ground.version = version;
+  const d = ground.data;
+  for (let gz = 0; gz < GG; gz++) for (let gx = 0; gx < GG; gx++) {
+    const y = W.surfaceY(gx / GK - HALF, gz / GK - HALF);
+    d[gz * GG + gx] = y === -Infinity ? 255 : Math.max(0, Math.min(255, Math.round((y + 2) * 25.5)));
+  }
+  ground.texture.needsUpdate = true;
+}
+
 /**
  * Aims the hole and eases it in and out (`off`: a shot is being framed or filmed, so no hole at all). True while
  * it's still fading, so the frame rate should stay up.
  */
-export function updateSee(dt: number, aim: Aim | null, cam: THREE.Camera, off: boolean): boolean {
+export function updateSee(dt: number, aim: Aim | null, cam: THREE.Camera, off: boolean, land: { world: World; version: number }): boolean {
   const S = TUNE.see;
   cam.getWorldDirection(view);
   U.uSeeView.value.copy(view);
   U.uSeeEdge.value = S.edge;
   if (off || !S.on) { U.uSeeOn.value = 0; return false; }
+  if (aim || U.uSeeOn.value > 0) readGround(land.world, land.version);
   if (aim && 'at' in aim) {
     U.uSeeAt.value.copy(aim.at); U.uSeeNear.value = 0; U.uSeeFloor.value = aim.at.y; U.uSeeR.value = S.radius;
   } else if (aim) {
