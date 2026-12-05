@@ -26,6 +26,8 @@ export interface RimBlock {
   wet: number;
   /** Width of its foot relative to its top: a hanging block tapers almost to a point (default 0.62). */
   taper?: number;
+  /** Part of a rock plateau's face (0..1): the plateau's grey stone rather than the shell's, and only a film of moss where it's wet. */
+  bare?: number;
 }
 export interface RimSlab { x: number; z: number; y: number; r: number; angle: number; seed: number }
 

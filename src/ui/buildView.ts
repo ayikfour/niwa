@@ -3,7 +3,7 @@ import { THUMB, type ThumbId } from '../render/thumbs';
 import { WORLD_TOOLS, type ToolId } from '../tools/tools';
 import { useText } from './usage';
 
-const CATEGORIES = ['Paths', 'Water & land', 'Nature', 'Houses', 'Decor', 'Lights'] as const;
+const CATEGORIES = ['Paths', 'Terrain', 'Nature', 'Houses', 'Decor', 'Lights'] as const;
 type Cat = typeof CATEGORIES[number];
 /** The plants offered so far: only the trees grown to suit their place (the older models stay out of the menu). */
 const NATURE: readonly ItemId[] = ['oak', 'maple'];
@@ -25,8 +25,10 @@ export interface BuildViewHandlers {
  */
 export function createBuildView(h: BuildViewHandlers) {
   const entries: Entry[] = [
-    ...WORLD_TOOLS.map((w) => ({ id: w.id, label: w.label, cat: w.category as Cat })),
+    ...WORLD_TOOLS.filter((w) => w.category !== 'Nature').map((w) => ({ id: w.id, label: w.label, cat: w.category as Cat })),
+    // the trees, then the fields and the canals that water them
     ...NATURE.map((id) => ({ id, label: ITEMS[id].label, cat: 'Nature' as Cat })),
+    ...WORLD_TOOLS.filter((w) => w.category === 'Nature').map((w) => ({ id: w.id, label: w.label, cat: 'Nature' as Cat })),
     // one procedural house, refined until it's right (earlier designs and sizes stay loadable but out of the menu)
     { id: 'townhouse' as const, label: ITEMS.townhouse.label, cat: 'Houses' as Cat },
     { id: 'kura' as const, label: ITEMS.kura.label, cat: 'Houses' as Cat },

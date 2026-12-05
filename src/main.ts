@@ -116,9 +116,10 @@ world.updatePlateau(); // objects are placed (and checked against slopes) on the
 loadStarter(objects);
 /** Development: `?houses` (or `?houses=<seed>`) lays out procedural houses by size on a flat, empty island, and never saves. */
 const studyArgs = new URLSearchParams(location.search);
-const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street') || studyArgs.has('mill') || studyArgs.has('shrine') || studyArgs.has('shrine-site'));
+const HOUSE_STUDY = import.meta.env.DEV && (studyArgs.has('houses') || studyArgs.has('street') || studyArgs.has('kura') || studyArgs.has('kura-street') || studyArgs.has('mill') || studyArgs.has('shrine') || studyArgs.has('shrine-site') || studyArgs.has('rock'));
 if (BRIDGE_STUDY) bridgeStudy(world, objects, ['wide', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'raised', ['underpass', 'underpass-edge', 'underpass-wide'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') === 'underpass-edge', ['junction', 'junction-wood'].includes(studyArgs.get('bridges') ?? ''), studyArgs.get('bridges') ?? '');
 else if (HOUSE_STUDY && studyArgs.has('street')) streetStudy(+(studyArgs.get('street') || 1));
+else if (HOUSE_STUDY && studyArgs.has('rock')) rockStudy();
 else if (HOUSE_STUDY && studyArgs.has('kura')) kuraStudy(+(studyArgs.get('kura') || 1));
 else if (HOUSE_STUDY && studyArgs.has('mill')) millStudy(+(studyArgs.get('mill') || 1));
 else if (HOUSE_STUDY && studyArgs.has('shrine-site')) shrineSiteStudy(+(studyArgs.get('shrine-site') || 1));
@@ -174,6 +175,7 @@ scene.add(water.group, features.group, ambient.group, life.group, windLeaves.gro
 const grass = new Grass(world, scene, cur.ground);
 grass.blocked = (x, z) => objects.occupied(x, z);
 grass.onPath = (x, z) => features.onPath(x, z);
+grass.onBare = (x, z) => features.onBare(x, z);
 grass.pending = (x, z) => features.queued(x, z);
 // once a queued repaint is done, the grass makes way where the paths' curves now reach
 features.onPainted = (areas) => grass.rebuildAreas(areas);
@@ -319,7 +321,7 @@ function mirrorKey() {
 
 // ---------- local refresh after an edit ----------
 /** The land as last drawn: each edit (or undo) is diffed against it, and only what changed is rebuilt. */
-const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), fence: world.fence.slice(), bund: world.bund.slice(), canal: world.canal.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
+const landState = () => ({ h: world.h.slice(), land: world.land.slice(), surf: world.surf.slice(), ground: world.ground.slice(), fence: world.fence.slice(), bund: world.bund.slice(), canal: world.canal.slice(), bridge: world.bridge.slice(), bridgeKind: world.bridgeKind.slice(), landings: bridgeLandingState(world), pinned: world.pinned.slice(), hill: world.hill.slice(), stairs: Uint8Array.from({ length: N * N }, (_, t) => world.rampTile(t % N, (t / N) | 0) ? 1 : 0), occ: Uint8Array.from({ length: N * N }, (_, t) => objects.occupied(t % N, (t / N) | 0) ? 1 : 0) });
 let drawn = landState(), refreshedAt = 0;
 /** The next land refresh replays an undo or redo (its settling, falling land and dust are quieter). */
 let landQuiet = false;
@@ -353,7 +355,7 @@ function refreshLandNow(): boolean {
   const paddies = new Uint8Array(N * N);
   let anyPaddies = false;
   const banks = new Uint8Array(N * N), outlines = new Uint8Array(N * N), repaint = new Uint8Array(N * N);
-  const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone || v === Surface.Gravel || v === Surface.Paddy; // drawn in the path image
+  const pathy = (v: number) => v === Surface.Dirt || v === Surface.Stone || v === Surface.Gravel || v === Surface.Paddy || v === Surface.Rock; // drawn in the path image
   // A tile turning between grass, dirt and stone on flat ground (no level change or bridge beside it) can't move
   // the ground or the water (only a path across a level change does, as stairs; the water only asks whether a tile
   // is water): it needs only its paint, its grass and the ground's tint (wear) around it.
@@ -376,17 +378,18 @@ function refreshLandNow(): boolean {
   let anySurfOnly = false;
   for (let t = 0; t < N * N; t++) {
     const x = t % N, z = (t / N) | 0;
-    const leveled = was.h[t] !== now.h[t], surfaced = was.surf[t] !== now.surf[t], padChanged = was.pinned[t] !== now.pinned[t];
+    // (the ground under a path or gravel changing moves the land too: a rock face at a ledge, the stone about it)
+    const leveled = was.h[t] !== now.h[t], surfaced = was.surf[t] !== now.surf[t] || was.ground[t] !== now.ground[t], padChanged = was.pinned[t] !== now.pinned[t];
     // Land added or removed moves the island outline, whose displacement reaches about two tiles around it.
     const landed = was.land[t] !== now.land[t];
     if (landed) markTiles(outlines, [x, z, x, z], 3);
-    if (surfaced && !leveled && !padChanged && !landed && walkable(was.surf[t]) && walkable(now.surf[t]) && flatAround(x, z) && !nearStairs(x, z)) {
+    if (surfaced && !leveled && !padChanged && !landed && was.ground[t] === now.ground[t] && walkable(was.surf[t]) && walkable(now.surf[t]) && flatAround(x, z) && !nearStairs(x, z)) {
       paths[t] = 1; anyPaths = true; surfOnly[t] = 1; anySurfOnly = true;
     } else if (leveled || surfaced || padChanged || landed) {
       land[t] = 1; anyLand = true;
       if (leveled || surfaced || landed) onlyPinned = false;
       if (surfaced || leveled) stairsNear ||= nearStairs(x, z);
-      if (pathy(was.surf[t]) || pathy(now.surf[t])) { paths[t] = 1; anyPaths = true; }
+      if (pathy(was.surf[t]) || pathy(now.surf[t]) || was.ground[t] !== now.ground[t]) { paths[t] = 1; anyPaths = true; }
       if (was.surf[t] === Surface.Paddy || now.surf[t] === Surface.Paddy) { paddies[t] = 1; anyPaddies = true; }
       pinned ||= padChanged;
     }
@@ -800,7 +803,7 @@ function previewWeather(k: WeatherKind | null) {
 }
 
 const clock = new Clock();
-if (BRIDGE_STUDY) { clock.hour = 10; clock.playing = false; weather.auto = false; }
+if (BRIDGE_STUDY || (HOUSE_STUDY && studyArgs.has('rock'))) { clock.hour = 10; clock.playing = false; weather.auto = false; }
 let letChange = saved?.meta.letChange ?? false;
 if (saved) Object.assign(clock, { hour: saved.meta.hour, day: saved.meta.day, speed: saved.meta.speed, playing: saved.meta.playing });
 /** Paint the land and everything on it in a season (or a blend of two). */
@@ -1299,6 +1302,54 @@ function millStudy(seed: number) {
   mill(16, 11, 3, 2); mill(21, 10, 3, 3); mill(27, 11, 3, 2); mill(35, 10, 2, 3); mill(40, 11, 4, 2);
   put('townhouse', 13, 21, [0, 0, 3, 3, 2]); put('kura', 18, 21, [0, 0, 2, 3, 2]);
   mill(12, 31, 2, 3); mill(18, 32, 3, 2, 0, true); mill(30, 30, 3, 2, 0, true);
+}
+/**
+ * Rock ground (`?rock`): bare rock as ground, for a rock plateau that can later be
+ * quarried and mined. North: a rock mesa two levels up with a stream across its top and off its edge; a meadow
+ * plateau and a rock one of the same height side by side, a townhouse between for scale. Middle: a stepped rock hill
+ * four tiers high, a stone path climbing it. West: a flat outcrop at ground level breaking into the meadow, a dirt
+ * path across it, trees beside it. East: a quarry pit sunk two benches into rock. South: rock along the island's rim,
+ * and a low rock shelf with a townhouse and a kura standing on it.
+ */
+function rockStudy() {
+  objects.clear(); world.restore(new World().snapshot()); world.solveWater();
+  const ed = new Editor(world, objects), lv = world.level(24, 24);
+  const box = (x0: number, z0: number, x1: number, z1: number, f: (x: number, z: number) => void) => { for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) f(x, z); };
+  const rock = (x: number, z: number) => { ed.rock(x, z); };
+  const level = (d: number) => (x: number, z: number) => ed.setLevel(x, z, lv + d);
+  // north-west: the mesa, a notch in its south side, a stream across the top falling off its east edge into a pond
+  box(3, 3, 14, 11, (x, z) => { if (!(z >= 10 && x >= 7 && x <= 9)) { level(2)(x, z); rock(x, z); } });
+  box(3, 7, 22, 7, (x, z) => ed.water(x, z, 0));
+  box(18, 8, 22, 11, (x, z) => ed.water(x, z));
+  // north-east: a meadow plateau and a rock plateau of one height, the same shape
+  box(26, 3, 33, 10, level(2)); box(36, 3, 43, 10, (x, z) => { level(2)(x, z); rock(x, z); });
+  // middle: a stepped rock hill, a stone path up its south side
+  box(17, 16, 31, 30, (x, z) => { level(1)(x, z); rock(x, z); });
+  box(18, 16, 29, 26, level(2)); box(19, 16, 26, 22, level(3)); box(27, 19, 28, 21, level(3)); box(20, 16, 23, 19, level(4));
+  box(24, 20, 24, 33, (x, z) => ed.path(x, z, true));
+  // west: a flat outcrop at ground level, ragged against the meadow, a dirt path across it
+  box(3, 19, 12, 29, (x, z) => { if (Math.hypot(x - 7.5, (z - 24) * 0.85) < 4.6 + 1.4 * Math.sin(x * 1.3 + z * 0.7)) rock(x, z); });
+  for (const [x, z] of [[13, 21], [14, 27], [2, 30], [11, 31]]) rock(x, z);
+  box(2, 25, 15, 25, (x, z) => ed.path(x, z, false));
+  // east: a quarry pit, two benches down
+  box(34, 18, 45, 30, rock); box(36, 20, 43, 28, level(-1)); box(38, 22, 41, 26, level(-2));
+  // south: rock along the rim, and a low rock shelf with buildings on it
+  box(3, 40, 20, 47, (x, z) => { level(1)(x, z); rock(x, z); }); box(3, 44, 9, 47, level(2));
+  box(26, 37, 44, 46, (x, z) => { level(1)(x, z); rock(x, z); });
+  box(25, 36, 45, 36, (x, z) => ed.path(x, z, false));
+  world.solveWater(); world.updatePlateau();
+  let n = 0;
+  const put = (id: 'townhouse' | 'kura', tx: number, tz: number, b: number[], rot = 0) => {
+    const size = { b }, [dw, dd] = Objects.dims(id, rot, size), [x, z] = [tx - HALF + dw / 2, tz - HALF + dd / 2];
+    if (!objects.check(id, x, z, rot, 0, size).ok) { console.warn('rock study: no room for', id, tx, tz); return; }
+    const rec = objects.rec(id, x, z, rot, 7000 + n++);
+    rec.b = b; objects.add(rec);
+  };
+  put('townhouse', 33, 12, [0, 0, 3, 3, 2]);
+  put('townhouse', 29, 38, [0, 0, 3, 3, 2]); put('kura', 35, 38, [0, 0, 2, 3, 2]);
+  const tree = (item: 'oak' | 'maple' | 'pine', x: number, z: number) => { const r = objects.rec(item, x - HALF, z - HALF, 0, 7100 + n++); if (objects.check(item, r.x, r.z, 0).ok) objects.add(r); else console.warn('rock study: no room for', item, x, z); };
+  tree('pine', 27.5, 4.5); tree('pine', 16.2, 13.5); tree('pine', 32.5, 31.5); // (no tree grows in rock: beside it)
+  tree('maple', 14.5, 23.5); tree('oak', 3.5, 31.5); tree('maple', 40.5, 32.5);
 }
 /**
  * Shrines, many seeds of them (`?shrine[=<n>]`): a townhouse and a kura for scale, and halls with no court at the back;

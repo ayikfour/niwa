@@ -18,7 +18,7 @@ import { HALF, HN, K, N, type Snap, type World } from './world';
 /** A point that can be shown: after the first `k` entries, at time `t` (ms since 1970). */
 export interface ThenPoint { k: number; t: number }
 
-const FIELDS = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal'] as const;
+const FIELDS = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'ground'] as const;
 /** Ids for the objects of an island shown from the past (well clear of the real ones). */
 const THEN_IDS = 1_000_000;
 /** The replay keeps a copy of itself every so many entries (stepping back starts from one, not from the beginning). */
@@ -70,7 +70,9 @@ export class ThenNow {
     const got = await this.d.log.read();
     if (!got || !got.entries.length) { this.read = null; return null; }
     this.entries = got.entries;
-    this.kept = [{ k: 0, land: got.segment.base.land, objs: new Map() }];
+    const base = got.segment.base.land;
+    for (const f of FIELDS) base[f] ??= new Uint8Array(N * N); // (a log begun before the field was)
+    this.kept = [{ k: 0, land: base, objs: new Map() }];
     for (const r of got.segment.base.objects) this.put(this.kept[0], r);
     this.at = null;
     // a point is wherever an edit ended: before the first, and after each entry that isn't followed by more of the

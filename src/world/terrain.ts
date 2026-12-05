@@ -8,6 +8,7 @@ import { brinkOffset, steppedRows } from './water';
 import { ecologyTint, type Conditions, type Ecology } from './ecology';
 import { fallWetness, rimBlocks, rimSlabs, type RimBlock, type RimSlab } from './rimRocks';
 import { settle } from './settle';
+import { angularStone, ROCK_TONES } from './stones';
 import { DEPTH, DIRS, GN, HALF, HILL_MAX, HILL_MIN, K2, LH, MAX_LEVEL, MIN_LEVEL, N, Surface, vnoise, World } from './world';
 
 /** Ground vertices per tile edge: one per plateau-field sample, so cliff faces have shape. */
@@ -23,6 +24,8 @@ const BED = new THREE.Color(), SAND = new THREE.Color(); // set from TUNE.water 
 /** Steep, rocky banks and calm, muddy ones (the sandy ones take TUNE.water.sand). */
 const ROCKY = new THREE.Color('#77746b'), MUD = new THREE.Color('#4e4434'), shore = new THREE.Color();
 const SOIL = new THREE.Color('#84725b');
+/** Bare rock (the rock study): weathered grey stone, a warmer and a cooler cast in broad patches, darker where damp. */
+const STONE_WARM = new THREE.Color('#a29d8f'), STONE_COOL = new THREE.Color('#8f918b'), STONE_DAMP = new THREE.Color('#6d706a'), stone = new THREE.Color();
 /** Exposed ground leans toward this golden multiple of its green. */
 const DRY_TINT = new THREE.Color(1.2, 1.07, 0.74);
 const ROCK_TOP = new THREE.Color('#b5b4a4'), ROCK_MID = new THREE.Color('#787a72');
@@ -33,7 +36,7 @@ const WET_ROCK = new THREE.Color('#3f4f47'), WET_MOSS = new THREE.Color('#4f6e3c
 const WET_EARTH = new THREE.Color('#3b5733');
 // (the island's walls and the rocks along its rims ride settling land with the ground they edge)
 const cliffMat = toonMat({ vertexColors: true, side: THREE.DoubleSide, settle: true });
-const screeMat = toonMat({ vertexColors: true, flat: true, settle: true });
+const screeMat = toonMat({ vertexColors: true, flat: true, settle: true, facets: 1.5 });
 /** Cliffs at least this many levels high shed a few loose rocks at their foot. */
 const SCREE_MIN = 2;
 /** Edge walls and scree are built in square chunks of this many tiles. */
@@ -111,6 +114,14 @@ function faceted(rings: THREE.Vector3[][], colour: (n: THREE.Vector3, c: THREE.V
   return g;
 }
 
+/** A rock's stone (out): darker to paler by `k` (0..1), in the rock top's own greys. */
+function bareStone(out: THREE.Color, k: number) {
+  // (the rock top's own greys, as painted (features), so the stones and the slab they stand in are one stone)
+  const t = Math.min(2.999, k * 3), i = Math.floor(t), a = ROCK_TONES[ROCK_ORDER[i]], b = ROCK_TONES[ROCK_ORDER[i + 1]], f = t - i;
+  return out.setRGB((a[0] + (b[0] - a[0]) * f) / 255, (a[1] + (b[1] - a[1]) * f) / 255, (a[2] + (b[2] - a[2]) * f) / 255, THREE.SRGBColorSpace);
+}
+/** The rock top's tones from darkest to palest. */
+const ROCK_ORDER = [3, 1, 0, 2];
 /** A rim block: an irregular six-sided column, narrower at its foot, with a bevelled top that slopes outward. */
 function blockGeometry(b: RimBlock) {
   const h = b.top - b.bottom, bevel = Math.min(0.07, h * 0.1), tint = new THREE.Color(), q = (k: number, salt: number) => hash3(k, salt, 0, b.seed * 997);
@@ -134,12 +145,142 @@ function blockGeometry(b: RimBlock) {
   const sides = b.taper !== undefined ? [ring(b.bottom, b.taper), ring(b.bottom + h * 0.45, 0.62), ring(b.top - bevel, 1)] : [ring(b.bottom, 0.62), ring(b.top - bevel, 1)];
   return faceted([...sides, ring(b.top, 0.8, 0.06)], (n, c) => {
     // Same ramp as the shell behind, by depth below the lip; tops catch a slightly paler bevel.
-    const t = Math.max(0, b.lip - c.y) / (b.lip + DEPTH);
-    shellRock(t, tint).multiplyScalar(shade * (n.y > 0.5 ? 1.08 : 1));
-    // Beside a waterfall the block is wet and dark, its top and upper faces mossy.
-    if (b.wet > 0) tint.lerp(WET_ROCK, b.wet * 0.8).lerp(WET_MOSS, b.wet * (n.y > 0.5 ? 0.85 : 0.3 + 0.4 * Math.max(0, 1 - t * 2)));
+    const t = Math.max(0, b.lip - c.y) / (b.lip + DEPTH), bare = b.bare ?? 0;
+    shellRock(t, tint);
+    // (a rock plateau's own grey stone, greyed and cooled as its faces are: see the strata cliff)
+    if (bare > 0) tint.lerp(bareStone(tint.clone(), b.seed).multiplyScalar(1 - 0.3 * t), bare);
+    tint.multiplyScalar(shade * (n.y > 0.5 ? 1.08 : 1));
+    // Beside a waterfall the block is wet and dark, its top and upper faces mossy (on bare rock, dark wet stone with
+    // only a film of moss on its tops)
+    if (b.wet > 0) tint.lerp(WET_ROCK, b.wet * (0.8 - 0.25 * bare)).lerp(WET_MOSS, b.wet * (n.y > 0.5 ? 0.85 - 0.55 * bare : (0.3 + 0.4 * Math.max(0, 1 - t * 2)) * (1 - 0.85 * bare)));
     return tint;
   });
+}
+
+/**
+ * Stones along a rock's edge with the meadow on its level, in tile (tx, tz): big ones half sunk in the turf at
+ * the edge, smaller ones and then pebbles spilling out from it and thinning over about a tile, as rock breaks up
+ * and its rubble lies in the grass (how near the rock is: World.rockNearS).
+ */
+function edgeStones(W: World, tx: number, tz: number, parts: THREE.BufferGeometry[]) {
+  const x0 = tx - HALF, z0 = tz - HALF;
+  let lo = 1, hi = 0;
+  for (const [u, v] of [[0.5, 0.5], [0, 0], [1, 0], [0, 1], [1, 1]]) { const n = W.rockNearAt(x0 + u, z0 + v); lo = Math.min(lo, n); hi = Math.max(hi, n); }
+  if (hi < 0.04 || lo > 0.9) return;
+  const tone = new THREE.Color();
+  for (let k = 0; k < 26; k++) {
+    const r = (salt: number) => hash3(tx, tz, k, salt);
+    const x = x0 + 0.04 + 0.92 * r(601), z = z0 + 0.04 + 0.92 * r(602), near = W.rockNearAt(x, z);
+    if (near < 0.03 || near > 0.85) continue;
+    // most along the edge itself, thinning out into the meadow and in onto the rock
+    const p = near < 0.42 ? Math.pow(near / 0.42, 0.6) : (0.85 - near) / 0.43;
+    if (r(603) > p * 0.85) continue;
+    const [fx, fz] = W.tileAt(x, z);
+    if (!W.hasLand(fx, fz) || W.isWater(fx, fz) || W.isPath(fx, fz) || W.isPaddy(fx, fz) || W.isGravel(fx, fz) || W.pinned[W.idx(fx, fz)] ||
+        !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.2 || W.slopeAt(x, z) > 0.6 || W.onStairs(x, z)) continue;
+    // big ones only near the edge; further out, smaller, and pebbles at the far end
+    const kind = r(604), big = near > 0.25 && kind < 0.3, mid = !big && kind < 0.55 + 0.3 * near;
+    const size = big ? 0.16 + 0.16 * r(605) ** 1.5 : mid ? 0.06 + 0.06 * r(605) : 0.025 + 0.025 * r(605);
+    bareStone(tone, r(606)).multiplyScalar(0.92 + 0.18 * r(607));
+    const turn = r(611) * Math.PI * 2;
+    parts.push(angularStone({
+      x, y: W.groundAt(x, z), z, w: size * (0.85 + 0.45 * r(608)), d: size * (0.7 + 0.4 * r(609)), h: size * (big ? 0.8 + 0.5 * r(610) : 0.6 + 0.5 * r(610)),
+      turn, lean: (r(612) - 0.5) * 0.35, seed: r(613), tone, bury: big ? 0.25 + 0.2 * r(614) : 0.2 + 0.2 * r(614),
+      cut: 0.35 + 0.4 * r(615), taper: 0.65 + 0.3 * r(616), moss: big && r(617) < 0.5 ? 0.25 + 0.3 * r(618) : 0,
+    }));
+    // a big one has broken bits lying around its foot
+    if (big) for (let j = 0, n = 1 + Math.floor(r(619) * 3.5); j < n; j++) {
+      const a = turn + j * 2.1 + r(620 + j), dist = size * (1.05 + 0.4 * r(625 + j)), cs = size * (0.18 + 0.22 * r(630 + j));
+      const cx = x + Math.cos(a) * dist, cz = z + Math.sin(a) * dist;
+      if (!W.onDrawnLand(cx, cz) || W.wetAt(cx, cz) > 0.2) continue;
+      parts.push(angularStone({ x: cx, y: W.groundAt(cx, cz), z: cz, w: cs, d: cs * (0.7 + 0.4 * r(635 + j)), h: cs * (0.6 + 0.5 * r(640 + j)),
+        turn: r(645 + j) * 6.3, lean: (r(650 + j) - 0.5) * 0.5, seed: r(655 + j), tone, bury: 0.2, cut: 0.5, taper: 0.7 }));
+    }
+  }
+}
+
+/** Lattice cells per tile along a rock face, and the most one block spans. */
+const FACE_CELLS = 3, FACE_MAX = 5;
+/**
+ * A rock plateau's face, above tile (tx, tz) on its edge toward d (`drop` levels up), broken into blocks of its
+ * stone: along a fixed world lattice (a third of a tile) merged at random into blocks from a third of a tile to
+ * over a tile and a half, so the joints never follow the tile grid. Each stands a little out of the face; most reach
+ * from the foot to just under the lip, some stop short of it (a step in the face), and some lean out further, so
+ * the face is a row of jointed columns with lit and shaded planes rather than one smooth wall.
+ */
+function faceBlocks(W: World, tx: number, tz: number, d: number, drop: number, parts: THREE.BufferGeometry[]) {
+  const [dx, dz] = DIRS[d], alongX = dz !== 0, line = alongX ? tz + (dz > 0 ? 1 : 0) : tx + (dx > 0 ? 1 : 0), k0 = alongX ? tx : tz;
+  const key = (d + 1) * 7919 + line * 211, base = W.topY(tx, tz), lip = base + drop * LH;
+  const faceAt = (k: number) => {
+    const x = alongX ? k : tx, z = alongX ? tz : k;
+    return W.hasLand(x, z) && W.isRock(x + dx, z + dz) && W.level(x + dx, z + dz) - W.level(x, z) >= 1;
+  };
+  // where the face turns a corner (its run ends here), a big stone wraps the corner, standing to the lip
+  for (const end of [-1, 1]) {
+    if (faceAt(k0 + end) || hash3(key, k0 * 2 + end, 0, 551) > 0.75) continue;
+    const r = (salt: number) => hash3(key, k0 * 2 + end, 1, salt);
+    const t = end * 0.5 - end * (0.08 + 0.06 * r(552));
+    const cx = tx - HALF + 0.5 + dx * 0.5 + Math.abs(dz) * t, cz = tz - HALF + 0.5 + dz * 0.5 + Math.abs(dx) * t, size = 0.24 + 0.1 * r(553);
+    const tone = bareStone(new THREE.Color(), r(554)).multiplyScalar(0.9 + 0.2 * r(555));
+    // (a chunk of the corner, sunk into it: its top just under the lip, a lower one under it on a tall face)
+    const h = Math.min(lip - base + 0.08, 0.85) * (0.75 + 0.2 * r(557));
+    parts.push(angularStone({ x: cx + dx * size * 0.6, y: lip - 0.03 - h, z: cz + dz * size * 0.6, w: size, d: size * (0.9 + 0.2 * r(556)), h,
+      turn: Math.atan2(-dx, -dz) + (r(558) - 0.5) * 0.8, lean: (r(559) - 0.3) * 0.12, seed: r(560), tone, cut: 0.75, taper: 0.8 + 0.15 * r(561), brow: 0.25, moss: r(562) < 0.4 ? 0.4 : 0 }));
+  }
+  const isStart = (i: number) => ((i % FACE_MAX) + FACE_MAX) % FACE_MAX === 0 || hash3(key, i, 0, 521) < 0.32;
+  const seen = new Set<number>();
+  for (let i = k0 * FACE_CELLS; i < (k0 + 1) * FACE_CELLS; i++) {
+    let s = i, e = i + 1;
+    while (!isStart(s)) s--;
+    while (!isStart(e)) e++;
+    if (seen.has(s)) continue;
+    seen.add(s);
+    let lo = k0, hi = k0;
+    while (lo - 1 >= Math.floor(s / FACE_CELLS) && faceAt(lo - 1)) lo--;
+    while (hi + 1 <= Math.floor((e - 1) / FACE_CELLS) && faceAt(hi + 1)) hi++;
+    const a = Math.max(s / FACE_CELLS, lo), b = Math.min(e / FACE_CELLS, hi + 1), mid = (a + b) / 2;
+    if (b - a < 0.25 || Math.floor(mid) !== k0) continue;
+    const r = (salt: number) => hash3(key, s, 0, salt);
+    if (r(522) < 0.12) continue; // a stretch of plain face between
+    const gap = 0.02 + 0.03 * r(523), along = (b - a) / 2 - gap;
+    // most reach to just under the lip; some stop short, a step down in the face
+    const top = r(524) < 0.3 ? base + (lip - base) * (0.45 + 0.3 * r(525)) : lip - 0.015 - 0.1 * r(526);
+    const bottom = base - 0.08, y = (top + bottom) / 2, reach = 0.025 + 0.09 * r(527) ** 1.5, across = 0.14 + 0.08 * r(528);
+    // the face at this block's middle height: walk out from inside the rock until the ground drops below it
+    const t = mid - k0 - 0.5;
+    const ex = tx - HALF + 0.5 + dx * 0.5 + Math.abs(dz) * t, ez = tz - HALF + 0.5 + dz * 0.5 + Math.abs(dx) * t;
+    let fx = ex, fz = ez, found = false;
+    for (let step = -0.45; step <= 0.6 && !found; step += 1 / 32) {
+      fx = ex - dx * step; fz = ez - dz * step;
+      found = W.groundAt(fx, fz) < y;
+    }
+    if (!found) continue;
+    // each an angular stone (see stones): turned and leaning a little its own way, often with a sloped brow, so
+    // its planes and its neighbours' catch the light differently; moss on some tops
+    const tone = new THREE.Color(), face = Math.atan2(-dx, -dz);
+    const block = (bottom: number, top: number, reach: number, along: number, shift: number, seed: number) => {
+      const q = (salt: number) => hash3(seed * 1000, salt, 0, 541);
+      bareStone(tone, q(1)).multiplyScalar(0.84 + 0.28 * q(2));
+      parts.push(angularStone({
+        x: fx - dx * (reach - across) + Math.abs(dz) * shift, y: bottom, z: fz - dz * (reach - across) + Math.abs(dx) * shift,
+        w: along, h: top - bottom, d: across, turn: face + (q(3) - 0.5) * 0.45, lean: (q(4) - 0.4) * 0.12, seed,
+        tone, cut: 0.35 + 0.35 * q(5), taper: 0.8 + 0.15 * q(6), brow: q(7) < 0.55 ? 0.15 + 0.3 * q(8) : 0,
+        moss: q(9) < 0.35 ? 0.25 + 0.4 * q(10) : 0,
+      }));
+    };
+    // mostly in beds, one over another (two, or three on a tall face), each standing out by its own amount and a
+    // little shorter or shifted along (bedding joints across the face), so the face reads as stacked blocks
+    const beds = top - bottom > 1.05 && r(536) < 0.6 ? 3 : top - bottom > 0.45 && r(530) < 0.8 ? 2 : 1;
+    let from = bottom, out = reach, len = along, at = 0;
+    for (let b = 0; b < beds; b++) {
+      const to = b === beds - 1 ? top : from + (top - from) * (1 / (beds - b)) * (0.75 + 0.5 * hash3(key, s, b, 531));
+      block(from, to, out, len, at, hash3(key, s, b, 529));
+      from = to + 0.01;
+      const shorter = len * (0.72 + 0.28 * hash3(key, s, b, 532));
+      at += (hash3(key, s, b, 534) - 0.5) * (len - shorter) * 2; len = shorter;
+      out = Math.max(0.01, out + (hash3(key, s, b, 533) - 0.55) * 0.12);
+    }
+  }
 }
 
 /** Does water on this tile stand above a stone wall on its edge toward d (a tall drop, or one beside built ground)? */
@@ -316,7 +457,27 @@ export class Terrain {
       }
       // Interior level changes expose earth, dark and mossy where water falls or runs beside it. The rocky
       // island shell uses its own wall texture.
-      const soil = this.soil[si];
+      const soil = this.soil[si] * (1 - W.rockS[si]), rk = W.rockS[si];
+      // Beside rock the soil is thin: the turf dries toward gold in patches. Flat rock is painted (features), its
+      // edge breaking up into the turf, so the ground itself only turns to stone well inside that edge and turf
+      // shows in the gaps (its own stone stays for the faces, which aren't painted).
+      const near = W.rockNearS[si];
+      if (near > 0 && rk < 1) {
+        const x = (si % GN) / K2, z = ((si / GN) | 0) / K2, patchy = 0.55 + 0.9 * vnoise(x * 1.3, z * 1.3, 233);
+        const thin = Math.min(1, near * 2) * (1 - rk) * Math.min(1, patchy) * 0.8;
+        c.lerp(dry.copy(c).multiply(DRY_TINT).multiplyScalar(1.04), thin);
+      }
+      // (on flat rock the paint's edge follows how near the rock is: the ground's stone keeps inside it)
+      const sm = (a: number, b: number, v: number) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+      const rkC = rk <= 0.68 ? 0 : Math.min(sm(0.68, 0.95, rk), near >= 0.95 || W.slopeAt((si % GN) / K2 - HALF, ((si / GN) | 0) / K2 - HALF) > 0.85 ? 1 : sm(0.72, 0.95, near));
+      if (rkC > 0) {
+        // bare rock: grey stone in broad warm and cool patches, a little lighter up high, darker where damp
+        const x = (si % GN) / K2, z = ((si / GN) | 0) / K2, patch = vnoise(x * 0.45, z * 0.45, 231), fleck = vnoise(x * 1.7, z * 1.7, 232);
+        stone.copy(STONE_COOL).lerp(STONE_WARM, patch).multiplyScalar(0.92 + 0.14 * fleck);
+        stone.multiplyScalar(1 + TUNE.terrain.heightTint * 0.6 * Math.max(-3, Math.min(5, W.G[si] / LH)));
+        if (this.eco.length) stone.lerp(STONE_DAMP, Math.min(1, Math.max(0, (this.eco[i * 4] - 0.3) / 0.5)) * 0.6);
+        c.lerp(stone, Math.min(1, rkC));
+      }
       if (soil > 0) {
         const damp = this.eco.length ? Math.max(0, Math.min(1, (this.eco[i * 4] - 0.25) / 0.4)) : 0;
         c.lerp(earth.copy(SOIL).lerp(WET_EARTH, damp), Math.min(1, soil * (1 + 0.5 * damp)));
@@ -433,8 +594,8 @@ export class Terrain {
   updateHeights(areas: readonly TileRect[], outlines: Uint8Array, walls = false) {
     if (this.region) { this.build(this.ground); return; }
     const W = this.world, g = this.top.geometry;
-    const p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute;
-    const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array;
+    const p = g.attributes.position as THREE.BufferAttribute, lip = g.attributes.aLip as THREE.BufferAttribute, rock = g.attributes.aRock as THREE.BufferAttribute;
+    const per = (SUB + 1) * (SUB + 1), P = p.array as Float32Array, L = lip.array as Float32Array, R = rock.array as Float32Array;
     const index = g.index!, I = index.array as Uint32Array;
     const settling = this.settleTime > 0;
     for (const [tx0, tz0, tx1, tz1] of areas) {
@@ -469,6 +630,7 @@ export class Terrain {
             }
             P[v * 3 + 1] = W.groundVertexY(tx, tz, i, j, x, z);
             L[v] = W.lip[this.sampleOf[v]] + W.hillAt(x, z);
+            R[v] = W.rockS[this.sampleOf[v]];
           }
           if (!walls) walls = this.hasWall(tx, tz);
           // Land may have come or gone here.
@@ -487,7 +649,7 @@ export class Terrain {
           if (m && !m.nTo) { m.nTo = NA.slice(tile * per * 3, (tile + 1) * per * 3); m.cTo = CA.slice(tile * per * 3, (tile + 1) * per * 3); }
           this.showMorph(tile, P, NA, CA);
         }
-        for (const [att, size] of [[p, 3], [lip, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
+        for (const [att, size] of [[p, 3], [lip, 1], [rock, 1], [g.attributes.normal, 3], [g.attributes.color, 3]] as const) {
           (att as THREE.BufferAttribute).addUpdateRange(first * size, (end - first) * size);
           att.needsUpdate = true;
         }
@@ -673,7 +835,7 @@ export class Terrain {
               parts.push(blockGeometry({
                 x: px + dx * (o - back) / 2, z: pz + dz * (o - back) / 2, ax, az, ox: dx, oz: dz,
                 along: half, across: (o + back) / 2 + 0.02, top: y - 0.015, bottom: foot - 0.25, lip: top,
-                seed: r(360 + k * 2 + side), tier: 1, wet: 1,
+                seed: r(360 + k * 2 + side), tier: 1, wet: 1, bare: W.isRock(tx, tz) ? 1 : 0,
               }));
             }
           }
@@ -684,15 +846,20 @@ export class Terrain {
           if (!Number.isNaN(wy)) stone(x, z, wy - size * 0.15, size, 0.6, tx * 11 + tz * 173 + d * 5);
         }
       }
+      if (W.hasLand(tx, tz)) edgeStones(W, tx, tz, parts);
       if (!W.hasLand(tx, tz) || W.isWater(tx, tz) || W.isPainted(tx, tz) || W.isPath(tx, tz) || W.isPaddy(tx, tz) ||
           W.pinned[W.idx(tx, tz)] || W.hasFence(tx, tz)) continue;
       DIRS.forEach(([dx, dz], d) => {
         const drop = W.hasLand(tx + dx, tz + dz) ? W.level(tx + dx, tz + dz) - W.level(tx, tz) : 0;
+        // a rock face sheds stones at any height (it has no turf to hold them)
+        const rockFace = W.isRock(tx + dx, tz + dz);
         // a terrace step or a walled bank is built stone: no scree or ledges
-        if (drop < SCREE_MIN || W.isPaddy(tx + dx, tz + dz) || riverWall(W, tx + dx, tz + dz, d ^ 1)) return;
+        if (drop < (rockFace ? 1 : SCREE_MIN) || W.isPaddy(tx + dx, tz + dz) || riverWall(W, tx + dx, tz + dz, d ^ 1)) return;
+        // A rock plateau's face breaks into blocks of its stone standing a little out of it (see faceBlocks).
+        if (rockFace) faceBlocks(W, tx, tz, d, drop, parts);
         // Rock ledges standing out of a tall face, part way up: real relief (and a little overhang) on the cliff,
         // their tops mossy. From inside the higher tile, walk out until the ground drops below the ledge's height.
-        const ledges = hash3(tx, tz, d, 380) < 0.18 ? 2 : hash3(tx, tz, d, 381) < 0.55 ? 1 : 0;
+        const ledges = rockFace ? 0 : hash3(tx, tz, d, 380) < 0.18 ? 2 : hash3(tx, tz, d, 381) < 0.55 ? 1 : 0;
         for (let k = 0; k < ledges; k++) {
           const r = (salt: number) => hash3(tx, tz, d * 8 + k, salt);
           const t = 0.2 + 0.6 * r(382) - 0.5, base = W.topY(tx, tz), y = base + drop * LH * (0.35 + 0.35 * r(383));
@@ -706,10 +873,12 @@ export class Terrain {
           const across = 0.11 + 0.08 * r(384), along = 0.16 + 0.14 * r(385), height = 0.16 + 0.14 * r(386);
           parts.push(blockGeometry({
             x: fx - dx * across * 0.35, z: fz - dz * across * 0.35, ax: Math.abs(dz), az: Math.abs(dx), ox: -dx, oz: -dz,
-            along, across, top: y + height * 0.35, bottom: y - height * 0.65, lip: base + drop * LH, seed: r(387), tier: 1, wet: 0.55,
+            along, across, top: y + height * 0.35, bottom: y - height * 0.65, lip: base + drop * LH, seed: r(387), tier: 1,
+            wet: rockFace ? 0.2 : 0.55, bare: rockFace ? 1 : 0,
           }));
         }
-        const count = Math.min(4, drop - 1 + Math.floor(hash3(tx, tz, d, 301) * 2));
+        // (a rock face sheds more, and now and then a boulder)
+        const count = rockFace ? 3 + Math.min(4, drop) + Math.floor(hash3(tx, tz, d, 301) * 3) : Math.min(4, drop - 1 + Math.floor(hash3(tx, tz, d, 301) * 2));
         for (let k = 0; k < count; k++) {
           const r = (salt: number) => hash3(tx, tz, d * 8 + k, salt);
           // From a point on the shared edge, walk away from the cliff to where its face meets this tile's ground.
@@ -725,12 +894,13 @@ export class Terrain {
           x -= dx * out; z -= dz * out;
           const [fx, fz] = W.tileAt(x, z);
           if (!W.hasLand(fx, fz) || W.isPath(fx, fz) || W.wetAt(x, z) > 0.2) continue;
-          const size = (0.055 + 0.075 * r(304)) * (drop >= 3 ? 1.25 : 1);
+          const size = (0.055 + 0.075 * r(304)) * (drop >= 3 ? 1.25 : 1) * (rockFace && r(310) > 0.82 ? 1.9 : 1);
           const g = new THREE.IcosahedronGeometry(1, 0);
           g.scale(size, size * (0.55 + 0.25 * r(305)), size * (0.8 + 0.3 * r(306)));
           g.rotateY(r(307) * Math.PI * 2);
           g.translate(x, W.groundAt(x, z) + size * 0.2, z);
-          tint.copy(ROCK_MID).lerp(ROCK_TOP, r(308) * 0.6).multiplyScalar(0.9 + 0.2 * r(309));
+          if (rockFace) bareStone(tint, r(308)).multiplyScalar(0.85 + 0.25 * r(309));
+          else tint.copy(ROCK_MID).lerp(ROCK_TOP, r(308) * 0.6).multiplyScalar(0.9 + 0.2 * r(309));
           const colors = new Float32Array(g.attributes.position.count * 3);
           for (let i = 0; i < colors.length; i += 3) { colors[i] = tint.r; colors[i + 1] = tint.g; colors[i + 2] = tint.b; }
           g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -799,7 +969,7 @@ export class Terrain {
   }
 
   private buildTop() {
-    const W = this.world, pos: number[] = [], lip: number[] = [], uv: number[] = [];
+    const W = this.world, pos: number[] = [], lip: number[] = [], uv: number[] = [], rock: number[] = [];
     this.factor = []; this.edgeRock = []; this.tileOf = []; this.sampleOf = [];
     const [tx0, tz0, tx1, tz1] = this.region ?? [0, 0, N - 1, N - 1];
     // Every tile keeps its slice of the index, so adding or removing land only rewrites that slice
@@ -816,6 +986,7 @@ export class Terrain {
         if (this.showGrid) uv.push((tx + i / SUB) / N, 1 - (tz + j / SUB) / N);
         this.edgeRock.push(this.edgeRockAt(tx, tz, sx, sz));
         lip.push(W.lipAt(x, z) + W.hillAt(x, z));
+        rock.push(W.rockS[si]);
       }
       writeTileIndex(index, slot++, W.hasLand(tx, tz));
     }
@@ -824,6 +995,7 @@ export class Terrain {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
     g.setAttribute('aLip', new THREE.Float32BufferAttribute(lip, 1));
+    g.setAttribute('aRock', new THREE.Float32BufferAttribute(rock, 1));
     if (this.showGrid) g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setIndex(new THREE.BufferAttribute(index, 1));
     this.eco = new Float32Array(this.ecology ? pos.length / 3 * 4 : 0);

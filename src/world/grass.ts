@@ -54,6 +54,8 @@ export class Grass {
   blocked?: (tx: number, tz: number) => boolean;
   /** Is a point painted over (a path's curve cutting into a grass tile)? Nothing grows there. */
   onPath?: (x: number, z: number) => boolean;
+  /** Is this point painted bare rock? */
+  onBare?: (x: number, z: number) => boolean;
   /** Is a tile's path paint still to come (its tufts wait for it)? */
   pending?: (tx: number, tz: number) => boolean;
   /** Growing conditions; without them every tuft is plain grass. */
@@ -71,7 +73,9 @@ export class Grass {
     const W = this.world, lv = W.level(tx, tz);
     for (const [dx, dz] of DIRS) {
       const x = tx + dx, z = tz + dz;
-      if (!W.inBounds(x, z) || W.surface(x, z) !== Surface.Grass || W.level(x, z) !== lv || this.blocked?.(x, z)) return 1.6;
+      // (rock is ground too: its edge with the turf thins out rather than gathering a fringe)
+      const sf = W.inBounds(x, z) ? W.surface(x, z) : -1;
+      if ((sf !== Surface.Grass && sf !== Surface.Rock) || W.level(x, z) !== lv || this.blocked?.(x, z)) return 1.6;
     }
     if (W.hasFence(tx, tz)) return 1.6;
     const p = Math.sin(tx * 0.55 + tz * 0.3) * Math.sin(tz * 0.47 - tx * 0.21);
@@ -148,8 +152,9 @@ export class Grass {
     // stairs, nor while its paint is still to come)
     const surf = W.surface(tx, tz), pathTile = surf === Surface.Dirt || surf === Surface.Stone;
     if (W.hasLand(tx, tz) && surf === Surface.Paddy) return this.growRice(tx, tz);
-    if (!W.hasLand(tx, tz) || (surf !== Surface.Grass && !pathTile) || this.blocked?.(tx, tz)) return out;
+    if (!W.hasLand(tx, tz) || (surf !== Surface.Grass && surf !== Surface.Rock && !pathTile) || this.blocked?.(tx, tz)) return out;
     if (pathTile && (this.pending?.(tx, tz) || DIRS.some(([dx, dz]) => W.ramp(tx, tz, tx + dx, tz + dz)))) return out;
+    if (surf === Surface.Rock && this.pending?.(tx, tz)) return out; // (where its turf shows is read from the paint)
     const mouths = bankMouths(W, tx, tz);
     for (const [dx, dz] of DIRS) {
       const x = tx + dx, z = tz + dz;
@@ -166,10 +171,28 @@ export class Grass {
     for (let k = 0; k < n; k++) {
       const x = tx - HALF + 0.04 + rand() * 0.92, z = tz - HALF + 0.04 + rand() * 0.92;
       const tall = rand() < this.params.tallShare && !W.hasFence(tx, tz), v = rand(), pick = rand(); // short grass only along fences
-      if (inEntrance(x, z) || this.onPath?.(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
+      if (inEntrance(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE ||
           (this.buried && (tall || hash3(tx, tz, k, 61) > 0.3))) continue;
-      out.push({ x, z, tall, v, sway: tall ? 1.4 : 1, cell: tall ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
-        mode: this.bladeMode(x, z, hash3(tx, tz, k, 62)) });
+      // bare rock (painted): a tuft here and there, dry, as if in a crack; where the turf shows through its edge
+      // (unpainted), turf
+      const rock = W.rockAt(x, z), painted = this.onPath ? this.onPath(x, z) : rock > 0.5;
+      if (painted) {
+        // (at the rock's edge the turf's grass leans over it)
+        const near = W.rockNearAt(x, z);
+        if (!pathTile && near < 0.6 && hash3(tx, tz, k, 68) < 0.6 * (1 - near / 0.6) && this.onBare?.(x, z)) {
+          out.push({ x, z, tall: false, v, sway: 1, mode: hash3(tx, tz, k, 67) < near * 1.3 ? 'dry' : this.bladeMode(x, z, hash3(tx, tz, k, 62)), cell: CELLS.tufts[Math.floor(pick * CELLS.tufts.length)] });
+          continue;
+        }
+        if (rock <= 0.5 || pathTile || hash3(tx, tz, k, 64) > 0.12 * (1 - rock) + 0.06) continue;
+        out.push({ x, z, tall: false, v, sway: 0.8, mode: 'dry', cell: CELLS.tufts[Math.floor(pick * CELLS.tufts.length)] });
+        continue;
+      }
+      // beside rock the soil is thin: sparser, shorter grass, much of it dry
+      const near = W.rockNearAt(x, z);
+      if (near > 0 && hash3(tx, tz, k, 65) < near * 0.5) continue;
+      const tallHere = tall && hash3(tx, tz, k, 66) > near * 1.5;
+      out.push({ x, z, tall: tallHere, v, sway: tallHere ? 1.4 : 1, cell: tallHere ? CELLS.tall[Math.floor(pick * CELLS.tall.length)] : CELLS.tufts[Math.floor(pick * CELLS.tufts.length)],
+        mode: near > 0 && hash3(tx, tz, k, 67) < near * 1.3 ? 'dry' : this.bladeMode(x, z, hash3(tx, tz, k, 62)) });
     }
     if (this.ecology && !this.buried) this.growCover(tx, tz, out, (x, z) => inEntrance(x, z));
     // Moss, tufts and the odd fern on the tops of the rim rocks, as on weathered stone.
@@ -219,7 +242,7 @@ export class Grass {
     // A fringe of grass along the lip where this tile drops to a lower level, so the top edge of a rise reads
     // as a ragged line. Its own hashes, so the tufts above never shift.
     const lowered = DIRS.some(([dx, dz]) => W.hasLand(tx + dx, tz + dz) && W.level(tx + dx, tz + dz) < W.level(tx, tz));
-    if (lowered && !W.isWater(tx, tz)) DIRS.forEach(([dx, dz], d) => {
+    if (lowered && !W.isWater(tx, tz) && !W.isRock(tx, tz)) DIRS.forEach(([dx, dz], d) => {
       if (!W.hasLand(tx + dx, tz + dz) || W.level(tx + dx, tz + dz) >= W.level(tx, tz)) return;
       for (let k = 0; k < FRINGE_PER_EDGE; k++) {
         const r = (salt: number) => hash3(tx, tz, d * 16 + k, salt);
@@ -348,9 +371,18 @@ export class Grass {
     const n = Math.min(MAX_PER_TILE, Math.round(variety * SPRITE_COUNT * cover + rand()));
     for (let k = 0; k < n; k++) {
       const x = tx - HALF + 0.05 + rand() * 0.9, z = tz - HALF + 0.05 + rand() * 0.9, v = rand(), pick = rand(), choose = rand();
-      if (inEntrance(x, z) || this.onPath?.(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE) continue;
+      if (inEntrance(x, z) || W.onStairs(x, z) || !W.onDrawnLand(x, z) || W.wetAt(x, z) > 0.3 || W.slopeAt(x, z) > CLIFF_SLOPE) continue;
       eco.sample(x, z, c);
-      const sun = 1 - c.shade, open = sun * (1 - c.wear) * (1 - 0.6 * c.moisture);
+      // on bare rock only moss, in its damp or shaded hollows, now and then
+      const rock = W.rockAt(x, z), painted = this.onPath ? this.onPath(x, z) : rock > 0.5;
+      if (painted) {
+        if (rock <= 0.5 || W.isPath(tx, tz) || rand() > 0.25 * (c.moisture + c.shade)) continue;
+        out.push({ x, z, tall: false, v, sway: 0, mode: 'moss', cell: pickCell(CELLS.moss, pick) });
+        continue;
+      }
+      // beside rock (thin soil) fewer flowers, more dry grass
+      const near = W.rockNearAt(x, z), lush = 1 - Math.min(1, near * 1.4);
+      const sun = 1 - c.shade, open = sun * (1 - c.wear) * (1 - 0.6 * c.moisture) * lush;
       const flowers = this.flowering ? 1 : 0;
       const weights: [number, () => Tuft][] = [
         [1.2 * c.moisture, () => ({ x, z, tall: true, v, sway: 1.4, mode: 'lush', cell: pickCell(CELLS.tall, pick) })],
@@ -360,7 +392,7 @@ export class Grass {
         [0.9 * open * patch, () => ({ x, z, tall: false, v, sway: 0.6, mode: 'own', cell: pickCell(CELLS.clover, pick) })],
         [0.9 * flowers * open * patch, () => ({ x, z, tall: false, v, sway: 1, mode: 'own', cell: pickCell(CELLS.wildflowers, pick) })],
         [0.4 * flowers * sun * (0.3 + c.moisture) * patch, () => ({ x, z, tall: true, v, sway: 1.2, mode: 'own', cell: pickCell(CELLS.tallFlowers, pick) })],
-        [1.2 * c.exposure, () => ({ x, z, tall: false, v, sway: 0.8, mode: 'dry', cell: pickCell(CELLS.dry, pick) })],
+        [1.2 * c.exposure + 0.9 * near, () => ({ x, z, tall: false, v, sway: 0.8, mode: 'dry', cell: pickCell(CELLS.dry, pick) })],
         [0.7 * c.exposure * (1 - c.wear), () => ({ x, z, tall: true, v, sway: 1.4, mode: 'dry', cell: pickCell(CELLS.seedHeads, pick) })],
         [1.0 * c.wear + 0.3 * c.exposure, () => ({ x, z, tall: false, v, sway: 0, mode: 'own', cell: pickCell(CELLS.pebbles, pick) })],
       ];

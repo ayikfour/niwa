@@ -14,7 +14,7 @@ import type { World } from './world';
  */
 
 /** The land the log keeps: the save's own fields (everything else is worked out from them). */
-const FIELDS = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal'] as const;
+const FIELDS = ['h', 'land', 'surf', 'hint', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'ground'] as const;
 type Field = typeof FIELDS[number] | 'hill';
 type Cells = Int8Array | Uint8Array | Int16Array;
 /** Hill heights are kept as the save keeps them (1/1024-unit steps), so a reloaded island matches exactly. */
@@ -242,7 +242,11 @@ export class EditLog {
   private print(land: Record<Field, Cells>, seen: Map<string, number>) {
     let h = 0x811c9dc5;
     const mixByte = (b: number) => { h ^= b; h = Math.imul(h, 0x01000193); };
-    for (const f of [...FIELDS, 'hill'] as Field[]) { const a = land[f], u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < u.length; i++) mixByte(u[i]); }
+    for (const f of [...FIELDS, 'hill'] as Field[]) {
+      const a = land[f], u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+      if (f === 'ground' && u.every((b) => b === 0)) continue; // (added later: while it's empty, an island logged before it carries on)
+      for (let i = 0; i < u.length; i++) mixByte(u[i]);
+    }
     for (const k of [...seen.keys()].sort()) { const n = seen.get(k)!; for (let i = 0; i < k.length; i++) mixByte(k.charCodeAt(i) & 255); mixByte(n & 255); }
     return (h >>> 0).toString(16);
   }

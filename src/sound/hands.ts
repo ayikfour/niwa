@@ -12,7 +12,7 @@ export interface HandsOut {
 }
 /** What an edit did to an object: `wait` seconds until it lands. */
 export interface Edit { how: 'place' | 'move' | 'turn' | 'size' | 'remove' | 'bridge' | 'unbridge'; id: number; item?: ItemId; wait: number; pan: number; wet?: boolean; stone?: boolean }
-export type LandTool = 'dirtPath' | 'stonePath' | 'gravel' | 'paddy' | 'aze' | 'canal' | 'stoneCanal' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand' | 'bridge' | 'stoneBridge';
+export type LandTool = 'dirtPath' | 'stonePath' | 'gravel' | 'meadow' | 'bareRock' | 'paddy' | 'aze' | 'canal' | 'stoneCanal' | 'fence' | 'water' | 'raise' | 'lower' | 'flatten' | 'removeLand' | 'restoreLand' | 'bridge' | 'stoneBridge';
 
 type Voice = readonly [id: string, gain: number];
 const T = (s: string) => s.split(' ') as ItemId[];
@@ -51,6 +51,7 @@ const LAND: Record<LandTool, { hit?: Voice[]; loop?: string }> = {
   paddy: { hit: [['grass', 0.5]], loop: 'earth' }, aze: { hit: [['grass', 0.5]], loop: 'earth' },
   canal: { hit: [['lower', 0.35]], loop: 'earth' }, stoneCanal: { hit: [['stone', 0.4]], loop: 'earth' },
   water: { hit: [['splash', 0.3]], loop: 'pour' },
+  meadow: { hit: [['grass', 0.6]], loop: 'earth' }, bareRock: { hit: [['stone', 0.55]], loop: 'gravel' },
   fence: { hit: [['small', 0.7]] },
   raise: { hit: [['raise', 1]] }, restoreLand: { hit: [['raise', 1]] },
   lower: { hit: [['lower', 1]] }, flatten: { hit: [['lower', 0.7], ['raise', 0.4]] }, removeLand: { hit: [['lower', 1], ['remove', 0.5]] },

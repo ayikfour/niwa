@@ -16,6 +16,8 @@ export const MAX_LEVEL = 4;
 export const MIN_LEVEL = -2;
 /** How far the island's earth reaches below level 0. */
 export const DEPTH = 4.5;
+/** How far flat bare rock stands up out of the meadow. */
+export const ROCK_RISE = 0.09;
 /**
  * Hills: a smooth height offset sampled K times per tile edge on a (HN × HN) grid of tile corners and
  * sub-corners, added to each tile's plateau level. Plateau levels make cliffs; hills make slopes.
@@ -42,7 +44,7 @@ export function vnoise(x: number, y: number, salt: number) {
 }
 
 /** Gravel: raked white gravel (karesansui); Paddy: a rice field (tanada on a slope). Both painted by area, neither a path. */
-export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3, Gravel = 4, Paddy = 5 }
+export enum Surface { Grass = 0, Dirt = 1, Stone = 2, Water = 3, Gravel = 4, Paddy = 5, Rock = 6 }
 /** Neighbour directions; a tile's `flow` is an index into this list (-1 = still water / none). */
 /** World.canal bits: a canal runs here, it's stone-lined, it runs on toward +x, toward +z. */
 export const CANAL = 1, CANAL_STONE = 2, CANAL_X = 4, CANAL_Z = 8;
@@ -67,7 +69,7 @@ export interface StairFlight {
   /** From the top: where each tread starts (from the edge), its depth, and its height. */
   treads: { f: number; len: number; y: number }[];
 }
-export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array; bund?: Uint8Array; canal?: Uint8Array }
+export interface Snap { h: Int8Array; land: Uint8Array; surf: Uint8Array; flow: Int8Array; bridge: Uint8Array; bridgeKind: Uint8Array; fence: Uint8Array; hint: Int8Array; hill: Float32Array; bund?: Uint8Array; canal?: Uint8Array; ground?: Uint8Array }
 
 /** A change of current smaller than this (in either component) isn't worth redrawing the water for. */
 const FLOW_SAME = 0.03;
@@ -98,6 +100,12 @@ export class World {
    * through, so two can run side by side.
    */
   readonly canal = new Uint8Array(N * N);
+  /**
+   * The ground under a path, gravel or a rice field (Surface.Grass or Surface.Rock): what's left when it's erased,
+   * and (under a path or gravel) what the land around shows, a rock face at a ledge. On a tile of bare ground
+   * (meadow, rock, water) the surface itself is the ground and this is unused.
+   */
+  readonly ground = new Uint8Array(N * N);
   /** 1 under buildings (kept by Objects): the plateau stays an exact, flat pad there. Not part of the land's undo. */
   readonly pinned = new Uint8Array(N * N);
   /** Hill height offsets on the HN × HN sample grid (see K). */
@@ -125,6 +133,20 @@ export class World {
   readonly wfz = new Float32Array(GN * GN);
   /** How deep the bed is carved at each sample. */
   readonly carve = new Float32Array(GN * GN);
+  /**
+   * How much each ground sample is rock (a Surface.Rock tile: its step up is a sheer stone face, a mesa, its top
+   * bare stone) (0..1, derived by updatePlateau, never saved): on level ground the tiles'
+   * share with a ragged edge; on a face, the higher tile's (a rock plateau's face is rock to its foot). The rock
+   * follows the same wandering outline as the plateau, so the stone meets the lip.
+   */
+  readonly rockS = new Float32Array(GN * GN);
+  /**
+   * How near each ground sample is to rock (0..1, derived by updatePlateau, never saved): the share of rock in a
+   * wider ring around it. Beside rock the soil is thin, so the turf there grows drier and sparser.
+   */
+  readonly rockNearS = new Float32Array(GN * GN);
+  /** How far flat bare rock stands up out of the meadow at each sample (derived by updatePlateau, never saved). */
+  readonly rockRiseS = new Float32Array(GN * GN);
   /** Sample block [x0, z0, x1, z1] (inclusive) the last settle wrote water into (everything outside is dry); null before the first. */
   waterBox: [number, number, number, number] | null = null;
   /** The water systems as the last settle left them, by fingerprint (see hydro.settle); null = work them all out. */
@@ -235,6 +257,22 @@ export class World {
   isWater(x: number, z: number) { return this.hasLand(x, z) && this.wet[this.idx(x, z)] > 0; }
   /** Water the player painted on the tile (what erase and the water brush work on). */
   /** Raked gravel (karesansui) on the tile. */
+  /** Bare rock on the tile. */
+  isRock(x: number, z: number) { return this.hasLand(x, z) && this.rockTile(this.idx(x, z)); }
+  /**
+   * Tile `t` shows rock: bare rock, or a path, gravel or water laid on it (water runs in a stone bed, over a rock
+   * ledge as a sheer fall). A rice field is dug soil, whatever is under it.
+   */
+  rockTile(t: number) {
+    const s = this.surf[t];
+    return s === Surface.Rock || ((s === Surface.Dirt || s === Surface.Stone || s === Surface.Gravel || s === Surface.Water) && this.ground[t] === Surface.Rock);
+  }
+  /** The ground a tile goes back to when what's laid on it is taken away (meadow or rock). */
+  baseOf(x: number, z: number): Surface.Grass | Surface.Rock { return this.ground[this.idx(x, z)] === Surface.Rock ? Surface.Rock : Surface.Grass; }
+  /** How much a world point is rock (0..1): see rockS. */
+  rockAt(wx: number, wz: number) { return this.field(this.rockS, wx, wz); }
+  /** How near a world point is to rock (0..1): see rockNearS. */
+  rockNearAt(wx: number, wz: number) { return this.field(this.rockNearS, wx, wz); }
   isGravel(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Gravel; }
   /** A rice paddy on the tile. */
   isPaddy(x: number, z: number) { return this.hasLand(x, z) && this.surf[this.idx(x, z)] === Surface.Paddy; }
@@ -242,7 +280,8 @@ export class World {
   isPath(x: number, z: number) { if (!this.hasLand(x, z)) return false; const s = this.surf[this.idx(x, z)]; return s === Surface.Dirt || s === Surface.Stone; }
   flowOf(x: number, z: number) { return this.flow[this.idx(x, z)]; }
   /**
-   * What a shore is like at a point near the water, as weights adding to 1: rocky where the bank is steep, muddy
+   * What a shore is like at a point near the water, as weights adding to 1: rocky where the bank is steep or bare
+   * rock, muddy
    * (with reeds) along some stretches of calm water, sandy elsewhere. The ground's colour, the reeds, pebbles and
    * boulders all follow it, so a stretch of shore is one kind throughout.
    */
@@ -258,7 +297,8 @@ export class World {
         if (!this.isWater(ax, az) && this.isWater(bx, bz)) rise = Math.max(rise, this.level(ax, az) - this.level(bx, bz));
       }
     }
-    const rock = rise >= 1 ? Math.max(0, Math.min(1, (this.slopeAt(x, z) - 0.3) / 0.5)) : 0;
+    const steep = rise >= 1 ? Math.max(0, Math.min(1, (this.slopeAt(x, z) - 0.3) / 0.5)) : 0;
+    const rock = Math.max(steep, Math.max(0, Math.min(1, (this.rockAt(x, z) - 0.3) / 0.4))); // (a bank of bare rock: no mud or sand)
     const flow = Math.hypot(this.field(this.wfx, x, z), this.field(this.wfz, x, z));
     const calm = 1 - Math.max(0, Math.min(1, (flow - 0.25) / 0.3));
     const stretch = Math.max(0, Math.min(1, (vnoise(x * 0.55, z * 0.55, 241) - 0.4) / 0.15));
@@ -410,6 +450,30 @@ export class World {
       if (!found) levels[this.idx(tx, tz)] = 0;
     }
     const lv = (px: number, pz: number) => levels[Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF)))];
+    const rk = (px: number, pz: number) => { const t = Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))) * N + Math.max(0, Math.min(N - 1, Math.floor(px + HALF))); return this.land[t] && this.rockTile(t) ? 1 : 0; };
+    /**
+     * The rock over the disc of points just read (`pts`, with their levels): its share among the points on the low
+     * level and on the high one. A rock tile's edge with other ground wanders and breaks up (`ragged`).
+     */
+    const anyRock = this.surf.some((v, t) => this.land[t] > 0 && this.rockTile(t));
+    const ragged = (v: number, x: number, z: number) => {
+      if (v <= 0 || v >= 1) return v;
+      // broad bays and points (a slow, warped noise), then a finer nibble
+      const qx = x + 0.6 * (vnoise(x * 0.5, z * 0.5, 93) - 0.5), qz = z + 0.6 * (vnoise(x * 0.5, z * 0.5, 94) - 0.5);
+      const n = 0.45 * vnoise(qx * 0.95, qz * 0.95, 95) + 0.33 * vnoise(x * 2.1, z * 2.1, 91) + 0.22 * vnoise(x * 5.3, z * 5.3, 92) - 0.5;
+      const t = Math.min(1, Math.max(0, (v + n * 0.8 - 0.35) / 0.3));
+      return t * t * (3 - 2 * t);
+    };
+    // where bare rock stands up (rock ground with nothing laid on it, clear of water and buildings)
+    const rises = (px: number, pz: number) => {
+      const tx = Math.max(0, Math.min(N - 1, Math.floor(px + HALF))), tz = Math.max(0, Math.min(N - 1, Math.floor(pz + HALF))), t = tz * N + tx;
+      if (!this.land[t] || this.surf[t] !== Surface.Rock || this.pinned[t]) return 0;
+      for (const [dx, dz] of DIRS) if (this.isWater(tx + dx, tz + dz)) return 0;
+      return 1;
+    };
+    const smooth = (v: number) => { const t = Math.min(1, Math.max(0, v)); return t * t * (3 - 2 * t); };
+    // a wider ring for how near rock is (thin soil beside it)
+    const NEAR = [0.35, 0.7].flatMap((r) => Array.from({ length: 8 }, (_, k) => [Math.cos((k + r) * Math.PI / 4) * r, Math.sin((k + r) * Math.PI / 4) * r]));
     const [WX, WZ] = World.warps(), T = TUNE.terrain, R = T.edgeSoftness;
     const RING = Array.from({ length: 8 }, (_, k) => [Math.cos(k * Math.PI / 4) * R, Math.sin(k * Math.PI / 4) * R]);
     const gx0 = Math.max(0, (tx0 - 1) * K2), gx1 = Math.min(GN - 1, (tx1 + 2) * K2), gz0 = Math.max(0, (tz0 - 1) * K2), gz1 = Math.min(GN - 1, (tz1 + 2) * K2);
@@ -420,9 +484,35 @@ export class World {
         // warped level, averaged over a small disc
         let sum = lv(wx, wz), lo = sum, hi = sum;
         for (const [ox, oz] of RING) { const l = lv(wx + ox, wz + oz); sum += l; lo = Math.min(lo, l); hi = Math.max(hi, l); }
-        if (hi === lo) { this.plat[i] = lo * LH; this.lip[i] = lo * LH; continue; }
-        // Spread multi-level rises over a broader shoulder, instead of stretching one narrow face vertically.
-        if (hi - lo > 1 && !this.underWater(gx, gz)) {
+        // rock in the disc: its share on level ground, and whether the high side of a face is rock
+        let rockLo = 0, rockHi = 0, nLo = 0, nHi = 0;
+        if (anyRock) for (const [ox, oz] of [[0, 0], ...RING]) {
+          const l = lv(wx + ox, wz + oz), r = rk(wx + ox, wz + oz);
+          if (l === lo) { rockLo += r; nLo++; }
+          if (l === hi) { rockHi += r; nHi++; }
+        }
+        rockLo = nLo ? rockLo / nLo : 0; rockHi = nHi ? rockHi / nHi : 0;
+        // (across a step, the other level counts as this point's own ground: a mesa's top is rock to its lip, and
+        // the meadow at its foot isn't thinned by the rock above)
+        let near = 0, rise = 0;
+        if (anyRock) {
+          const l0 = lv(wx, wz), r0 = rk(wx, wz), q0 = rises(wx, wz);
+          for (const [ox, oz] of NEAR) {
+            const same = lv(wx + ox, wz + oz) === l0;
+            near += same ? rk(wx + ox, wz + oz) : r0;
+            rise += same ? rises(wx + ox, wz + oz) : q0;
+          }
+          near /= NEAR.length; rise /= NEAR.length;
+        }
+        this.rockNearS[i] = near;
+        // bare rock stands a little up out of the turf, rounding down to it at its edge (and to a path, water or a
+        // building cut into it)
+        this.rockRiseS[i] = hi === lo ? ROCK_RISE * smooth((rise - 0.5) / 0.3) : 0;
+        if (hi === lo) { this.plat[i] = lo * LH; this.lip[i] = lo * LH; this.rockS[i] = ragged(rockLo, x, z); continue; }
+        const sheer = rockHi > 0.5 && !this.underWater(gx, gz);
+        // Spread multi-level rises over a broader shoulder, instead of stretching one narrow face vertically
+        // (not a rock face: it stands sheer however tall).
+        if (hi - lo > 1 && !this.underWater(gx, gz) && !sheer) {
           const wide = R * Math.min(1.8, 1 + 0.22 * (hi - lo - 1));
           sum = lv(wx, wz); lo = sum; hi = sum;
           for (let k = 0; k < 8; k++) {
@@ -432,8 +522,12 @@ export class World {
         }
         // a steep S-curve: rounded lip and soft foot on land; under painted water nearly a sheer drop, so a
         // river holds its level to the brink and falls (the brink still follows the same wandering outline)
-        const t = (sum / 9 - lo) / (hi - lo), half = this.underWater(gx, gz) ? Math.min(0.07, T.faceSlope) : Math.min(0.42, T.faceSlope + 0.06 * (hi - lo - 1));
+        // (a rock face: nearly sheer, like water's brink, with only a little lip and foot)
+        const t = (sum / 9 - lo) / (hi - lo), half = this.underWater(gx, gz) ? Math.min(0.07, T.faceSlope) : sheer ? Math.min(0.11, T.faceSlope)
+          : Math.min(0.42, T.faceSlope + 0.06 * (hi - lo - 1));
         const u = Math.min(1, Math.max(0, (t - 0.5 + half) / (2 * half))), c = u * u * (3 - 2 * u);
+        // a rock face is rock to its foot (and a little apron of stone past it); rock below a meadow step starts at the foot
+        this.rockS[i] = ragged(rockHi > rockLo ? rockHi : rockLo + (rockHi - rockLo) * Math.min(1, c / 0.2), x, z);
         const bump = T.faceRoughness * (vnoise(x * 5, z * 5, 73) * 2 - 1) * 4 * c * (1 - c) * Math.min(1.5, hi - lo);
         this.plat[i] = (lo + (hi - lo) * c) * LH + bump;
         this.lip[i] = hi * LH;
@@ -663,7 +757,7 @@ export class World {
       for (let tz = Math.max(0, Math.ceil(gz / K2) - 1); tz <= Math.min(N - 1, Math.floor(gz / K2)); tz++)
         for (let tx = Math.max(0, Math.ceil(gx / K2) - 1); tx <= Math.min(N - 1, Math.floor(gx / K2)); tx++) if (this.hasLand(tx, tz)) top = Math.max(top, this.landY(tx, tz, x, z));
       if (top === -Infinity) top = 0;
-      this.G0[i] = top + this.hillAt(x, z);
+      this.G0[i] = top + this.hillAt(x, z) + this.rockRiseS[i];
       this.G[i] = this.G0[i] - this.carve[i];
     }
   }
@@ -735,7 +829,7 @@ export class World {
   }
 
   snapshot(): Snap {
-    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice(), bund: this.bund.slice(), canal: this.canal.slice() };
+    return { h: this.h.slice(), land: this.land.slice(), surf: this.surf.slice(), flow: this.flow.slice(), bridge: this.bridge.slice(), bridgeKind: this.bridgeKind.slice(), fence: this.fence.slice(), hint: this.hint.slice(), hill: this.hill.slice(), bund: this.bund.slice(), canal: this.canal.slice(), ground: this.ground.slice() };
   }
   restore(s: Snap) {
     this.h.set(s.h); this.land.set(s.land); this.surf.set(s.surf); this.flow.set(s.flow);
@@ -743,13 +837,14 @@ export class World {
     if (s.hill) this.hill.set(s.hill); else this.hill.fill(0);
     if (s.bund) this.bund.set(s.bund); else this.bund.fill(0);
     if (s.canal) this.canal.set(s.canal); else this.canal.fill(0);
+    if (s.ground) this.ground.set(s.ground); else this.ground.fill(0);
   }
 
   /** Copy the current terrain and water for a bridge draft. Its banks can then
    * be reshaped locally while the editor and its picking surfaces stay live. */
   copyBridgeTerrain(source: World) {
-    for (const field of ['h', 'land', 'surf', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
-      'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve'] as const) this[field].set(source[field]);
+    for (const field of ['h', 'land', 'surf', 'ground', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint', 'flow', 'hill', 'plat', 'lip',
+      'soft', 'G0', 'G', 'wet', 'wmask', 'ws', 'wfx', 'wfz', 'carve', 'rockS', 'rockNearS', 'rockRiseS'] as const) this[field].set(source[field]);
     this.waterBox = source.waterBox ? [...source.waterBox] : null;
     this.settleCache = null; // its water arrays are now another world's: work all of it out next time
     this.followed = false;
@@ -771,7 +866,7 @@ export class World {
     }
     const changed = new Uint8Array(N * N);
     let any = false;
-    for (const field of ['h', 'land', 'surf', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint'] as const) {
+    for (const field of ['h', 'land', 'surf', 'ground', 'bridge', 'bridgeKind', 'fence', 'bund', 'canal', 'pinned', 'hint'] as const) {
       const mine = this[field], theirs = source[field];
       for (let t = 0; t < N * N; t++) if (mine[t] !== theirs[t]) { mine[t] = theirs[t]; changed[t] = 1; any = true; }
     }
