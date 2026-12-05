@@ -156,8 +156,8 @@ export const U = {
   // the see-through hole (render/see.ts): what the cursor works on, the camera's forward, how far the hole reaches
   // across the view, where its dithered edge starts (a share of that), how much of it shows, and what's never cut:
   // anything less than uSeeNear nearer the camera than uSeeAt, or lower than uSeeFloor
-  uSeeAt: { value: new THREE.Vector3() }, uSeeView: { value: new THREE.Vector3(0, -1, 0) }, uSeeR: { value: 1.6 },
-  uSeeEdge: { value: 0.55 }, uSeeOn: { value: 0 }, uSeeNear: { value: 0 }, uSeeFloor: { value: 0 },
+  uSeeAt: { value: new THREE.Vector3() }, uSeeView: { value: new THREE.Vector3(0, -1, 0) }, uSeeR: { value: 2.3 },
+  uSeeEdge: { value: 0.12 }, uSeeOn: { value: 0 }, uSeeNear: { value: 0 }, uSeeFloor: { value: 0 },
 };
 
 export const NOISE = `
@@ -208,7 +208,10 @@ const SEE_BODY = `
   if (uSeeOn > 0.0) {
     vec3 seeD = vWPos - uSeeAt;
     float toward = -dot(seeD, uSeeView), across = length(seeD + toward * uSeeView);
-    float seeCut = uSeeOn * (1.0 - smoothstep(uSeeEdge, 1.0, across / uSeeR))
+    // a ragged rim, not a ring: the reach wavers with noise fixed to the surfaces (so it doesn't crawl as the hole
+    // moves), and the dither thins out over most of the radius
+    float reach = across / uSeeR + 0.38 * (vnoise(vWPos.xz * 1.3 + vWPos.y * 0.9) - 0.5) + 0.12 * (vnoise(vWPos.xz * 4.1 - vWPos.y * 3.3) - 0.5);
+    float seeCut = uSeeOn * pow(1.0 - smoothstep(uSeeEdge, 1.0, reach), 1.6)
       * smoothstep(uSeeNear + 0.15, uSeeNear + 0.45, toward) * smoothstep(uSeeFloor + 0.2, uSeeFloor + 0.45, vWPos.y);
     if (bayer4(floor(gl_FragCoord.xy)) < seeCut - 0.001) discard;
   }

@@ -302,15 +302,15 @@ export class Tools {
   }
 
   /**
-   * The hole goes where the cursor works: with a tool in hand, the ground (or deck) it would act on, whatever's in
-   * front; with the hand or the eraser, the object it's over (what's in front of that, never the object itself).
+   * The hole opens only while there's work in hand (a tool, or an object being carried), never just looking around
+   * with the hand. It goes where that work lands: the ground (or deck) a tool would act on, whatever's in front;
+   * for the eraser, the object it's over (what's in front of that, never the object itself).
    */
   private aimNow(): Aim | null {
-    if (this._paused || !this.pointer) return null;
-    // (an object being carried is the ghost: it aims at the ground it's carried over)
-    const hand = (this.tool === null && !this.grab?.moving) || this.tool === 'delete', on = hand && this.hovered && this.objects.modelOf(this.hovered.id);
+    if (this._paused || !this.pointer || (this.tool === null && !this.grab?.moving)) return null;
+    const erase = this.tool === 'delete', on = erase && this.hovered && this.objects.modelOf(this.hovered.id);
     if (on) return { box: this.aimBox.setFromObject(on.root) };
-    const at = hand ? this.aimDeck ?? this.aimGround : this.aimGround;
+    const at = erase ? this.aimDeck ?? this.aimGround : this.aimGround;
     return at ? { at } : null;
   }
 
