@@ -47,9 +47,13 @@ export function fallWetness(W: World, tx: number, tz: number, dx: number, dz: nu
   return wet;
 }
 
-/** A dry rim tile: land, not water, not under a building. Its rim edges face empty tiles. */
+/**
+ * A dry rim tile: land, not water. Its rim edges face empty tiles. Under a building too: the blocks' tops stay
+ * below the pad's edge (the shell behind them is calmed for them, see Terrain.buildWalls), only the slabs that
+ * show through the turf keep off it.
+ */
 function dryRim(W: World, tx: number, tz: number) {
-  return W.hasLand(tx, tz) && !W.isWater(tx, tz) && !W.isPainted(tx, tz) && !W.pinned[W.idx(tx, tz)];
+  return W.hasLand(tx, tz) && !W.isWater(tx, tz) && !W.isPainted(tx, tz);
 }
 /** Lattice cells per tile along a rim line, and the most cells one block may span. */
 const CELLS = 2, MAX_CELLS = 5;
@@ -138,7 +142,7 @@ export function rimBlocks(W: World, tx: number, tz: number): RimBlock[] {
 /** Flat slabs showing through the turf just inside this tile's rim. */
 export function rimSlabs(W: World, tx: number, tz: number): RimSlab[] {
   const out: RimSlab[] = [], density = Math.max(0, TUNE.islandEdge.rocks);
-  if (!density || !dryRim(W, tx, tz)) return out;
+  if (!density || !dryRim(W, tx, tz) || W.pinned[W.idx(tx, tz)]) return out;
   DIRS.forEach(([dx, dz], d) => {
     if (W.hasLand(tx + dx, tz + dz)) return;
     const count = Math.floor(hash3(tx, tz, d, 411) * 2.6 * Math.min(1.5, density));

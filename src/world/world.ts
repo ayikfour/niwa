@@ -32,6 +32,14 @@ export const HILL_MAX = 3, HILL_MIN = -1.5;
  * Under buildings the ground stays an exact, flat pad; under painted water the curve is near-sheer (waterfalls).
  */
 export const K2 = 8, GN = N * K2 + 1;
+/**
+ * How far (tiles) the ground beside a building's pad eases to the pad's level: the land meets the pad's edge at
+ * its height, so any step between them is a face on the land's side, and the island's rounded shoulder at the rim
+ * fades out toward it.
+ */
+export const PAD_EASE = 0.5;
+/** Half the width of the flat top a one-tile rise keeps (tiles): see World.keepNarrowTops. */
+const NARROW_TOP = 0.22, NARROW_ROCK_TOP = 0.36;
 /** Warp frequency (per tile) of plateau outlines; the amplitude, softening, face slope and roughness are in TUNE.terrain. */
 const WARP_F = 0.75;
 
@@ -267,9 +275,24 @@ export class World {
     const E = TUNE.islandEdge;
     if (E.shoulderWidth <= 0) return 0;
     const u = Math.max(0, 1 - this.rimDistance(tx, tz, x, z) / E.shoulderWidth);
+    if (u <= 0) return 0;
+    // the shoulder flattens out toward a building's pad (which has none), so the two meet at one height
+    const pad = this.padDistance(tx, tz, x, z);
+    if (pad <= 0) return 0;
     const broad = vnoise(x * 0.62, z * 0.62, 226) * 2 - 1;
     const detail = vnoise(x * 1.55, z * 1.55, 227) * 2 - 1;
-    return Math.max(0, E.shoulderDrop + E.lipRelief * (broad * 0.78 + detail * 0.22)) * u * u * (2 - u);
+    const fade = Math.min(1, pad / PAD_EASE);
+    return Math.max(0, E.shoulderDrop + E.lipRelief * (broad * 0.78 + detail * 0.22)) * u * u * (2 - u) * fade * fade * (3 - 2 * fade);
+  }
+  /** Distance from a point on a tile to the nearest building pad on a neighbouring tile (PAD_EASE or more: none near). */
+  padDistance(tx: number, tz: number, x: number, z: number) {
+    let distance = PAD_EASE;
+    for (let vz = tz - 1; vz <= tz + 1; vz++) for (let vx = tx - 1; vx <= tx + 1; vx++) {
+      if (!this.hasLand(vx, vz) || !this.pinned[this.idx(vx, vz)]) continue;
+      const x0 = vx - HALF, z0 = vz - HALF;
+      distance = Math.min(distance, Math.hypot(Math.max(x0 - x, 0, x - x0 - 1), Math.max(z0 - z, 0, z - z0 - 1)));
+    }
+    return distance;
   }
   idx(x: number, z: number) { return z * N + x; }
   level(x: number, z: number) { return this.inBounds(x, z) ? this.h[this.idx(x, z)] : -99; }
@@ -501,7 +524,6 @@ export class World {
     for (let gz = gz0; gz <= gz1; gz++)
       for (let gx = gx0; gx <= gx1; gx++) {
         const x = gx / K2 - HALF, z = gz / K2 - HALF, i = gz * GN + gx, wx = WX[i], wz = WZ[i];
-        this.soft[i] = this.touchesPinned(gx, gz) ? 0 : 1;
         // warped level, averaged over a small disc
         let sum = lv(wx, wz), lo = sum, hi = sum;
         for (const [ox, oz] of RING) { const l = lv(wx + ox, wz + oz); sum += l; lo = Math.min(lo, l); hi = Math.max(hi, l); }
@@ -553,9 +575,98 @@ export class World {
         this.plat[i] = (lo + (hi - lo) * c) * LH + bump;
         this.lip[i] = hi * LH;
       }
+    this.keepNarrowTops(levels, gx0, gz0, gx1, gz1);
+    this.easeToPads(gx0, gz0, gx1, gz1);
     this.applyRamps(gx0, gz0, gx1, gz1);
     this.applyBridgeLandings(gx0, gz0, gx1, gz1);
     this.updateGround(gx0, gz0, gx1, gz1);
+  }
+
+  /**
+   * A rise (or a dip) one tile across keeps a flat top (floor) over the middle of its tile. The soft plateau reads
+   * levels through a warp and over a disc wider than half a tile, so a one-tile column never reached its level:
+   * it thinned to a needle (and a one-tile ditch to a V). Along each way it's narrow (both neighbours lower, or
+   * both higher), the middle of the tile holds its level, a rounded square on a lone column, a band along a ridge;
+   * its faces fall over the rest of the tile. Water keeps its own shape (a one-tile stream is a carved bed).
+   */
+  private keepNarrowTops(levels: Int8Array, gx0: number, gz0: number, gx1: number, gz1: number) {
+    const lvl = (tx: number, tz: number) => levels[Math.max(0, Math.min(N - 1, tz)) * N + Math.max(0, Math.min(N - 1, tx))];
+    const narrow = (tx: number, tz: number, dx: number, dz: number) => {
+      const l = lvl(tx, tz), a = lvl(tx - dx, tz - dz), b = lvl(tx + dx, tz + dz);
+      return (a < l && b < l) || (a > l && b > l);
+    };
+    for (let tz = Math.max(0, Math.floor(gz0 / K2)); tz <= Math.min(N - 1, Math.floor(gz1 / K2)); tz++)
+      for (let tx = Math.max(0, Math.floor(gx0 / K2)); tx <= Math.min(N - 1, Math.floor(gx1 / K2)); tx++) {
+        if (!this.hasLand(tx, tz) || this.isWater(tx, tz) || this.isPainted(tx, tz)) continue;
+        const nx = narrow(tx, tz, 1, 0), nz = narrow(tx, tz, 0, 1);
+        if (!nx && !nz) continue;
+        // (bare rock stands sheer: its top keeps more of the tile)
+        const y = lvl(tx, tz) * LH, cx = tx + 0.5, cz = tz + 0.5, top = this.rockTile(this.idx(tx, tz)) ? NARROW_ROCK_TOP : NARROW_TOP;
+        for (let gz = Math.max(gz0, tz * K2 + 1); gz <= Math.min(gz1, tz * K2 + K2 - 1); gz++)
+          for (let gx = Math.max(gx0, tx * K2 + 1); gx <= Math.min(gx1, tx * K2 + K2 - 1); gx++) {
+            const i = gz * GN + gx, dx = nx ? Math.abs(gx / K2 - cx) : 0, dz = nz ? Math.abs(gz / K2 - cz) : 0;
+            // a rounded square: flat to `top` from the middle, falling away to the tile's edge
+            const d = Math.sqrt(Math.sqrt(dx ** 4 + dz ** 4)), t = Math.min(1, Math.max(0, (d - top) / (0.5 - top)));
+            const keep = 1 - t * t * (3 - 2 * t);
+            if (keep <= 0) continue;
+            this.plat[i] += (y - this.plat[i]) * keep;
+            if (y > this.lip[i]) this.lip[i] = y;
+          }
+      }
+  }
+  /**
+   * Dry ground that can ease to a building's pad: land that isn't a pad itself, water or a rice field (those keep
+   * their exact level to the pad's edge, with a wall between).
+   */
+  private easesToPad(tx: number, tz: number) {
+    return this.hasLand(tx, tz) && !this.pinned[this.idx(tx, tz)] && !this.isWater(tx, tz) && !this.isPainted(tx, tz) && !this.isPaddy(tx, tz);
+  }
+  /**
+   * Buildings' pads: exact and flat (`soft` 0) inside, and the dry ground around meets each pad's edge at the pad's
+   * level, easing to it over PAD_EASE (on the ground's side). The soft plateau knows nothing of pads: its faces
+   * wander across tile edges, so without this the ground beside a pad stood at its own level only along the
+   * pad's very edge (a thin fin of ground where it was higher, a trench where it was lower), with a wall between.
+   * Where the ground can't ease (water, a field, pads of two levels meeting) both keep their exact levels and the
+   * terrain's walls close the step.
+   */
+  private easeToPads(gx0: number, gz0: number, gx1: number, gz1: number) {
+    const smooth = (v: number) => { const t = Math.min(1, Math.max(0, v)); return t * t * (3 - 2 * t); };
+    const near: [number, number][] = [];
+    for (let gz = gz0; gz <= gz1; gz++)
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const i = gz * GN + gx, x = gx / K2 - HALF, z = gz / K2 - HALF;
+        // the tiles this sample lies on (one inside a tile, two on an edge, four at a corner)
+        let land = 0, pads = 0, level = 0, mixed = false, still = false;
+        for (let tz = Math.ceil(gz / K2) - 1; tz <= Math.floor(gz / K2); tz++) for (let tx = Math.ceil(gx / K2) - 1; tx <= Math.floor(gx / K2); tx++) {
+          if (!this.hasLand(tx, tz)) continue;
+          land++;
+          if (this.pinned[this.idx(tx, tz)]) { if (pads++ && this.level(tx, tz) !== level) mixed = true; level = this.level(tx, tz); }
+          else if (!this.easesToPad(tx, tz)) still = true;
+        }
+        if (pads) {
+          // on a pad (its inside, or its edge with another pad or the void): exact; on its edge with ground that
+          // eases, soft at the pad's level (so both sides share the sample)
+          this.soft[i] = pads === land || mixed || still ? 0 : 1;
+          if (!mixed) this.plat[i] = level * LH;
+          continue;
+        }
+        this.soft[i] = 1;
+        if (still) continue;
+        // pads within reach, the farthest eased first so the nearest has the last word
+        near.length = 0;
+        for (let tz = Math.floor(gz / K2) - 1; tz <= Math.ceil(gz / K2); tz++) for (let tx = Math.floor(gx / K2) - 1; tx <= Math.ceil(gx / K2); tx++) {
+          if (!this.hasLand(tx, tz) || !this.pinned[this.idx(tx, tz)]) continue;
+          const dx = Math.max(tx - HALF - x, 0, x - (tx + 1 - HALF)), dz = Math.max(tz - HALF - z, 0, z - (tz + 1 - HALF)), d = Math.hypot(dx, dz);
+          if (d < PAD_EASE) near.push([d, this.level(tx, tz) * LH]);
+        }
+        if (!near.length) continue;
+        near.sort((a, b) => b[0] - a[0]);
+        for (const [d, y] of near) {
+          this.plat[i] = y + (this.plat[i] - y) * smooth(d / PAD_EASE);
+          // ground rising to a higher pad is a face up to the pad's edge (for the face texture)
+          if (y > this.lip[i]) this.lip[i] = y;
+        }
+      }
   }
 
   /** Shape the same footprint the deck uses to rest on a dry bank. */
@@ -634,11 +745,6 @@ export class World {
     for (let tz = Math.ceil(gz / K2) - 1; tz <= Math.floor(gz / K2); tz++) for (let tx = Math.ceil(gx / K2) - 1; tx <= Math.floor(gx / K2); tx++)
       if (this.inBounds(tx, tz) && !this.isPainted(tx, tz)) return false;
     return true;
-  }
-  private touchesPinned(gx: number, gz: number) {
-    for (let tz = Math.ceil(gz / K2) - 1; tz <= Math.floor(gz / K2); tz++) for (let tx = Math.ceil(gx / K2) - 1; tx <= Math.floor(gx / K2); tx++)
-      if (this.inBounds(tx, tz) && this.pinned[this.idx(tx, tz)]) return true;
-    return false;
   }
   /** The stair flights as last laid out (see layFlights), for the step meshes and what keeps off them. */
   flights: StairFlight[] = [];
