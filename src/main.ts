@@ -1,5 +1,4 @@
 import { TUNE } from './tune';
-import { updateSee } from './render/see';
 import type { createWorldPanels as CreateWorldPanels } from './ui/worldPanel';
 import * as THREE from 'three';
 import './style.css';
@@ -1084,6 +1083,16 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('keyup', (e) => { keys.delete(e.key.toLowerCase()); shell?.keyup(e); });
 addEventListener('blur', () => keys.clear());
+// A sideways two-finger swipe on a trackpad pans; at the page's edge the browser would take it as back or forward
+// instead (the CSS overscroll rule stops that in Chrome; this, elsewhere). Only what scrolls sideways itself keeps it.
+addEventListener('wheel', (e) => {
+  if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+  for (let el = e.target instanceof Element ? e.target : null; el && el !== document.body; el = el.parentElement) {
+    const x = getComputedStyle(el).overflowX;
+    if ((x === 'auto' || x === 'scroll') && el.scrollWidth > el.clientWidth) return;
+  }
+  e.preventDefault();
+}, { passive: false });
 
 // ---------- loop ----------
 let last = performance.now();
@@ -1107,6 +1116,7 @@ function frame(now: number) {
   if (keys.has('d')) rig.panBy(-sp, 0);
   if (keys.has('w')) rig.panBy(0, sp);
   if (keys.has('s')) rig.panBy(0, -sp);
+  rig.lookDown(tools.lookingDown && !filming, tools.cursorGround);
   rig.update(dt);
   post.mat.uniforms.uFogInvVP.value.multiplyMatrices(rig.renderCam.matrixWorld, rig.renderCam.projectionMatrixInverse);
   // halos: this frame's view (not last render's), art pixels per world unit, and how far in front of its lamp a
@@ -1129,7 +1139,6 @@ function frame(now: number) {
   const thumbMs = performance.now() - thumbStart;
   updateSky(dt);
   tools.update();
-  if (updateSee(dt, tools.aim, rig.renderCam, filming || tools.paused, { world, version: terrain.version })) pacer.busy(performance.now());
   editLog?.tick(now, tools.pressing);
   // mid-stroke the land refreshes a few times a second (the diff gathers every tile painted in between), so
   // a drag never rebuilds on every frame; it catches up the moment the stroke ends
@@ -1168,7 +1177,7 @@ function frame(now: number) {
   if (objects.grown !== aroundGrown) { aroundGrown = objects.grown; refreshAround(); refreshDoors(); } // a tree or house rebuilt to suit its place
   // keep the full frame rate while anything moves on its own: held keys, a turn, a stroke, settling land,
   // a season crossfade, edits still landing
-  if (keys.size || rig.rotating || rig.morphing || tools.stroking || settling || fadeT < 1 || worldDirty || pending.any) pacer.busy(performance.now());
+  if (keys.size || rig.rotating || rig.tilting || rig.morphing || tools.stroking || settling || fadeT < 1 || worldDirty || pending.any) pacer.busy(performance.now());
   // a light that just started casting (sun at dawn, moon at dusk) has no shadow map yet: draw it this frame
   const casting = (sun.castShadow ? 1 : 0) | (moon.castShadow ? 2 : 0);
   renderer.shadowMap.needsUpdate = pacer.shadowDue(now, casting !== castingWas);

@@ -5,6 +5,8 @@
  * the scene and the shortcuts; More sits in the bottom-right corner; a one-line hint follows the cursor. The
  * vermilion seal marks Build and every placement.
  */
+/* a sideways two-finger swipe pans the island: never the browser's back and forward (see main.ts) */
+html, body { overscroll-behavior: none; }
 canvas { display: block; cursor: grab; touch-action: none; }
 canvas:active { cursor: grabbing; }
 /* Build: tabs, a two-row grid that keeps its height, and a line about the hovered item */

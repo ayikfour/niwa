@@ -928,29 +928,22 @@ export class World {
    * Where a ray first meets the ground: march along it through the band the land can occupy, then bisect
    * the step where it dipped below the surface (cliff faces included). Far cheaper than intersecting the
    * terrain mesh's triangles. Returns null if it misses the island.
-   *
-   * `sink`: the ray goes on through the first ground it meets (a rise's top or face) and meets the ground behind
-   * it where it comes out, the ground the rise hides; if it never comes out, the ground it first met.
    */
-  rayHit(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, sink = false) {
+  rayHit(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number) {
     if (dy >= -1e-4) return null;
     const top = MAX_LEVEL * LH + HILL_MAX + 0.01, bottom = MIN_LEVEL * LH - CARVE + HILL_MIN - 0.01;
     const t0 = (top - oy) / dy, t1 = (bottom - oy) / dy, step = 0.04;
     const below = (t: number) => oy + dy * t <= this.surfaceY(ox + dx * t, oz + dz * t);
-    let prev = t0, first: readonly [number, number, number] | null = null, inside = false;
+    let prev = t0;
     for (let t = t0; t <= t1; t += step) {
-      const under = below(t);
-      if (inside) { if (!under) inside = false; prev = t; continue; }
-      if (under) {
+      if (below(t)) {
         let a = prev, b = t;
         for (let i = 0; i < 10; i++) { const m = (a + b) / 2; if (below(m)) b = m; else a = m; }
-        const hit = [ox + dx * b, oy + dy * b, oz + dz * b] as const;
-        if (!sink || first) return hit;
-        first = hit; inside = true;
+        return [ox + dx * b, oy + dy * b, oz + dz * b] as const;
       }
       prev = t;
     }
-    return first;
+    return null;
   }
   /** True where a tile has hills on it (any corner or sub-corner off its plateau). */
   hilly(x: number, z: number) { const [lo, hi] = this.hillRange(x, z, x, z); return Math.max(-lo, hi) > 0.04; }
