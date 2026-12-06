@@ -24,13 +24,25 @@ export const FORMATS: readonly (readonly [wide: Format, tall: Format])[] = [
 export const SHOT_ZOOMS = [1, 2, 3, 4] as const;
 export const clampShotZoom = (z: unknown) => (typeof z === 'number' && Number.isFinite(z) ? Math.max(1, Math.min(4, Math.round(z))) : 2);
 
-/** A shot in art pixels, and how many times it's scaled up on export. */
-export interface Shot { w: number; h: number; lens: number }
 /**
- * The shot for a format at a zoom: enough art pixels to cover it (a size that doesn't divide evenly, 1350 at 4×,
- * takes one more art pixel, and the print trims the spare export pixels evenly off both sides).
+ * How big the file is: as made for posting (1080 on the short side), or twice that each way, 4K. A bigger file is the
+ * same picture (the same art pixels, framed the same) with every block twice as wide: crisp on a 4K screen, as a
+ * wallpaper, and through a platform's shrinking and recompression.
  */
-export const shotOf = (f: Format, zoom: number): Shot => ({ w: Math.ceil(f.out[0] / zoom), h: Math.ceil(f.out[1] / zoom), lens: zoom });
+export const SIZES = [{ label: '1080p', k: 1 }, { label: '4K', k: 2 }] as const;
+/** A format at a size (`k` times as wide and tall). */
+export const sized = (f: Format, k: number): Format => (k === 1 ? f : { ...f, out: [f.out[0] * k, f.out[1] * k] });
+
+/**
+ * A shot in art pixels, how many times it's scaled up as the camera frames it (its zoom: `lens`, which the lens'
+ * effects are set by, so a bigger file is the same picture), and in the file (`print`: the zoom times the size).
+ */
+export interface Shot { w: number; h: number; lens: number; print: number }
+/**
+ * The shot for a format (as made for posting) at a zoom and a size: enough art pixels to cover it (a size that
+ * doesn't divide evenly, 1350 at 4×, takes one more art pixel, and the print trims the spare pixels evenly off both sides).
+ */
+export const shotOf = (f: Format, zoom: number, k = 1): Shot => ({ w: Math.ceil(f.out[0] / zoom), h: Math.ceil(f.out[1] / zoom), lens: zoom, print: zoom * k });
 
 /** A small seeded random (each press of the seal differs, but one press is one look). */
 function rng(seed: number) {
@@ -86,8 +98,8 @@ export const sealReady = () => document.fonts.load(SEAL_FONT, '庭').catch(() =>
  * print (a video's frames each go through it); one printer presses one seal, so a video's seal holds still.
  */
 export async function createPrinter(format: Format, shot: Shot, seed = Math.floor(Math.random() * 1e9)) {
-  const { w, h, lens } = shot, [W, H] = format.out;
-  const ox = -Math.floor((w * lens - W) / 2), oy = -Math.floor((h * lens - H) / 2); // (the spare export pixels, trimmed evenly)
+  const { w, h, print: k } = shot, [W, H] = format.out;
+  const ox = -Math.floor((w * k - W) / 2), oy = -Math.floor((h * k - H) / 2); // (the spare export pixels, trimmed evenly)
   const small = document.createElement('canvas');
   small.width = w; small.height = h;
   const sg = small.getContext('2d')!, img = new ImageData(w, h), row = w * 4;
@@ -106,7 +118,7 @@ export async function createPrinter(format: Format, shot: Shot, seed = Math.floo
       for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255; // a postcard has no see-through sky
       sg.putImageData(img, 0, 0);
       g.imageSmoothingEnabled = false;
-      g.drawImage(small, ox, oy, w * lens, h * lens);
+      g.drawImage(small, ox, oy, w * k, h * k);
       g.save();
       g.translate(cx, cy); g.rotate(tilt); g.globalAlpha = 0.95;
       g.drawImage(seal, -size / 2, -size / 2);

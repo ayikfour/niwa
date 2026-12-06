@@ -9,11 +9,11 @@ import type { WeatherKind } from '../world/weather';
 import type { GameSound } from '../sound/game';
 import type { Score } from '../sound/score';
 import { SONG_LIST } from '../sound/list';
-import { clampShotZoom, develop, FORMATS, postcardName, SHOT_ZOOMS, shotOf, type Format, type Shot } from '../render/postcard';
+import { clampShotZoom, develop, FORMATS, postcardName, SHOT_ZOOMS, shotOf, SIZES, sized, type Format, type Shot } from '../render/postcard';
 import { createBuildView } from './buildView';
 import { createCaptureView } from './captureView';
 import { createPick } from './pick';
-import { FPS, FREE_MAX, LENGTHS, Reel, secs } from '../render/film';
+import { canFilm, FPS, FREE_MAX, LENGTHS, Reel, secs } from '../render/film';
 import type { ThenPoint } from '../world/thenNow';
 import { createLensView } from './lensView';
 import { keepLens, type Lens } from '../render/lens';
@@ -89,16 +89,16 @@ const TRAY_ROOM = 68;
 const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 /** The viewfinder's format and the rest are kept for next time (its zoom starts at the island's each time). */
 const CAP_KEY = 'niwa:postcard';
-function readCap(): { ratio: number; tall: boolean; zoom: number; moment: boolean; len: number; free: boolean; then: boolean; at: number; sound: 'music' | 'island' } {
+function readCap(): { ratio: number; tall: boolean; size: number; zoom: number; moment: boolean; len: number; free: boolean; then: boolean; at: number; sound: 'music' | 'island' } {
   try {
     const v = JSON.parse(localStorage.getItem(CAP_KEY) ?? '{}');
     return {
-      ratio: v.ratio >= 0 && v.ratio < FORMATS.length ? v.ratio : 0, tall: v.tall === true, zoom: clampShotZoom(v.zoom),
+      ratio: v.ratio >= 0 && v.ratio < FORMATS.length ? v.ratio : 0, tall: v.tall === true, size: v.size >= 0 && v.size < SIZES.length ? v.size as number : 0, zoom: clampShotZoom(v.zoom),
       moment: v.moment === true, len: v.len >= 0 && v.len < LENGTHS.length ? v.len as number : 1, free: v.free === true,
       then: v.then === true, at: Number.isInteger(v.at) && v.at >= 0 ? v.at as number : 0,
       sound: v.sound === 'island' || v.sound === 'none' ? 'island' : 'music',
     };
-  } catch { return { ratio: 0, tall: false, zoom: 2, moment: false, len: 1, free: false, then: false, at: 0, sound: 'music' }; }
+  } catch { return { ratio: 0, tall: false, size: 0, zoom: 2, moment: false, len: 1, free: false, then: false, at: 0, sound: 'music' }; }
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
@@ -174,7 +174,7 @@ export function createShell(d: ShellDeps) {
   /** Show clips (one, or the whole reel) as a video on the print. */
   const showFilm = async (clips: Reel['clips']) => {
     if (!reel || !clips.length) return;
-    const f = reel.format, frames = clips.reduce((n, c) => n + c.frames, 0);
+    const f = reel.format, frames = clips.reduce((n, c) => n + c.frames, 0); // (at its size)
     const kind = clips.every((c) => c.lapse) ? 'Lapse' : clips.some((c) => c.lapse) ? 'Video' : 'Moment';
     if (making) return;
     making = true; document.body.classList.add('making'); // (the first time, some of its sounds are still to be made)
@@ -208,9 +208,24 @@ export function createShell(d: ShellDeps) {
     capView.tray(on ? reel : null); d.capture.room(on ? TRAY_ROOM : 0); layout();
   };
   const formatNow = () => FORMATS[cap!.ratio][cap!.tall ? 1 : 0];
-  const shotNow = () => shotOf(formatNow(), cap!.zoom);
-  /** The shape as the reel has it (its clips all share one). */
-  const matchReel = () => { if (cap && reel) { cap.ratio = FORMATS.findIndex((f) => f.includes(reel!.format)); cap.tall = FORMATS[cap.ratio][1] === reel.format; } };
+  /** The format at the chosen size: what the file is. */
+  const outNow = () => sized(formatNow(), SIZES[cap!.size].k);
+  const shotNow = () => shotOf(formatNow(), cap!.zoom, SIZES[cap!.size].k);
+  /** The shape and size as the reel has them (its clips all share them). */
+  const matchReel = () => {
+    if (!cap || !reel) return;
+    const r = reel.format;
+    cap.ratio = FORMATS.findIndex((f) => f.some((x) => x.label === r.label)); cap.tall = FORMATS[cap.ratio][1].label === r.label;
+    cap.size = Math.max(0, SIZES.findIndex((s) => s.k === r.out[0] / formatNow().out[0]));
+  };
+  /** Which formats a video can be made at, at 4K (asked of the browser's encoder once). */
+  let film4k: Map<string, boolean> | null = null;
+  const ask4k = async () => {
+    if (film4k) return;
+    film4k = new Map();
+    for (const pair of FORMATS) for (const f of pair) { const b = sized(f, 2); film4k.set(f.label, await canFilm(b)); }
+  };
+  const can4k = () => !cap?.moment || film4k?.get(formatNow().label) !== false;
   const pick = createPick();
   const keepCap = () => { clearTimeout(keepTimer); keepTimer = window.setTimeout(() => { try { localStorage.setItem(CAP_KEY, JSON.stringify(cap ?? readCap())); } catch { /* not kept */ } }, 400); };
   let moved = false;
@@ -219,7 +234,8 @@ export function createShell(d: ShellDeps) {
     moved = d.capture.moving;
     const f = formatNow(), r = d.capture.rect(), then = thenShown();
     // the how-to beside the label, when the frame is wide enough to hold both (and while "then" shows, when it is)
-    capView.frame(r, `<b>${f.label}</b><span>${f.out[0]} × ${f.out[1]}</span><span>${f.use}</span>`
+    const o = outNow().out;
+    capView.frame(r, `<b>${f.label}</b><span>${o[0]} × ${o[1]}</span><span>${f.use}</span>`
       + (then ? `<span class="then">Then · ${when(then.t)}</span>` : '')
       + (d.capture.rect(true).w >= 720 ? '<em>Drag to frame · click to focus · wheel to zoom</em>' : ''));
   };
@@ -254,7 +270,14 @@ export function createShell(d: ShellDeps) {
   /** Another shape, or the same one turned (not while the reel has clips: they all share one). */
   const setFormat = (ratio: number, tall: boolean) => {
     if (!cap || formatLocked()) return;
-    cap.ratio = ratio; cap.tall = tall; keepCap();
+    cap.ratio = ratio; cap.tall = tall;
+    if (!can4k()) cap.size = 0;
+    keepCap(); d.capture.set(shotNow()); layout(); dock.render(specs(), fill);
+  };
+  /** The file's size: as made for posting, or 4K (the same picture, every block twice as wide). */
+  const setSize = (i: number) => {
+    if (!cap || formatLocked() || cap.size === i) return;
+    cap.size = i; keepCap();
     d.capture.set(shotNow()); layout(); dock.render(specs(), fill);
   };
   const formatLocked = () => !!(cap?.moment && reel);
@@ -272,6 +295,7 @@ export function createShell(d: ShellDeps) {
     cap.zoom = clampShotZoom(d.capture.islandZoom()); // (as close as the island was: nothing jumps)
     if (cap.moment) matchReel();
     feel('open');
+    void ask4k();
     d.capture.open(shotNow());
     capView.show(true); showClips(); sync();
     void d.capture.then.any().then((any) => { if (cap && points === undefined && !any) points = null; });
@@ -286,8 +310,8 @@ export function createShell(d: ShellDeps) {
   /** Film a clip of the chosen length onto the reel. */
   const film = async () => {
     if (!cap || filming || !d.capture.film.ready || (lapsing() && !points)) return;
-    const f = formatNow();
-    reel ??= new Reel(f);
+    if (!can4k()) { cap.size = 0; keepCap(); d.capture.set(shotNow()); }
+    reel ??= new Reel(outNow());
     const shot = shotNow();
     const free = cap.free && !thenShown();
     feel('shutter');
@@ -321,7 +345,7 @@ export function createShell(d: ShellDeps) {
   const shoot = async () => {
     if (!cap || shooting) return;
     shooting = true; closePanel();
-    const f = formatNow(), shot = shotNow();
+    const f = outNow(), shot = shotNow();
     capView.flash(); feel('shutter');
     try {
       const png = await develop(await d.capture.shoot(), shot, f);
@@ -358,7 +382,10 @@ export function createShell(d: ShellDeps) {
     if (a === 'fmt' || a === 'kind' || a === 'len') closePanel();
     if (a === 'fmt' && cap && !formatLocked()) {
       const way = cap.tall ? 1 : 0;
-      pick.open(b, 'Format', FORMATS.map((f) => ({ mark: shape(f[way]), label: f[way].label, note: f[way].use })), cap.ratio, (i) => setFormat(i, !!cap?.tall), keyed);
+      pick.open(b, 'Format', FORMATS.map((f) => ({ mark: shape(f[way]), label: f[way].label, note: f[way].use })), cap.ratio, (i) => setFormat(i, !!cap?.tall), keyed,
+        { label: 'Size', on: cap.size, pick: setSize, items: SIZES.map((s, i) => ({ label: s.label,
+          title: i ? (can4k() ? 'Twice as wide and tall: the same picture, every pixel block twice as big' : 'This browser can’t make a 4K video of this shape') : 'As made for posting',
+          disabled: i > 0 && !can4k() })) });
     }
     else if (a === 'turn') { if (cap) setFormat(cap.ratio, !cap.tall); }
     else if (a.startsWith('zoom-')) setZoom(Number(a.slice(5)));
@@ -411,9 +438,9 @@ export function createShell(d: ShellDeps) {
   const specs = (): PillSpec[] => {
     if (cap) {
       const f = formatNow(), locked = formatLocked(), square = f.out[0] === f.out[1], lapse = lapsing();
-      const why = 'Every clip on the reel has one format (remove the clips to change it)';
+      const why = 'Every clip on the reel has one format and size (remove the clips to change them)';
       const out: PillSpec[] = [
-        { key: 'how-0', kind: 'acts', html: `<button class="sel" data-act="fmt" aria-haspopup="menu" aria-expanded="false" aria-label="Format, now ${f.label}" title="${locked ? why : `${f.use} · ${f.out[0]} × ${f.out[1]}`}"${locked ? ' disabled' : ''}>${shape(f)}${f.label}${ICON.chevron}</button>`
+        { key: 'how-0', kind: 'acts', html: `<button class="sel" data-act="fmt" aria-haspopup="menu" aria-expanded="false" aria-label="Format, now ${f.label}" title="${locked ? why : `${f.use} · ${outNow().out[0]} × ${outNow().out[1]}`}"${locked ? ' disabled' : ''}>${shape(f)}${f.label}${ICON.chevron}</button>`
           + act('turn', cap.tall ? 'Turn to landscape' : 'Turn to portrait', ICON.turn, locked || square ? ' disabled' : '') },
         { key: 'how-1', kind: 'acts', html: `<div class="seg zoom" role="group" aria-label="Zoom">${SHOT_ZOOMS.map((z) =>
           `<button aria-pressed="${cap!.zoom === z}" data-act="zoom-${z}" title="Zoom ${z}× · each art pixel ${z} × ${z} pixels in the file"${filming ? ' disabled' : ''}>${z}×</button>`).join('')}</div>` },

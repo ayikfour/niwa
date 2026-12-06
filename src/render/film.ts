@@ -13,10 +13,20 @@ export const FPS = 60;
 /** Clip lengths to choose from (seconds), and the most a free one runs to. */
 export const LENGTHS = [3, 5, 10] as const;
 export const FREE_MAX = 60;
-/** H.264 High at level 4.2: 1080p at 60 frames a second, either way up. */
-const CODEC = 'avc1.64002a';
-/** Bits a second: high, so the pixels come through the platforms' own recompression. */
-const BITRATE = 20_000_000;
+/** H.264 High at level 4.2: 1080p at 60 frames a second, either way up; level 5.2 for 4K. */
+const CODEC = 'avc1.64002a', CODEC_4K = 'avc1.640034';
+/** Bits a second: high, so the pixels come through the platforms' own recompression (more for 4K's four times the pixels). */
+const BITRATE = 20_000_000, BITRATE_4K = 50_000_000;
+/** The encoder settings for a video of this size. */
+const videoConfig = (width: number, height: number): VideoEncoderConfig => {
+  const big = width * height > 1920 * 1088;
+  return { codec: big ? CODEC_4K : CODEC, width, height, bitrate: big ? BITRATE_4K : BITRATE, framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } };
+};
+/** This browser can make a video this big. */
+export async function canFilm(format: Format) {
+  if (typeof VideoEncoder === 'undefined') return false;
+  try { return (await VideoEncoder.isConfigSupported(videoConfig(...format.out))).supported === true; } catch { return false; }
+}
 /** …and for its sound. */
 const AUDIO = 192_000;
 
@@ -50,8 +60,8 @@ export class Reel {
 
   constructor(readonly format: Format) {}
   private printerFor(shot: Shot) {
-    let p = this.printers.get(shot.lens);
-    if (!p) this.printers.set(shot.lens, p = createPrinter(this.format, shot, this.seal));
+    let p = this.printers.get(shot.print);
+    if (!p) this.printers.set(shot.print, p = createPrinter(this.format, shot, this.seal));
     return p;
   }
 
@@ -68,7 +78,7 @@ export class Reel {
       },
       error: (e) => { console.error('Moment encoder:', e); },
     });
-    enc.configure({ codec: CODEC, width, height, bitrate: BITRATE, framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } });
+    enc.configure(videoConfig(width, height));
     this.encoder = enc;
     return enc;
   }
