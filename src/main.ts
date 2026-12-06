@@ -873,8 +873,8 @@ shell = createShell({
   toScreen: (p) => rig.toScreen(p),
   lens, sound,
   capture: {
-    open: (shot, zoom) => { putAway(); tools.paused = true; rig.setFrame(shot, zoom); },
-    zoom: (z) => rig.zoomShot(1, z),
+    open: (shot) => { putAway(); tools.paused = true; rig.setFrame(shot); },
+    islandZoom: () => rig.zoom,
     set: (shot) => rig.setFrame(shot),
     // (a lapse's island goes back once the view has glided out: the glide itself starts at once)
     close: () => { rig.setFrame(null); closing = true; covering = null; if (!thenNow?.holding) putAway(); },
@@ -895,7 +895,7 @@ shell = createShell({
       script: (frames) => {
         rig.endMorph(); rig.update(0);
         const p = new THREE.Vector3(), at = new THREE.Vector2(), s = rig.shot;
-        const px = rig.show * PPU * rig.shotZoom; // client pixels a world unit
+        const px = rig.show * PPU; // client pixels a world unit
         return thenNow?.grow(frames, rig.target, (x, z, pad) => {
           if (!s) return true;
           rig.toScreen(p.set(x, world.groundAt(x, z), z), at);
@@ -933,7 +933,7 @@ shell = createShell({
   },
 });
 shell.setWeather(weather.kind); shell.setAutoWeather(weather.auto);
-rig.onShotZoom = (z) => shell?.shotZoomed(z);
+rig.onShotStep = (dir) => shell?.shotStep(dir);
 clock.onNewDay = (d) => { if (letChange && (d - 1) % 3 === 0) setSeason(SEASON_ORDER[(SEASON_ORDER.indexOf(season) + 1) % 4]); };
 shell.setSeason(season); shell.setLetChange(letChange); syncToolbar();
 applySeason(cur); // the starting (possibly saved) season, everywhere
@@ -1108,7 +1108,7 @@ let hoursPassed = 0;
 /** Which lights cast shadows last frame (bit 1 the sun, bit 2 the moon). */
 let castingWas = 0;
 function frame(now: number) {
-  const frameMs = now - last, dt = Math.min(0.05, frameMs / 1000); last = now;
+  const frameMs = now - last, dt = Math.max(0, Math.min(0.05, frameMs / 1000)); last = now; // (never back: a stepped frame can run ahead of the live loop)
   const t0 = performance.now();
   U.uTime.value = now / 1000;
   const sp = 260 * dt;

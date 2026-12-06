@@ -191,6 +191,8 @@ kbd { font: 500 11px/1 var(--f-ui); padding: 2px 5px; border-radius: 4px; backgr
 .sel:disabled { opacity: .4; cursor: default; }
 @media (hover: hover) { .sel:hover:not(:disabled):not([aria-pressed]) { background: var(--g-hover); } }
 .seg button.sel { padding: 0 10px 0 15px; gap: 8px; }
+.seg.zoom button { padding: 0; width: 42px; justify-content: center; font-variant-numeric: tabular-nums; }
+.seg.zoom button:disabled { opacity: .45; }
 .pick { z-index: 7; min-width: 216px; padding: 6px; border-radius: 20px; opacity: 0; visibility: hidden; transform: translateY(6px) scale(.97); transition: opacity .14s, transform .18s var(--ease), visibility 0s .18s; }
 .pick.open { opacity: 1; visibility: visible; transform: none; transition: opacity .18s, transform .32s var(--ease), visibility 0s; }
 .pick .r { width: 100%; min-height: 48px; padding: 5px 10px 5px 12px; border-radius: 14px; display: flex; align-items: center; gap: 12px; text-align: left; transition: background-color .15s; }

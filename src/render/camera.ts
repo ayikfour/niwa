@@ -5,11 +5,8 @@ import { PPU } from './shared';
 const ZOOM_MIN = 1, ZOOM_MAX = 4; // screen pixels per art pixel (32 art px per tile)
 /** Room the viewfinder leaves around a shot: the label strip above it, the dock below, a margin each side (client px). */
 export const FRAME_TOP = 64, FRAME_BOTTOM = 124, FRAME_SIDE = 56;
-/** How far a shot zooms: the share of the game's art density, out and in (closer than this, the models and paint show how coarse they are). */
-export const SHOT_ZOOM = [0.6, 3] as const;
-
-/** Seconds the viewfinder takes to change shape, and whether it's to jump there instead. */
-const MORPH_S = 0.42;
+/** Seconds the viewfinder takes to change shape (or a shot its zoom), and whether it's to jump there instead. */
+const MORPH_S = 0.42, ZOOM_S = 0.24;
 const still = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
 /** A view of the island on screen: `w` × `h` art pixels, each `show` screen pixels, centred on (x, y) in client pixels. */
 interface View { w: number; h: number; show: number; x: number; y: number }
@@ -47,7 +44,7 @@ export class CameraRig {
    */
   private view: View = { w: 1, h: 1, show: 1, x: 0, y: 0 };
   private rest: View = { w: 1, h: 1, show: 1, x: 0, y: 0 };
-  private morph: { from: View; zoom: number; t: number } | null = null;
+  private morph: { from: View; t: number; secs: number } | null = null;
   /** The viewfinder is being put away (the frame stays until the picture fills the screen again). */
   private leaving = false;
   /** Screen pixels per art pixel as shown now, and where the picture's middle is (client pixels). */
@@ -56,13 +53,11 @@ export class CameraRig {
   private frameRoom = 0;
   readonly center = new THREE.Vector2();
   /**
-   * How close the shot is: art pixels per world unit as a share of the game's own (1 = as the island is drawn in
-   * play). Zooming a shot changes how much island the camera takes in, never the pixels, so it can glide.
+   * The wheel, a pinch or + − asked a shot to come one step closer (1) or go one further (-1). A shot is drawn at the
+   * island's own art density, like the island in play; its zoom is how many export pixels each art pixel takes (the
+   * shot's `lens`), so the viewfinder answers by framing the same format at the next lens (see setFrame).
    */
-  shotZoom = 1;
-  private shotZoomTo = 1;
-  /** The shot's zoom was set (the wheel, a pinch, + −). */
-  onShotZoom?: (z: number) => void;
+  onShotStep?: (dir: 1 | -1) => void;
   private readonly R = new THREE.Vector3(); private readonly F = new THREE.Vector3();
   /**
    * Looking down (Alt held): the view tilts steeper (TUNE.look), so what a rise, a house or a tree hides behind it
@@ -118,14 +113,13 @@ export class CameraRig {
     return { w: f.w, h: f.h, show: Math.min(aw / f.w, ah / f.h), x: Math.round(innerWidth / 2), y: Math.round(top + ah / 2) };
   }
   /** Set off for the new resting view from what shows now. */
-  private setOff() {
-    this.morph = still?.matches ? null : { from: { ...this.view }, zoom: this.shotZoom, t: 0 };
+  private setOff(secs = MORPH_S) {
+    this.morph = still?.matches ? null : { from: { ...this.view }, t: 0, secs };
     if (!this.morph) this.arrive(); else this.resize();
   }
   private arrive() {
     this.morph = null;
     if (this.leaving) { this.leaving = false; this.frame = null; }
-    if (this.frame) this.shotZoom = this.shotZoomTo;
     this.resize();
   }
   /** The viewfinder is changing shape. */
@@ -144,8 +138,8 @@ export class CameraRig {
     if (this.shot) this.setOff();
   }
 
-  /** Art pixels per world unit, as rendered now (the shot's zoom changes it while framing). */
-  get ppu() { return PPU * this.k * (this.frame ? this.shotZoom : 1); }
+  /** Art pixels per world unit, as rendered now (the same in a shot as in play). */
+  get ppu() { return PPU * this.k; }
 
   /** The camera spans the render target at the current art density. */
   private fitCamera() {
@@ -154,37 +148,31 @@ export class CameraRig {
     c.updateProjectionMatrix();
   }
 
-  /** Zoom the shot by `factor`, or to `to`; it glides there unless `instant`. */
-  zoomShot(factor: number, to?: number, instant = false) {
-    if (this.leaving) return;
-    const z = Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], to ?? this.shotZoomTo * factor));
-    if (z === this.shotZoomTo && !instant) return;
-    this.shotZoomTo = z;
-    if (instant) { this.shotZoom = z; this.fitCamera(); }
-    this.onShotZoom?.(z);
-  }
-
-  /** Frame a shot of `w` × `h` art pixels (null: back to the full view), gliding there from what shows now. */
-  setFrame(f: { w: number; h: number; lens: number } | null, zoom?: number) {
+  /**
+   * Frame a shot of `w` × `h` art pixels, each `lens` export pixels (null: back to the full view), gliding there from
+   * what shows now. The same format at another lens is a zoom: the frame stays put and the picture within it grows or
+   * shrinks, quickly, as the island's own zoom does.
+   */
+  setFrame(f: { w: number; h: number; lens: number } | null) {
+    let secs = MORPH_S;
     if (!f) {
       if (!this.shot) return;
-      this.leaving = true; this.shotZoomTo = 1;
+      this.leaving = true;
     } else {
       const was = this.frame;
       if (!was) this.view = this.restNow();
       if (was && !this.leaving && was.w === f.w && was.h === f.h && was.lens === f.lens) return;
-      if (!was) this.shotZoom = this.shotZoomTo = 1; // (from the full view, as close as it is)
+      if (was && !this.leaving && was.lens !== f.lens && Math.abs(was.w * was.lens - f.w * f.lens) < f.lens && Math.abs(was.h * was.lens - f.h * f.lens) < f.lens) secs = ZOOM_S;
       this.frame = f; this.leaving = false;
-      if (zoom !== undefined) this.shotZoomTo = Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], zoom));
     }
-    this.setOff();
+    this.setOff(secs);
   }
   /** The shot being framed (null: the full view, or on the way back to it). */
   get shot() { return this.leaving ? null : this.frame; }
 
   setZoom(z: number) {
     if (this.leaving) return;
-    if (this.frame) { if (z !== this.zoom) this.zoomShot(z > this.zoom ? 1.15 : 1 / 1.15); return; }
+    if (this.frame) { if (z !== this.zoom) this.onShotStep?.(z > this.zoom ? 1 : -1); return; }
     z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
     if (z === this.zoom) return;
     this.zoomFrom = this.dispScale; this.zoom = z; this.zoomT = 0;
@@ -199,7 +187,7 @@ export class CameraRig {
     if (this.smoothRotate && this.k === 1) { this.k = Math.max(1, Math.round(this.dispScale)); this.resize(); }
   }
   /** How close the view is, as it's heard (1 far … 4 close): as it shows now, a shot's own zoom too. */
-  get hearZoom() { return Math.max(1, Math.min(4, this.frame ? this.shotZoom * this.view.show : this.dispScale)); }
+  get hearZoom() { return Math.max(1, Math.min(4, this.frame ? this.view.show : this.dispScale)); }
   get rotating() { return this.rotT < 1; }
 
   /** When the view was last panned (ms, performance.now()). */
@@ -209,7 +197,7 @@ export class CameraRig {
 
   panBy(dxPx: number, dyPx: number) {
     if (dxPx || dyPx) this.pannedAt = performance.now();
-    const wpp = 1 / (this.frame ? PPU * this.shotZoom * this.show : PPU * this.dispScale);
+    const wpp = 1 / (PPU * (this.frame ? this.show : this.dispScale));
     this.R.setFromMatrixColumn(this.camera.matrixWorld, 0).setY(0).normalize();
     this.F.setFromMatrixColumn(this.camera.matrixWorld, 1).setY(0).normalize();
     this.target.addScaledVector(this.R, -dxPx * wpp).addScaledVector(this.F, dyPx * wpp / Math.sin(this.elevNow));
@@ -232,10 +220,7 @@ export class CameraRig {
     let pinch = 0, wheel = 0;
     el.addEventListener('wheel', (e) => {
       e.preventDefault();
-      if (this.frame && e.ctrlKey) { this.zoomShot(Math.exp(-e.deltaY * 0.012)); return; } // a pinch zooms a shot smoothly
-      if (this.frame && (e.deltaMode === 1 || (e.deltaX === 0 && Math.abs(e.deltaY) >= 40 && Number.isInteger(e.deltaY)))) {
-        this.zoomShot(Math.pow(1.12, -Math.sign(e.deltaY))); return; // and a mouse wheel in small notches
-      }
+      // (a shot zooms in the same whole steps as the island: see setZoom)
       if (e.ctrlKey) { // trackpad pinch
         pinch -= e.deltaY; if (Math.abs(pinch) > 14) { this.setZoom(this.zoom + Math.sign(pinch)); pinch = 0; }
         return;
@@ -262,22 +247,16 @@ export class CameraRig {
     }
     if (this.morph) {
       const m = this.morph, g = this.rest;
-      m.t = Math.min(1, m.t + dt / MORPH_S);
+      m.t = Math.min(1, m.t + dt / m.secs);
       if (m.t === 1) this.arrive();
       else {
         const e = 1 - Math.pow(1 - m.t, 4), mix = (a: number, b: number) => a + (b - a) * e;
         const show = mix(m.from.show, g.show); // (the shot's size in art pixels then stays between the two, within what's rendered)
         this.view = { w: mix(m.from.w * m.from.show, g.w * g.show) / show, h: mix(m.from.h * m.from.show, g.h * g.show) / show, show, x: mix(m.from.x, g.x), y: mix(m.from.y, g.y) };
-        this.shotZoom = m.zoom * Math.pow(this.shotZoomTo / m.zoom, e);
         this.center.set(this.view.x, this.view.y);
         this.post.uniforms.uCenter.value.set(this.center.x, innerHeight - this.center.y);
         this.fitCamera();
       }
-    } else if (this.frame && this.shotZoom !== this.shotZoomTo) {
-      // the shot's zoom glides (by ratio, so zooming in and out feel the same), then lands exactly
-      const k = 1 - Math.exp(-dt * 12), r = Math.log(this.shotZoomTo / this.shotZoom);
-      this.shotZoom = Math.abs(r) < 0.002 ? this.shotZoomTo : this.shotZoom * Math.exp(r * k);
-      this.fitCamera();
     }
     const u = this.post.uniforms, f = this.frame, v = this.view;
     // the lens is set in output pixels: screen pixels normally, the export's pixels while framing a shot

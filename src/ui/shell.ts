@@ -9,8 +9,7 @@ import type { WeatherKind } from '../world/weather';
 import type { GameSound } from '../sound/game';
 import type { Score } from '../sound/score';
 import { SONG_LIST } from '../sound/list';
-import { develop, FORMATS, postcardName, shotOf, type Format, type Shot } from '../render/postcard';
-import { SHOT_ZOOM } from '../render/camera';
+import { clampShotZoom, develop, FORMATS, postcardName, SHOT_ZOOMS, shotOf, type Format, type Shot } from '../render/postcard';
 import { createBuildView } from './buildView';
 import { createCaptureView } from './captureView';
 import { createPick } from './pick';
@@ -45,11 +44,11 @@ export interface ShellDeps {
   toScreen(p: Vector3): Vector2;
   /** The postcard camera's viewfinder. */
   capture: {
-    /** Frame `shot` at `zoom` (the island stops taking edits), change it, or put the viewfinder away. */
-    open(shot: Shot, zoom: number): void;
+    /** Frame `shot` (the island stops taking edits), change it (its shape, or its zoom: `lens`), or put the viewfinder away. */
+    open(shot: Shot): void;
     set(shot: Shot): void;
-    /** Glide the shot's zoom to `z` (a share of the game's own pixel density). */
-    zoom(z: number): void;
+    /** The island's own zoom (screen pixels per art pixel), which the viewfinder opens at. */
+    islandZoom(): number;
     close(): void;
     /** Finish closing at once (before anything else is done to the island). */
     settle(): void;
@@ -88,19 +87,18 @@ export interface ShellDeps {
 const TRAY_ROOM = 68;
 /** A point in the island's history, as it's written: 2 Dec, 14:05. */
 const when = (t: number) => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
-/** The viewfinder's format and zoom are kept for next time. */
+/** The viewfinder's format and the rest are kept for next time (its zoom starts at the island's each time). */
 const CAP_KEY = 'niwa:postcard';
-const clampZoom = (z: unknown) => (typeof z === 'number' && Number.isFinite(z) ? Math.max(SHOT_ZOOM[0], Math.min(SHOT_ZOOM[1], z)) : 1);
 function readCap(): { ratio: number; tall: boolean; zoom: number; moment: boolean; len: number; free: boolean; then: boolean; at: number; sound: 'music' | 'island' } {
   try {
     const v = JSON.parse(localStorage.getItem(CAP_KEY) ?? '{}');
     return {
-      ratio: v.ratio >= 0 && v.ratio < FORMATS.length ? v.ratio : 0, tall: v.tall === true, zoom: clampZoom(v.zoom),
+      ratio: v.ratio >= 0 && v.ratio < FORMATS.length ? v.ratio : 0, tall: v.tall === true, zoom: clampShotZoom(v.zoom),
       moment: v.moment === true, len: v.len >= 0 && v.len < LENGTHS.length ? v.len as number : 1, free: v.free === true,
       then: v.then === true, at: Number.isInteger(v.at) && v.at >= 0 ? v.at as number : 0,
       sound: v.sound === 'island' || v.sound === 'none' ? 'island' : 'music',
     };
-  } catch { return { ratio: 0, tall: false, zoom: 1, moment: false, len: 1, free: false, then: false, at: 0, sound: 'music' }; }
+  } catch { return { ratio: 0, tall: false, zoom: 2, moment: false, len: 1, free: false, then: false, at: 0, sound: 'music' }; }
 }
 
 const isLand = (t: ToolId) => WORLD_TOOLS.some((w) => w.id === t);
@@ -210,7 +208,7 @@ export function createShell(d: ShellDeps) {
     capView.tray(on ? reel : null); d.capture.room(on ? TRAY_ROOM : 0); layout();
   };
   const formatNow = () => FORMATS[cap!.ratio][cap!.tall ? 1 : 0];
-  const shotNow = () => shotOf(formatNow());
+  const shotNow = () => shotOf(formatNow(), cap!.zoom);
   /** The shape as the reel has it (its clips all share one). */
   const matchReel = () => { if (cap && reel) { cap.ratio = FORMATS.findIndex((f) => f.includes(reel!.format)); cap.tall = FORMATS[cap.ratio][1] === reel.format; } };
   const pick = createPick();
@@ -260,13 +258,21 @@ export function createShell(d: ShellDeps) {
     d.capture.set(shotNow()); layout(); dock.render(specs(), fill);
   };
   const formatLocked = () => !!(cap?.moment && reel);
+  /** Closer or further, in the island's steps: each art pixel `z` export pixels (each clip on a reel may differ). */
+  const setZoom = (z: number) => {
+    z = clampShotZoom(z);
+    if (!cap || filming || cap.zoom === z) return;
+    cap.zoom = z; keepCap();
+    d.capture.set(shotNow()); layout(); dock.render(specs(), fill);
+  };
   function openCapture() {
     if (cap) return;
     closePanel(); more.close(); volume.close();
     cap = readCap(); cap.then = false; // (always on the island as it is: a lapse is chosen each time)
+    cap.zoom = clampShotZoom(d.capture.islandZoom()); // (as close as the island was: nothing jumps)
     if (cap.moment) matchReel();
     feel('open');
-    d.capture.open(shotNow(), cap.zoom);
+    d.capture.open(shotNow());
     capView.show(true); showClips(); sync();
     void d.capture.then.any().then((any) => { if (cap && points === undefined && !any) points = null; });
   }
@@ -281,7 +287,8 @@ export function createShell(d: ShellDeps) {
   const film = async () => {
     if (!cap || filming || !d.capture.film.ready || (lapsing() && !points)) return;
     const f = formatNow();
-    reel ??= new Reel(f, shotNow());
+    reel ??= new Reel(f);
+    const shot = shotNow();
     const free = cap.free && !thenShown();
     feel('shutter');
     filming = { cancel: false, stop: false, free }; closePanel(); pick.close();
@@ -294,7 +301,7 @@ export function createShell(d: ShellDeps) {
     d.capture.film.begin(); layout();
     let clip: Reel['clips'][number] | null = null;
     try {
-      clip = await reel.record(frames, step, (done) => capView.progress(done / frames, done / FPS), () => job.cancel, { lapse: !!grow, free: free ? () => job.stop : undefined });
+      clip = await reel.record(shot, frames, step, (done) => capView.progress(done / frames, done / FPS), () => job.cancel, { lapse: !!grow, free: free ? () => job.stop : undefined });
     } catch (e) { console.error(e); } finally {
       const heard = d.capture.film.end(); if (clip) clip.score = heard;
       if (grow) showIsland(); // back to "then", ready for another take
@@ -354,6 +361,7 @@ export function createShell(d: ShellDeps) {
       pick.open(b, 'Format', FORMATS.map((f) => ({ mark: shape(f[way]), label: f[way].label, note: f[way].use })), cap.ratio, (i) => setFormat(i, !!cap?.tall), keyed);
     }
     else if (a === 'turn') { if (cap) setFormat(cap.ratio, !cap.tall); }
+    else if (a.startsWith('zoom-')) setZoom(Number(a.slice(5)));
     else if (a === 'film-stop') { if (filming) filming.stop = true; }
     else if (a === 'shoot') void (cap?.moment ? film() : shoot());
     else if (a === 'photo') setMoment(false);
@@ -407,10 +415,8 @@ export function createShell(d: ShellDeps) {
       const out: PillSpec[] = [
         { key: 'how-0', kind: 'acts', html: `<button class="sel" data-act="fmt" aria-haspopup="menu" aria-expanded="false" aria-label="Format, now ${f.label}" title="${locked ? why : `${f.use} · ${f.out[0]} × ${f.out[1]}`}"${locked ? ' disabled' : ''}>${shape(f)}${f.label}${ICON.chevron}</button>`
           + act('turn', cap.tall ? 'Turn to landscape' : 'Turn to portrait', ICON.turn, locked || square ? ' disabled' : '') },
-        { key: 'how-1', kind: 'slider', slider: { id: 'shot-zoom', options: {
-          label: 'Zoom', min: Math.round(SHOT_ZOOM[0] * 100), max: Math.round(SHOT_ZOOM[1] * 100), step: 1, value: Math.round(cap.zoom * 100), width: 148,
-          format: (n) => `${n}%`, onInput: (n) => d.capture.zoom(n / 100),
-        } } },
+        { key: 'how-1', kind: 'acts', html: `<div class="seg zoom" role="group" aria-label="Zoom">${SHOT_ZOOMS.map((z) =>
+          `<button aria-pressed="${cap!.zoom === z}" data-act="zoom-${z}" title="Zoom ${z}× · each art pixel ${z} × ${z} pixels in the file"${filming ? ' disabled' : ''}>${z}×</button>`).join('')}</div>` },
         { key: 'how-2', kind: 'btn', html: sceneBtn },
         { key: 'how-3', kind: 'btn', html: `<button class="fill lens" data-act="lens" aria-label="Lens: focus and light">${ICON.lens}<span>Lens</span></button>` },
       ];
@@ -608,13 +614,8 @@ export function createShell(d: ShellDeps) {
     get busy() { return !!panel.view || more.open || volume.open; },
     /** The viewfinder is framing a shot. */
     get capturing() { return cap !== null; },
-    /** The shot's zoom was set (the wheel, a pinch, + −, or the slider): the slider follows, and it's kept. */
-    shotZoomed(z: number) {
-      if (!cap) return;
-      cap.zoom = z; keepCap();
-      const sl = dock.slider('how-1'), n = Math.round(z * 100);
-      if (sl && Math.abs(sl.get() - n) >= 1) sl.set(n);
-    },
+    /** The wheel, a pinch or + − asked the shot one step closer (1) or further (-1). */
+    shotStep(dir: 1 | -1) { if (cap) setZoom(cap.zoom + dir); },
     setSeason(s: SeasonName) { season = s; sceneView.setSeason(s); dock.render(specs(), fill); },
     setLetChange(on: boolean) { sceneView.setLetChange(on); },
     setWeather(k: WeatherKind) { sceneView.setWeather(k); },

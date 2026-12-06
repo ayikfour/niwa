@@ -44,15 +44,21 @@ export class Reel {
   private clock = 0; // the encoder's own running time (µs), across clips
   private start = 0;
   private nextId = 1;
-  private printer: Awaited<ReturnType<typeof createPrinter>> | null = null;
+  /** A printer for each zoom the clips were taken at (each clip may be closer or further), all pressing one seal. */
+  private printers = new Map<number, Promise<Awaited<ReturnType<typeof createPrinter>>>>();
+  private readonly seal = Math.floor(Math.random() * 1e9);
 
-  constructor(readonly format: Format, readonly shot: Shot) {}
+  constructor(readonly format: Format) {}
+  private printerFor(shot: Shot) {
+    let p = this.printers.get(shot.lens);
+    if (!p) this.printers.set(shot.lens, p = createPrinter(this.format, shot, this.seal));
+    return p;
+  }
 
   get seconds() { return this.clips.reduce((s, c) => s + c.frames, 0) / FPS; }
 
   private async open() {
     if (this.encoder) return this.encoder;
-    this.printer = await createPrinter(this.format, this.shot);
     const [width, height] = this.format.out;
     const enc = new VideoEncoder({
       output: (chunk, meta) => {
@@ -68,12 +74,12 @@ export class Reel {
   }
 
   /**
-   * Record a clip of `frames` frames, each rendered by `step`. `progress` hears how many are done; `cancelled` is
+   * Record a clip of `frames` frames of `shot`, each rendered by `step`. `progress` hears how many are done; `cancelled` is
    * asked every frame (a cancelled clip is dropped). A `free` clip runs no faster than life, until `free` says it's
    * over (or `frames` are done). Resolves with the clip, or null when cancelled.
    */
-  async record(frames: number, step: Step, progress: (done: number) => void, cancelled: () => boolean, o: { lapse?: boolean; free?: () => boolean } = {}): Promise<Clip | null> {
-    const enc = await this.open(), printer = this.printer!;
+  async record(shot: Shot, frames: number, step: Step, progress: (done: number) => void, cancelled: () => boolean, o: { lapse?: boolean; free?: () => boolean } = {}): Promise<Clip | null> {
+    const enc = await this.open(), printer = await this.printerFor(shot);
     this.out = []; this.start = this.clock;
     const began = performance.now();
     let poster = '', done = 0;

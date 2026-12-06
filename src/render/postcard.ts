@@ -1,14 +1,14 @@
 /**
- * Postcards: a shot of the island at a size made for posting. Each format is its art-pixel canvas scaled up three
- * times, so every art pixel lands on the platform's size as a crisp 3 × 3 block (no resampling). How close the shot
- * is doesn't change the pixels: the camera takes in more or less of the island instead (see CameraRig.zoomShot).
+ * Postcards: a shot of the island at a size made for posting, drawn at the island's own art density (as in play) and
+ * scaled up a whole number of times, so every art pixel lands on the platform's size as a crisp block (no
+ * resampling). How close the shot is, is how big those blocks are: 1× to 4×, in the island's own zoom steps.
  */
 export interface Format {
   /** The ratio, as it's written. */
   label: string;
   /** Where it's for. */
   use: string;
-  /** The exported size in pixels (each a multiple of PIXEL). */
+  /** The exported size in pixels. */
   out: readonly [number, number];
 }
 
@@ -20,15 +20,17 @@ export const FORMATS: readonly (readonly [wide: Format, tall: Format])[] = [
   [{ label: '5:3', use: 'Wide post', out: [1800, 1080] }, { label: '3:5', use: 'Tall post', out: [1080, 1800] }],
   [SQUARE, SQUARE],
 ];
-/**
- * Export pixels per art pixel. Three keeps the pixel art legible after the platforms recompress it, and fits
- * every format exactly (640 × 360, 450 × 360, 600 × 360 and 360 × 360 art pixels, or stood up).
- */
-export const PIXEL = 3;
+/** A shot's zoom: export pixels per art pixel, in the island's own steps (its zoom is screen pixels per art pixel). */
+export const SHOT_ZOOMS = [1, 2, 3, 4] as const;
+export const clampShotZoom = (z: unknown) => (typeof z === 'number' && Number.isFinite(z) ? Math.max(1, Math.min(4, Math.round(z))) : 2);
 
 /** A shot in art pixels, and how many times it's scaled up on export. */
 export interface Shot { w: number; h: number; lens: number }
-export const shotOf = (f: Format): Shot => ({ w: f.out[0] / PIXEL, h: f.out[1] / PIXEL, lens: PIXEL });
+/**
+ * The shot for a format at a zoom: enough art pixels to cover it (a size that doesn't divide evenly, 1350 at 4×,
+ * takes one more art pixel, and the print trims the spare export pixels evenly off both sides).
+ */
+export const shotOf = (f: Format, zoom: number): Shot => ({ w: Math.ceil(f.out[0] / zoom), h: Math.ceil(f.out[1] / zoom), lens: zoom });
 
 /** A small seeded random (each press of the seal differs, but one press is one look). */
 function rng(seed: number) {
@@ -84,7 +86,8 @@ export const sealReady = () => document.fonts.load(SEAL_FONT, '庭').catch(() =>
  * print (a video's frames each go through it); one printer presses one seal, so a video's seal holds still.
  */
 export async function createPrinter(format: Format, shot: Shot, seed = Math.floor(Math.random() * 1e9)) {
-  const { w, h } = shot, [W, H] = format.out;
+  const { w, h, lens } = shot, [W, H] = format.out;
+  const ox = -Math.floor((w * lens - W) / 2), oy = -Math.floor((h * lens - H) / 2); // (the spare export pixels, trimmed evenly)
   const small = document.createElement('canvas');
   small.width = w; small.height = h;
   const sg = small.getContext('2d')!, img = new ImageData(w, h), row = w * 4;
@@ -103,7 +106,7 @@ export async function createPrinter(format: Format, shot: Shot, seed = Math.floo
       for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255; // a postcard has no see-through sky
       sg.putImageData(img, 0, 0);
       g.imageSmoothingEnabled = false;
-      g.drawImage(small, 0, 0, W, H);
+      g.drawImage(small, ox, oy, w * lens, h * lens);
       g.save();
       g.translate(cx, cy); g.rotate(tilt); g.globalAlpha = 0.95;
       g.drawImage(seal, -size / 2, -size / 2);
